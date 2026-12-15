@@ -64,3 +64,9 @@ CI build fixes, permission onboarding, durable recovery tests on physical device
 - Cancel is an atomic state transition and is accepted only while Queued or Running. Finalizing is the commit boundary, so the UI no longer reports cancellation after verification has entered the final rename step.
 - Worker retry/failure updates use an atomic guard so a late error cannot overwrite a user cancellation.
 - CI has passed for the earlier Phase 3 revision and the latest concurrency hardening is being rebuilt. Physical USB/SD and large-file device tests remain required.
+
+
+### Recovery and queue-retention follow-up
+- On WorkManager re-entry after an Android process interruption, jobs left in Running, Interrupted, or Finalizing can be reclaimed by the worker. The file restarts from byte zero; partial temporary output is removed before copying again.
+- Android/WorkManager cancellation is recorded as Interrupted unless the user already explicitly cancelled the job. This keeps system interruption distinct from user intent.
+- Active queue records are retained even when the history grows; the app keeps the newest 100 terminal history records in addition to all active jobs, preventing old queued work from losing its persisted job record.
