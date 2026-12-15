@@ -45,6 +45,17 @@ class TransferForegroundService : Service() {
 
     override fun onBind(intent: Intent?): IBinder? = null
 
+    override fun onDestroy() {
+        val prefs = getSharedPreferences(PREFS, MODE_PRIVATE)
+        if (prefs.getBoolean("running", false)) {
+            prefs.edit()
+                .putBoolean("running", false)
+                .putString("status", "Transfer interrupted. Check destination for partial files before retrying.")
+                .apply()
+        }
+        super.onDestroy()
+    }
+
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action != ACTION_START) {
             stopSelf(startId)
