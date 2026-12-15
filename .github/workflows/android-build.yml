@@ -1,8 +1,6 @@
 name: Android build
 
 on:
-  push:
-    branches: [ main, feature/pro-file-manager ]
   pull_request:
     branches: [ main ]
 
