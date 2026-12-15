@@ -100,7 +100,6 @@ object TransferQueue {
     }
 
     fun cancel(context: Context, job: TransferJob) {
-        WorkManager.getInstance(context).cancelAllWorkByTag("job-" + job.id)
         save(context, job.copy(state = "Cancelled", message = "Cancelled by user"))
     }
 }
