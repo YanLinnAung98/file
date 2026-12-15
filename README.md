@@ -5,7 +5,7 @@ Offline-first Android file manager for editors who copy large MP4/MOV footage fr
 ## Phase 1–3 implementation
 
 - Kotlin + Jetpack Compose Android app.
-- Android Storage Access Framework folder selection for external source and internal destination.
+- Android Storage Access Framework folder selection for external source and primary internal shared-storage destination (non-primary SD-card destinations are rejected).
 - Recursive MP4/MOV discovery and multi-file selection.
 - Per-file durable queue persisted locally; WorkManager stores scheduled work in its own database and re-schedules eligible work after process/device restart.
 - Sequential queue processing so large video copies do not compete for internal storage at the same time.
