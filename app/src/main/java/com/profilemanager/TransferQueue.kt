@@ -63,7 +63,7 @@ object TransferQueue {
                 put("message", item.message); put("createdAt", item.createdAt); put("attempt", item.attempt)
             })
         }
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString(KEY_JOBS, array.toString()).apply()
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString(KEY_JOBS, array.toString()).commit()
     }
 
     fun enqueue(context: Context, sourceUri: Uri, destinationUri: Uri, fileName: String, size: Long) {
