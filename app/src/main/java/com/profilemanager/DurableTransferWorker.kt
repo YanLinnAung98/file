@@ -138,16 +138,18 @@ class DurableTransferWorker(
             TransferQueue.save(applicationContext, job.copy(state = "Cancelled", message = "Transfer cancelled"))
             throw cancelled
         } catch (error: Exception) {
-            if (TransferQueue.get(applicationContext, jobId)?.state == "Cancelled") {
-                TransferQueue.save(applicationContext, job.copy(state = "Cancelled", message = "Cancelled by user"))
-                return@withContext Result.success()
-            }
             val message = error.message ?: "Transfer failed"
             if (runAttemptCount < 2 && !message.contains("not enough internal storage", true)) {
-                TransferQueue.save(applicationContext, job.copy(state = "Queued", message = "Temporary error; automatic retry scheduled: " + message))
-                Result.retry()
+                val saved = TransferQueue.saveUnlessCancelled(
+                    applicationContext,
+                    job.copy(state = "Queued", message = "Temporary error; automatic retry scheduled: " + message)
+                )
+                if (saved) Result.retry() else Result.success()
             } else {
-                TransferQueue.save(applicationContext, job.copy(state = "Failed", message = message))
+                TransferQueue.saveUnlessCancelled(
+                    applicationContext,
+                    job.copy(state = "Failed", message = message)
+                )
                 Result.success()
             }
         }
