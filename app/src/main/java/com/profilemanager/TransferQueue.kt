@@ -91,15 +91,16 @@ object TransferQueue {
         val request = OneTimeWorkRequestBuilder<DurableTransferWorker>()
             .setInputData(workDataOf(DurableTransferWorker.KEY_JOB_ID to job.id))
             .addTag("pro_file_manager_transfer")
+            .addTag("job-" + job.id)
             .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 20, java.util.concurrent.TimeUnit.SECONDS)
             .build()
-        val uniqueName = "transfer-${job.id}-attempt-${job.attempt}"
-        WorkManager.getInstance(context).enqueueUniqueWork(uniqueName, ExistingWorkPolicy.KEEP, request)
+        WorkManager.getInstance(context)
+            .beginUniqueWork("editor-transfer-queue", ExistingWorkPolicy.APPEND_OR_REPLACE, request)
+            .enqueue()
     }
 
     fun cancel(context: Context, job: TransferJob) {
-        WorkManager.getInstance(context).cancelAllWorkByTag("job-${job.id}")
-        WorkManager.getInstance(context).cancelUniqueWork("transfer-${job.id}-attempt-${job.attempt}")
+        WorkManager.getInstance(context).cancelAllWorkByTag("job-" + job.id)
         save(context, job.copy(state = "Cancelled", message = "Cancelled by user"))
     }
 }
