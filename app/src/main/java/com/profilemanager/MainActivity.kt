@@ -90,7 +90,7 @@ private fun ProFileManagerApp() {
 
     val sourcePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
         if (uri != null) runCatching {
-            context.contentResolver.takePersistableUriPermission(uri, android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            context.contentResolver.takePersistableUriPermission(uri, android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION or android.content.Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
             val root = DocumentFile.fromTreeUri(context, uri) ?: error("Cannot open source folder")
             scan(Pane.SOURCE, root, root, listOf(root))
             activePane = Pane.SOURCE
