@@ -30,9 +30,9 @@ class DurableTransferWorker(
         val jobId = inputData.getString(KEY_JOB_ID) ?: return@withContext Result.failure()
         val job = TransferQueue.get(applicationContext, jobId) ?: return@withContext Result.failure()
         try {
+            if (!TransferQueue.markRunning(applicationContext, job)) return@withContext Result.success()
             ensureChannel()
             setForeground(foregroundInfo("Preparing ${job.fileName}", 0))
-            TransferQueue.save(applicationContext, job.copy(state = "Running", message = "Preparing file", progress = 0))
 
             val source = Uri.parse(job.sourceUri)
             val destination = DocumentFile.fromTreeUri(applicationContext, Uri.parse(job.destinationUri))
@@ -79,9 +79,9 @@ class DurableTransferWorker(
                             if (percent != lastReportedPercent) {
                                 lastReportedPercent = percent
                                 setProgress(workDataOf("progress" to percent, "bytes" to bytesCopied))
-                                TransferQueue.save(applicationContext, job.copy(
-                                    state = "Running", progress = percent, message = "Copying ${job.fileName}: $percent%"
-                                ))
+                                if (!TransferQueue.updateProgress(
+                                        applicationContext, jobId, percent, "Copying ${job.fileName}: $percent%"
+                                    )) throw JobCancelledException()
                                 setForeground(foregroundInfo("Copying ${job.fileName}", percent))
                             }
                         }
@@ -111,6 +111,7 @@ class DurableTransferWorker(
                     throw IllegalStateException("SHA-256 verification failed")
                 }
                 if (TransferQueue.get(applicationContext, jobId)?.state == "Cancelled") throw JobCancelledException()
+                if (!TransferQueue.markFinalizing(applicationContext, jobId)) throw JobCancelledException()
                 if (destination.findFile(job.fileName) != null) {
                     throw IllegalStateException("Destination name appeared during copy; refusing to overwrite")
                 }
