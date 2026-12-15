@@ -217,7 +217,12 @@ private fun ProFileManagerApp() {
                                 if (job.state != "Finalizing") {
                                     Row(horizontalArrangement = Arrangement.End, modifier = Modifier.fillMaxWidth()) {
                                         TextButton(onClick = {
-                                            TransferQueue.cancel(context, job)
+                                            val cancelled = TransferQueue.cancel(context, job)
+                                            status = if (cancelled) {
+                                                "Cancellation requested for " + job.fileName
+                                            } else {
+                                                "This transfer has already entered finalizing or is no longer cancellable."
+                                            }
                                             history = TransferQueue.all(context)
                                         }) { Icon(Icons.Default.Cancel, null); Text("Cancel") }
                                     }
