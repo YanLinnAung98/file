@@ -194,13 +194,14 @@ private fun ProFileManagerApp() {
                                 onActivate = { activePane = Pane.SOURCE }, onOpen = { scan(Pane.SOURCE, it, source.root ?: it, source.stack + it) },
                                 onUp = { if (source.stack.size > 1) scan(Pane.SOURCE, source.stack[source.stack.lastIndex - 1], source.root!!, source.stack.dropLast(1)) },
                                 onCopy = { clipboard = it; cutMode = false; message = "${it.size} item(s) copied" },
-                                onCut = { clipboard = it; cutMode = true; message = "Cut selection staged. Source will remain safe until verified move is implemented." },
+                                onCut = { clipboard = it; cutMode = true; message = "Cut selection staged for verified move." },
+                                onPreview = { preview = it },
                                 modifier = Modifier.weight(1f))
                             PaneBrowser("PHONE STORAGE", phone, Pane.PHONE, activePane == Pane.PHONE, gridMode, search,
                                 onActivate = { activePane = Pane.PHONE }, onOpen = { scan(Pane.PHONE, it, phone.root ?: it, phone.stack + it) },
                                 onUp = { if (phone.stack.size > 1) scan(Pane.PHONE, phone.stack[phone.stack.lastIndex - 1], phone.root!!, phone.stack.dropLast(1)) },
                                 onCopy = { clipboard = it; cutMode = false }, onCut = { clipboard = it; cutMode = true },
-                                modifier = Modifier.weight(1f))
+                                onPreview = { preview = it }, modifier = Modifier.weight(1f))
                         }
                     } else {
                         TabRow(selectedTabIndex = if (activePane == Pane.SOURCE) 0 else 1) {
@@ -212,8 +213,8 @@ private fun ProFileManagerApp() {
                             onActivate = {}, onOpen = { doc -> val p = if (activePane == Pane.SOURCE) source else phone; scan(activePane, doc, p.root ?: doc, p.stack + doc) },
                             onUp = { val p = if (activePane == Pane.SOURCE) source else phone; if (p.stack.size > 1) scan(activePane, p.stack[p.stack.lastIndex - 1], p.root!!, p.stack.dropLast(1)) },
                             onCopy = { clipboard = it; cutMode = false; message = "${it.size} item(s) copied" },
-                            onCut = { clipboard = it; cutMode = true; message = "Cut selection staged. Source remains untouched." },
-                            modifier = Modifier.weight(1f))
+                            onCut = { clipboard = it; cutMode = true; message = "Cut selection staged for verified move." },
+                            onPreview = { preview = it }, modifier = Modifier.weight(1f))
                     }
                     Text("Internal free: ${formatBytes(freeBytes)} • ${message}", style = MaterialTheme.typography.labelSmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 }
@@ -250,7 +251,7 @@ private fun ProFileManagerApp() {
 private fun PaneBrowser(
     title: String, pane: PaneState, which: Pane, active: Boolean, grid: Boolean, search: String,
     onActivate: () -> Unit, onOpen: (DocumentFile) -> Unit, onUp: () -> Unit,
-    onCopy: (List<Uri>) -> Unit, onCut: (List<Uri>) -> Unit, modifier: Modifier = Modifier
+    onCopy: (List<Uri>) -> Unit, onCut: (List<Uri>) -> Unit, onPreview: (BrowserItem) -> Unit, modifier: Modifier = Modifier
 ) {
     var selected by remember(which) { mutableStateOf(setOf<String>()) }
     val visible = pane.items.filter { it.name.contains(search, true) }
@@ -279,7 +280,7 @@ private fun PaneBrowser(
                                 Text(item.name, maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelSmall)
                                 if (!item.isDirectory) {
                                     Text(formatBytes(item.size), style = MaterialTheme.typography.labelSmall)
-                                    IconButton(onClick = { preview = item }, modifier = Modifier.size(30.dp)) { Icon(Icons.Default.PlayArrow, "Open preview") }
+                                    IconButton(onClick = { onPreview(item) }, modifier = Modifier.size(30.dp)) { Icon(Icons.Default.PlayArrow, "Open preview") }
                                 }
                             }
                         }
@@ -296,7 +297,7 @@ private fun PaneBrowser(
                             Spacer(Modifier.width(8.dp))
                             Column(Modifier.weight(1f)) { Text(item.name, maxLines = 1, overflow = TextOverflow.Ellipsis); if (!item.isDirectory) Text(formatBytes(item.size), style = MaterialTheme.typography.labelSmall) }
                             if (!item.isDirectory) {
-                                IconButton(onClick = { preview = item }) { Icon(Icons.Default.PlayCircle, "Open inside app") }
+                                IconButton(onClick = { onPreview(item) }) { Icon(Icons.Default.PlayCircle, "Open inside app") }
                                 Checkbox(checked, { selected = if (it) selected + item.doc.uri.toString() else selected - item.doc.uri.toString() })
                             }
                         }
