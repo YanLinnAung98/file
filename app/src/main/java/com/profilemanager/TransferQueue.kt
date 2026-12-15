@@ -53,7 +53,7 @@ object TransferQueue {
     @Synchronized
     fun markRunning(context: Context, job: TransferJob): Boolean {
         val current = get(context, job.id) ?: return false
-        if (current.state == "Cancelled") return false
+        if (current.state != "Queued") return false
         save(context, current.copy(state = "Running", progress = 0, message = "Preparing file"))
         return true
     }
@@ -61,7 +61,7 @@ object TransferQueue {
     @Synchronized
     fun updateProgress(context: Context, id: String, progress: Int, message: String): Boolean {
         val current = get(context, id) ?: return false
-        if (current.state == "Cancelled") return false
+        if (current.state != "Running") return false
         save(context, current.copy(state = "Running", progress = progress, message = message))
         return true
     }
@@ -69,7 +69,7 @@ object TransferQueue {
     @Synchronized
     fun markFinalizing(context: Context, id: String): Boolean {
         val current = get(context, id) ?: return false
-        if (current.state == "Cancelled") return false
+        if (current.state != "Running") return false
         save(context, current.copy(state = "Finalizing", progress = 99, message = "Verified; finalizing file"))
         return true
     }
@@ -123,7 +123,13 @@ object TransferQueue {
             .enqueue()
     }
 
-    fun cancel(context: Context, job: TransferJob) {
-        save(context, job.copy(state = "Cancelled", message = "Cancelled by user"))
+    @Synchronized
+    fun cancel(context: Context, job: TransferJob): Boolean {
+        val current = get(context, job.id) ?: return false
+        // Finalizing is the commit boundary: once verification has passed and
+        // the atomic rename begins, cancellation must not report a false cancel.
+        if (current.state != "Queued" && current.state != "Running") return false
+        save(context, current.copy(state = "Cancelled", message = "Cancelled by user"))
+        return true
     }
 }
