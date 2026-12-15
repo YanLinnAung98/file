@@ -51,6 +51,30 @@ object TransferQueue {
     fun get(context: Context, id: String): TransferJob? = all(context).firstOrNull { it.id == id }
 
     @Synchronized
+    fun markRunning(context: Context, job: TransferJob): Boolean {
+        val current = get(context, job.id) ?: return false
+        if (current.state == "Cancelled") return false
+        save(context, current.copy(state = "Running", progress = 0, message = "Preparing file"))
+        return true
+    }
+
+    @Synchronized
+    fun updateProgress(context: Context, id: String, progress: Int, message: String): Boolean {
+        val current = get(context, id) ?: return false
+        if (current.state == "Cancelled") return false
+        save(context, current.copy(state = "Running", progress = progress, message = message))
+        return true
+    }
+
+    @Synchronized
+    fun markFinalizing(context: Context, id: String): Boolean {
+        val current = get(context, id) ?: return false
+        if (current.state == "Cancelled") return false
+        save(context, current.copy(state = "Finalizing", progress = 99, message = "Verified; finalizing file"))
+        return true
+    }
+
+    @Synchronized
     fun save(context: Context, job: TransferJob) {
         val jobs = all(context).filterNot { it.id == job.id }.toMutableList()
         jobs.add(job)
