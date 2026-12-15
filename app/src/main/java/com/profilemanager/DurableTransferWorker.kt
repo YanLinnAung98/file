@@ -119,8 +119,20 @@ class DurableTransferWorker(
                 if (!temp.renameTo(job.fileName)) {
                     throw IllegalStateException("Storage provider cannot finalize the temporary file")
                 }
+                var completionMessage = "Copied and SHA-256 verified"
+                if (job.moveAfterCopy) {
+                    // Delete the source only after the destination has been renamed
+                    // into place following a successful size + SHA-256 verification.
+                    val sourceDocument = DocumentFile.fromSingleUri(applicationContext, source)
+                    val removed = runCatching { sourceDocument?.delete() == true }.getOrDefault(false)
+                    completionMessage = if (removed) {
+                        "Moved successfully; destination SHA-256 verified and source removed"
+                    } else {
+                        "Destination copied and SHA-256 verified; source could not be deleted"
+                    }
+                }
                 TransferQueue.save(applicationContext, job.copy(
-                    state = "Completed", progress = 100, message = "Copied and SHA-256 verified"
+                    state = "Completed", progress = 100, message = completionMessage
                 ))
                 Result.success()
             } catch (cancelled: JobCancelledException) {
