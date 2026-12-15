@@ -57,3 +57,10 @@ This is a development build and must pass CI and real-device tests before being 
 ## Next milestones
 
 CI build fixes, permission onboarding, durable recovery tests on physical devices, better per-file diagnostic details, and production hardening.
+
+
+### Phase 3 concurrency hardening
+- Queue workers now claim only jobs currently in the Queued state; progress updates and finalization require the expected prior state.
+- Cancel is an atomic state transition and is accepted only while Queued or Running. Finalizing is the commit boundary, so the UI no longer reports cancellation after verification has entered the final rename step.
+- Worker retry/failure updates use an atomic guard so a late error cannot overwrite a user cancellation.
+- CI has passed for the earlier Phase 3 revision and the latest concurrency hardening is being rebuilt. Physical USB/SD and large-file device tests remain required.
