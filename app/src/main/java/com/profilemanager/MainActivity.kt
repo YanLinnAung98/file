@@ -4,6 +4,7 @@ import android.net.Uri
 import android.os.Bundle
 import android.os.Environment
 import android.os.StatFs
+import android.provider.DocumentsContract
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -65,13 +66,19 @@ private fun ProFileManagerApp() {
     val destinationPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
         if (uri != null) {
             try {
-                context.contentResolver.takePersistableUriPermission(
-                    uri, android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION or android.content.Intent.FLAG_GRANT_WRITE_URI_PERMISSION
-                )
-                destinationUri = uri
-                status = "Destination folder selected."
+                val documentId = DocumentsContract.getTreeDocumentId(uri)
+                val volumeId = documentId.substringBefore(':')
+                if (!volumeId.equals("primary", ignoreCase = true)) {
+                    status = "Please choose a folder under Internal shared storage, not an SD card."
+                } else {
+                    context.contentResolver.takePersistableUriPermission(
+                        uri, android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION or android.content.Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                    )
+                    destinationUri = uri
+                    status = "Internal destination folder selected."
+                }
             } catch (error: Exception) {
-                status = "Cannot access destination: " + error.message
+                status = "Cannot confirm internal destination: " + error.message
             }
         }
     }
