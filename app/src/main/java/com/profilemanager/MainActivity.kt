@@ -44,6 +44,7 @@ private fun ProFileManagerApp() {
     var history by remember { mutableStateOf<List<TransferJob>>(emptyList()) }
     var status by remember { mutableStateOf("Connect a USB drive or SD card reader to begin.") }
     var scanning by remember { mutableStateOf(false) }
+    var freeBytes by remember { mutableLongStateOf(runCatching { StatFs(Environment.getDataDirectory().absolutePath).availableBytes }.getOrDefault(0L)) }
 
     val sourcePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
         if (uri != null) {
@@ -94,7 +95,6 @@ private fun ProFileManagerApp() {
     val activeCount = history.count { it.state == "Queued" || it.state == "Running" || it.state == "Finalizing" }
     val selectedFiles = files.filter { it.uri.toString() in selected }
     val selectedBytes = selectedFiles.sumOf { it.size }
-    var freeBytes by remember { mutableLongStateOf(runCatching { StatFs(Environment.getDataDirectory().absolutePath).availableBytes }.getOrDefault(0L)) }
 
     MaterialTheme(colorScheme = darkColorScheme()) {
         Scaffold(topBar = {
