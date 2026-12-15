@@ -13,6 +13,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import kotlinx.coroutines.delay
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
@@ -70,6 +71,19 @@ private fun ProFileManagerApp() {
             )
             destinationUri = uri
             status = "Destination folder selected."
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        while (true) {
+            val prefs = context.getSharedPreferences("transfer_state", android.content.Context.MODE_PRIVATE)
+            busy = prefs.getBoolean("running", false)
+            val pct = prefs.getInt("progress", 0)
+            progress = pct / 100f
+            val savedStatus = prefs.getString("status", null)
+            if (!savedStatus.isNullOrBlank()) status = savedStatus
+            progressLabel = if (busy) "${pct}% • Background transfer" else ""
+            delay(900)
         }
     }
 
@@ -178,21 +192,24 @@ private fun ProFileManagerApp() {
                         onClick = {
                             val dest = destinationUri ?: return@Button
                             val chosen = files.filter { it.uri.toString() in selected }
+                            val uris = ArrayList(chosen.map { it.uri.toString() })
+                            val names = ArrayList(chosen.map { it.name })
+                            val sizes = chosen.map { it.size }.toLongArray()
                             busy = true
                             progress = 0f
-                            scope.launch {
-                                val result = TransferEngine.copyBatch(
-                                    context, chosen, dest
-                                ) { done, total, label ->
-                                    progress = if (total == 0L) 0f else done.toFloat() / total
-                                    progressLabel = label
-                                }
+                            progressLabel = "Starting background transfer..."
+                            status = "Transfer running. Keep the USB / SD card connected."
+                            context.getSharedPreferences("transfer_state", android.content.Context.MODE_PRIVATE)
+                                .edit().putBoolean("running", true).putString("status", status)
+                                .putInt("progress", 0).apply()
+                            try {
+                                TransferForegroundService.start(
+                                    context, uris, names, sizes, dest.toString()
+                                )
+                                selected = emptySet()
+                            } catch (error: Exception) {
                                 busy = false
-                                status = result
-                                progressLabel = ""
-                                if (result.startsWith("Completed")) {
-                                    selected = emptySet()
-                                }
+                                status = "Could not start transfer: ${error.message}"
                             }
                         }
                     ) {
