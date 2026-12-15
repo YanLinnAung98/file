@@ -75,6 +75,18 @@ object TransferQueue {
     }
 
     @Synchronized
+    fun markInterruptedUnlessCancelled(context: Context, id: String, reason: String): Boolean {
+        val current = get(context, id) ?: return false
+        if (current.state == "Cancelled" || current.state == "Completed") return false
+        save(context, current.copy(
+            state = "Interrupted",
+            progress = 0,
+            message = reason
+        ))
+        return true
+    }
+
+    @Synchronized
     fun saveUnlessCancelled(context: Context, job: TransferJob): Boolean {
         val current = get(context, job.id) ?: return false
         if (current.state == "Cancelled") return false
