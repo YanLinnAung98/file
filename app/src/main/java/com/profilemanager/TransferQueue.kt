@@ -1,0 +1,105 @@
+package com.profilemanager
+
+import android.content.Context
+import android.net.Uri
+import androidx.work.*
+import org.json.JSONArray
+import org.json.JSONObject
+import java.util.UUID
+
+data class TransferJob(
+    val id: String,
+    val sourceUri: String,
+    val destinationUri: String,
+    val fileName: String,
+    val size: Long,
+    val state: String = "Queued",
+    val progress: Int = 0,
+    val message: String = "Waiting",
+    val createdAt: Long = System.currentTimeMillis(),
+    val attempt: Int = 0
+)
+
+object TransferQueue {
+    private const val PREFS = "durable_transfer_queue"
+    private const val KEY_JOBS = "jobs"
+
+    @Synchronized
+    fun all(context: Context): List<TransferJob> {
+        val raw = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(KEY_JOBS, "[]") ?: "[]"
+        return try {
+            val array = JSONArray(raw)
+            (0 until array.length()).mapNotNull { index ->
+                val item = array.optJSONObject(index) ?: return@mapNotNull null
+                TransferJob(
+                    id = item.optString("id"),
+                    sourceUri = item.optString("sourceUri"),
+                    destinationUri = item.optString("destinationUri"),
+                    fileName = item.optString("fileName"),
+                    size = item.optLong("size"),
+                    state = item.optString("state", "Queued"),
+                    progress = item.optInt("progress"),
+                    message = item.optString("message"),
+                    createdAt = item.optLong("createdAt"),
+                    attempt = item.optInt("attempt")
+                )
+            }.sortedByDescending { it.createdAt }
+        } catch (_: Exception) { emptyList() }
+    }
+
+    @Synchronized
+    fun get(context: Context, id: String): TransferJob? = all(context).firstOrNull { it.id == id }
+
+    @Synchronized
+    fun save(context: Context, job: TransferJob) {
+        val jobs = all(context).filterNot { it.id == job.id }.toMutableList()
+        jobs.add(job)
+        val array = JSONArray()
+        jobs.sortedByDescending { it.createdAt }.take(100).forEach { item ->
+            array.put(JSONObject().apply {
+                put("id", item.id); put("sourceUri", item.sourceUri)
+                put("destinationUri", item.destinationUri); put("fileName", item.fileName)
+                put("size", item.size); put("state", item.state); put("progress", item.progress)
+                put("message", item.message); put("createdAt", item.createdAt); put("attempt", item.attempt)
+            })
+        }
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString(KEY_JOBS, array.toString()).apply()
+    }
+
+    fun enqueue(context: Context, sourceUri: Uri, destinationUri: Uri, fileName: String, size: Long) {
+        val job = TransferJob(
+            id = UUID.randomUUID().toString(),
+            sourceUri = sourceUri.toString(),
+            destinationUri = destinationUri.toString(),
+            fileName = fileName,
+            size = size
+        )
+        save(context, job)
+        schedule(context, job)
+    }
+
+    fun retry(context: Context, old: TransferJob) {
+        val retry = old.copy(
+            state = "Queued", progress = 0, message = "Retry queued",
+            attempt = old.attempt + 1
+        )
+        save(context, retry)
+        schedule(context, retry)
+    }
+
+    private fun schedule(context: Context, job: TransferJob) {
+        val request = OneTimeWorkRequestBuilder<DurableTransferWorker>()
+            .setInputData(workDataOf(DurableTransferWorker.KEY_JOB_ID to job.id))
+            .addTag("pro_file_manager_transfer")
+            .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 20, java.util.concurrent.TimeUnit.SECONDS)
+            .build()
+        val uniqueName = "transfer-${job.id}-attempt-${job.attempt}"
+        WorkManager.getInstance(context).enqueueUniqueWork(uniqueName, ExistingWorkPolicy.KEEP, request)
+    }
+
+    fun cancel(context: Context, job: TransferJob) {
+        WorkManager.getInstance(context).cancelAllWorkByTag("job-${job.id}")
+        WorkManager.getInstance(context).cancelUniqueWork("transfer-${job.id}-attempt-${job.attempt}")
+        save(context, job.copy(state = "Cancelled", message = "Cancelled by user"))
+    }
+}
