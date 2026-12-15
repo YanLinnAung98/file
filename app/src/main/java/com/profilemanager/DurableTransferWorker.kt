@@ -129,13 +129,18 @@ class DurableTransferWorker(
                 return@withContext Result.success()
             } catch (cancelled: CancellationException) {
                 temp.delete()
+                TransferQueue.markInterruptedUnlessCancelled(
+                    applicationContext, jobId, "Interrupted by Android; retry will restart this file from the beginning"
+                )
                 throw cancelled
             } catch (error: Exception) {
                 temp.delete()
                 throw error
             }
         } catch (cancelled: CancellationException) {
-            TransferQueue.save(applicationContext, job.copy(state = "Cancelled", message = "Transfer cancelled"))
+            TransferQueue.markInterruptedUnlessCancelled(
+                applicationContext, jobId, "Interrupted by Android; retry will restart this file from the beginning"
+            )
             throw cancelled
         } catch (error: Exception) {
             val message = error.message ?: "Transfer failed"
