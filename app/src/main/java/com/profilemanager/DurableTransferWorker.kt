@@ -12,7 +12,7 @@ import androidx.documentfile.provider.DocumentFile
 import androidx.work.CoroutineWorker
 import androidx.work.ForegroundInfo
 import androidx.work.WorkerParameters
-import androidx.work.workDataOf
+import androidx.work.Data
 import java.security.MessageDigest
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -79,7 +79,7 @@ class DurableTransferWorker(
                             val percent = if (job.size <= 0L) 0 else ((bytesCopied * 100) / job.size).toInt().coerceIn(0, 99)
                             if (percent != lastReportedPercent) {
                                 lastReportedPercent = percent
-                                setProgress(workDataOf("progress" to percent, "bytes" to bytesCopied))
+                                setProgress(Data.Builder().putInt("progress", percent).putLong("bytes", bytesCopied).build())
                                 if (!TransferQueue.updateProgress(
                                         applicationContext, jobId, percent, "Copying ${job.fileName}: $percent%"
                                     )) throw JobCancelledException()
@@ -150,15 +150,6 @@ class DurableTransferWorker(
                 TransferQueue.save(applicationContext, job.copy(state = "Failed", message = message))
                 Result.success()
             }
-        }
-    }
-
-    override fun onStopped() {
-        super.onStopped()
-        val id = inputData.getString(KEY_JOB_ID) ?: return
-        val job = TransferQueue.get(applicationContext, id) ?: return
-        if (job.state == "Running") {
-            TransferQueue.save(applicationContext, job.copy(state = "Interrupted", message = "Worker stopped. Retry is available."))
         }
     }
 
