@@ -84,7 +84,7 @@ private fun ProFileManagerApp() {
         }
     }
 
-    val activeCount = history.count { it.state == "Queued" || it.state == "Running" }
+    val activeCount = history.count { it.state == "Queued" || it.state == "Running" || it.state == "Finalizing" }
     val selectedFiles = files.filter { it.uri.toString() in selected }
     val selectedBytes = selectedFiles.sumOf { it.size }
     var freeBytes by remember { mutableLongStateOf(runCatching { StatFs(Environment.getDataDirectory().absolutePath).availableBytes }.getOrDefault(0L)) }
@@ -205,13 +205,15 @@ private fun ProFileManagerApp() {
                                 AssistChip(onClick = {}, label = { Text(job.state) })
                             }
                             Text(formatBytes(job.size) + " • " + job.message, style = MaterialTheme.typography.bodySmall)
-                            if (job.state == "Running" || job.state == "Queued") {
+                            if (job.state == "Running" || job.state == "Queued" || job.state == "Finalizing") {
                                 LinearProgressIndicator(progress = { job.progress / 100f }, modifier = Modifier.fillMaxWidth())
-                                Row(horizontalArrangement = Arrangement.End, modifier = Modifier.fillMaxWidth()) {
-                                    TextButton(onClick = {
-                                        TransferQueue.cancel(context, job)
-                                        history = TransferQueue.all(context)
-                                    }) { Icon(Icons.Default.Cancel, null); Text("Cancel") }
+                                if (job.state != "Finalizing") {
+                                    Row(horizontalArrangement = Arrangement.End, modifier = Modifier.fillMaxWidth()) {
+                                        TextButton(onClick = {
+                                            TransferQueue.cancel(context, job)
+                                            history = TransferQueue.all(context)
+                                        }) { Icon(Icons.Default.Cancel, null); Text("Cancel") }
+                                    }
                                 }
                             } else if (job.state == "Failed" || job.state == "Interrupted" || job.state == "Cancelled") {
                                 Row(horizontalArrangement = Arrangement.End, modifier = Modifier.fillMaxWidth()) {
