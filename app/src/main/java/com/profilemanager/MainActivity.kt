@@ -131,13 +131,13 @@ private fun ProFileManagerApp() {
             for (uri in items) {
                 val doc = DocumentFile.fromSingleUri(context, uri)
                 if (doc != null && doc.exists() && !doc.isDirectory) {
-                    TransferQueue.enqueue(context, uri, target.uri, doc.name ?: "file", doc.length().coerceAtLeast(0L))
+                    TransferQueue.enqueue(context, uri, target.uri, doc.name ?: "file", doc.length().coerceAtLeast(0L), moveAfterCopy = cutMode)
                     added++
                 }
             }
             message = "$added file(s) queued. SHA-256 verification runs before finalizing."
             if (!cutMode) clipboard = emptyList()
-            else message += " Cut mode is staged; source files are not deleted until verified move support is enabled."
+            else { clipboard = emptyList(); cutMode = false; message += " Source files will be deleted only after verified copy completes." }
             history = TransferQueue.all(context)
         }
     }
@@ -277,7 +277,10 @@ private fun PaneBrowser(
                             }.padding(8.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                                 Icon(if (item.isDirectory) Icons.Default.Folder else Icons.Default.InsertDriveFile, null, modifier = Modifier.size(30.dp), tint = MaterialTheme.colorScheme.primary)
                                 Text(item.name, maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelSmall)
-                                if (!item.isDirectory) Text(formatBytes(item.size), style = MaterialTheme.typography.labelSmall)
+                                if (!item.isDirectory) {
+                                    Text(formatBytes(item.size), style = MaterialTheme.typography.labelSmall)
+                                    IconButton(onClick = { preview = item }, modifier = Modifier.size(30.dp)) { Icon(Icons.Default.PlayArrow, "Open preview") }
+                                }
                             }
                         }
                     }
@@ -292,7 +295,10 @@ private fun PaneBrowser(
                             Icon(if (item.isDirectory) Icons.Default.Folder else Icons.Default.InsertDriveFile, null, tint = MaterialTheme.colorScheme.primary)
                             Spacer(Modifier.width(8.dp))
                             Column(Modifier.weight(1f)) { Text(item.name, maxLines = 1, overflow = TextOverflow.Ellipsis); if (!item.isDirectory) Text(formatBytes(item.size), style = MaterialTheme.typography.labelSmall) }
-                            if (!item.isDirectory) Checkbox(checked, { selected = if (it) selected + item.doc.uri.toString() else selected - item.doc.uri.toString() })
+                            if (!item.isDirectory) {
+                                IconButton(onClick = { preview = item }) { Icon(Icons.Default.PlayCircle, "Open inside app") }
+                                Checkbox(checked, { selected = if (it) selected + item.doc.uri.toString() else selected - item.doc.uri.toString() })
+                            }
                         }
                         HorizontalDivider()
                     }
