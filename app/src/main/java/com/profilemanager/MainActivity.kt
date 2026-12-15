@@ -79,6 +79,7 @@ private fun ProFileManagerApp() {
     LaunchedEffect(Unit) {
         while (true) {
             history = TransferQueue.all(context)
+            freeBytes = runCatching { StatFs(Environment.getDataDirectory().absolutePath).availableBytes }.getOrDefault(0L)
             delay(1000)
         }
     }
@@ -86,7 +87,7 @@ private fun ProFileManagerApp() {
     val activeCount = history.count { it.state == "Queued" || it.state == "Running" }
     val selectedFiles = files.filter { it.uri.toString() in selected }
     val selectedBytes = selectedFiles.sumOf { it.size }
-    val freeBytes = remember { runCatching { StatFs(Environment.getDataDirectory().absolutePath).availableBytes }.getOrDefault(0L) }
+    var freeBytes by remember { mutableLongStateOf(runCatching { StatFs(Environment.getDataDirectory().absolutePath).availableBytes }.getOrDefault(0L)) }
 
     MaterialTheme(colorScheme = darkColorScheme()) {
         Scaffold(topBar = {
