@@ -75,6 +75,14 @@ object TransferQueue {
     }
 
     @Synchronized
+    fun saveUnlessCancelled(context: Context, job: TransferJob): Boolean {
+        val current = get(context, job.id) ?: return false
+        if (current.state == "Cancelled") return false
+        save(context, job)
+        return true
+    }
+
+    @Synchronized
     fun save(context: Context, job: TransferJob) {
         val jobs = all(context).filterNot { it.id == job.id }.toMutableList()
         jobs.add(job)
