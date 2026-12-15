@@ -113,7 +113,7 @@ object TransferQueue {
 
     private fun schedule(context: Context, job: TransferJob) {
         val request = OneTimeWorkRequestBuilder<DurableTransferWorker>()
-            .setInputData(workDataOf(DurableTransferWorker.KEY_JOB_ID to job.id))
+            .setInputData(Data.Builder().putString(DurableTransferWorker.KEY_JOB_ID, job.id).build())
             .addTag("pro_file_manager_transfer")
             .addTag("job-" + job.id)
             .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 20, java.util.concurrent.TimeUnit.SECONDS)
