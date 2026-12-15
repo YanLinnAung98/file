@@ -37,6 +37,9 @@ class DurableTransferWorker(
             val source = Uri.parse(job.sourceUri)
             val destination = DocumentFile.fromTreeUri(applicationContext, Uri.parse(job.destinationUri))
                 ?: throw IllegalStateException("Destination folder is no longer accessible")
+            if (TransferQueue.get(applicationContext, jobId)?.state == "Cancelled") {
+                return@withContext Result.success()
+            }
             if (destination.findFile(job.fileName) != null) {
                 TransferQueue.save(applicationContext, job.copy(state = "Skipped", message = "A file with this name already exists"))
                 return@withContext Result.success()
@@ -55,6 +58,7 @@ class DurableTransferWorker(
                 ?: throw IllegalStateException("Cannot create temporary destination file")
             val sourceDigest = MessageDigest.getInstance("SHA-256")
             var bytesCopied = 0L
+            var lastReportedPercent = -1
             try {
                 val input = applicationContext.contentResolver.openInputStream(source)
                     ?: throw IllegalStateException("Source media is unavailable. Reconnect the USB / SD card.")
@@ -64,18 +68,22 @@ class DurableTransferWorker(
                     output.use { dst ->
                         val buffer = ByteArray(1024 * 1024)
                         while (true) {
-                            if (isStopped) throw CancellationException("Transfer cancelled")
+                            if (isStopped) throw CancellationException("Worker stopped")
+                            if (TransferQueue.get(applicationContext, jobId)?.state == "Cancelled") throw JobCancelledException()
                             val count = src.read(buffer)
                             if (count < 0) break
                             dst.write(buffer, 0, count)
                             sourceDigest.update(buffer, 0, count)
                             bytesCopied += count
                             val percent = if (job.size <= 0L) 0 else ((bytesCopied * 100) / job.size).toInt().coerceIn(0, 99)
-                            setProgress(workDataOf("progress" to percent, "bytes" to bytesCopied))
-                            TransferQueue.save(applicationContext, job.copy(
-                                state = "Running", progress = percent, message = "Copying ${job.fileName}: $percent%"
-                            ))
-                            setForeground(foregroundInfo("Copying ${job.fileName}", percent))
+                            if (percent != lastReportedPercent) {
+                                lastReportedPercent = percent
+                                setProgress(workDataOf("progress" to percent, "bytes" to bytesCopied))
+                                TransferQueue.save(applicationContext, job.copy(
+                                    state = "Running", progress = percent, message = "Copying ${job.fileName}: $percent%"
+                                ))
+                                setForeground(foregroundInfo("Copying ${job.fileName}", percent))
+                            }
                         }
                         dst.flush()
                     }
@@ -90,7 +98,8 @@ class DurableTransferWorker(
                 verify.use { stream ->
                     val buffer = ByteArray(1024 * 1024)
                     while (true) {
-                        if (isStopped) throw CancellationException("Transfer cancelled")
+                        if (isStopped) throw CancellationException("Worker stopped")
+                        if (TransferQueue.get(applicationContext, jobId)?.state == "Cancelled") throw JobCancelledException()
                         val count = stream.read(buffer)
                         if (count < 0) break
                         destinationDigest.update(buffer, 0, count)
@@ -111,6 +120,10 @@ class DurableTransferWorker(
                     state = "Completed", progress = 100, message = "Copied and SHA-256 verified"
                 ))
                 Result.success()
+            } catch (cancelled: JobCancelledException) {
+                temp.delete()
+                TransferQueue.save(applicationContext, job.copy(state = "Cancelled", message = "Cancelled by user"))
+                return@withContext Result.success()
             } catch (cancelled: CancellationException) {
                 temp.delete()
                 throw cancelled
@@ -126,7 +139,7 @@ class DurableTransferWorker(
             TransferQueue.save(applicationContext, job.copy(state = "Failed", message = message))
             if (runAttemptCount < 2 && !message.contains("not enough internal storage", true)) {
                 Result.retry()
-            } else Result.failure()
+            } else Result.success()
         }
     }
 
@@ -160,6 +173,8 @@ class DurableTransferWorker(
         } else ForegroundInfo(5100, notification)
     }
 }
+
+private class JobCancelledException : Exception()
 
 private fun formatBytes(bytes: Long): String {
     if (bytes < 1024) return "$bytes B"
