@@ -210,6 +210,8 @@ private fun ProFileManagerApp() {
                             } catch (error: Exception) {
                                 busy = false
                                 status = "Could not start transfer: ${error.message}"
+                                context.getSharedPreferences("transfer_state", android.content.Context.MODE_PRIVATE)
+                                    .edit().putBoolean("running", false).putString("status", status).apply()
                             }
                         }
                     ) {
