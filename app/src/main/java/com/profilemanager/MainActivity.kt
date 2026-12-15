@@ -226,7 +226,7 @@ private fun ProFileManagerApp() {
         AlertDialog(onDismissRequest = { preview = null }, title = { Text(item.name, maxLines = 2, overflow = TextOverflow.Ellipsis) },
             text = {
                 if (item.doc.type?.startsWith("video/") == true || item.name.substringAfterLast('.', "").lowercase() in setOf("mp4","mov","m4v","3gp","webm")) {
-                    AndroidView(Modifier.fillMaxWidth().height(230.dp), factory = { c ->
+                    AndroidView(factory = { c ->
                         VideoView(c).apply {
                             val controller = MediaController(c); controller.setAnchorView(this); setMediaController(controller)
                             setVideoURI(item.doc.uri); setOnPreparedListener { it.start() }
