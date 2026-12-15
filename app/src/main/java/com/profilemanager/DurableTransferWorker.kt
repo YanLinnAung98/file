@@ -49,7 +49,7 @@ class DurableTransferWorker(
             val reserve = 128L * 1024L * 1024L
             if (available < job.size + reserve) {
                 TransferQueue.save(applicationContext, job.copy(state = "Failed", message = "Not enough internal storage. Need about ${formatBytes(job.size + reserve)}; available ${formatBytes(available)}"))
-                return@withContext Result.failure()
+                return@withContext Result.success()
             }
 
             val tempName = ".${job.fileName}.profilemanager-part"
@@ -110,6 +110,7 @@ class DurableTransferWorker(
                     !sourceDigest.digest().contentEquals(destinationDigest.digest())) {
                     throw IllegalStateException("SHA-256 verification failed")
                 }
+                if (TransferQueue.get(applicationContext, jobId)?.state == "Cancelled") throw JobCancelledException()
                 if (destination.findFile(job.fileName) != null) {
                     throw IllegalStateException("Destination name appeared during copy; refusing to overwrite")
                 }
@@ -138,6 +139,7 @@ class DurableTransferWorker(
             val message = error.message ?: "Transfer failed"
             TransferQueue.save(applicationContext, job.copy(state = "Failed", message = message))
             if (runAttemptCount < 2 && !message.contains("not enough internal storage", true)) {
+                TransferQueue.save(applicationContext, job.copy(state = "Queued", message = "Temporary error; automatic retry scheduled: " + message))
                 Result.retry()
             } else Result.success()
         }
