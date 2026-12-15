@@ -53,8 +53,8 @@ object TransferQueue {
     @Synchronized
     fun markRunning(context: Context, job: TransferJob): Boolean {
         val current = get(context, job.id) ?: return false
-        if (current.state != "Queued") return false
-        save(context, current.copy(state = "Running", progress = 0, message = "Preparing file"))
+        if (current.state !in setOf("Queued", "Running", "Interrupted", "Finalizing")) return false
+        save(context, current.copy(state = "Running", progress = 0, message = "Preparing or recovering file"))
         return true
     }
 
@@ -86,8 +86,14 @@ object TransferQueue {
     fun save(context: Context, job: TransferJob) {
         val jobs = all(context).filterNot { it.id == job.id }.toMutableList()
         jobs.add(job)
+        val activeStates = setOf("Queued", "Running", "Finalizing")
+        val activeJobs = jobs.filter { it.state in activeStates }
+        val recentHistory = jobs.filter { it.state !in activeStates }
+            .sortedByDescending { it.createdAt }
+            .take(100)
+        val retainedJobs = (activeJobs + recentHistory).distinctBy { it.id }
         val array = JSONArray()
-        jobs.sortedByDescending { it.createdAt }.take(100).forEach { item ->
+        retainedJobs.sortedByDescending { it.createdAt }.forEach { item ->
             array.put(JSONObject().apply {
                 put("id", item.id); put("sourceUri", item.sourceUri)
                 put("destinationUri", item.destinationUri); put("fileName", item.fileName)
