@@ -149,21 +149,50 @@ private fun ProFileManagerApp() {
             return
         }
         val items = clipboard.toList()
+        val move = cutMode
         scope.launch {
-            var added = 0
-            for (uri in items) {
-                val doc = DocumentFile.fromSingleUri(context, uri)
-                if (doc != null && doc.exists() && !doc.isDirectory) {
-                    val authority = target.uri.authority ?: error("Destination provider is unavailable")
-                    val targetDocumentId = DocumentsContract.getDocumentId(target.uri)
-                    val destinationTreeUri = DocumentsContract.buildTreeDocumentUri(authority, targetDocumentId)
-                    TransferQueue.enqueue(context, uri, destinationTreeUri, doc.name ?: "file", doc.length().coerceAtLeast(0L), moveAfterCopy = cutMode)
-                    added++
+            val files = withContext(Dispatchers.IO) {
+                items.mapNotNull { uri ->
+                    runCatching {
+                        val doc = DocumentFile.fromSingleUri(context, uri)
+                        if (doc != null && doc.exists() && !doc.isDirectory) {
+                            Triple(uri, doc.name ?: "file", doc.length().coerceAtLeast(0L))
+                        } else null
+                    }.getOrNull()
                 }
             }
+            if (files.isEmpty()) {
+                message = "The selected source files are no longer available. Reconnect the drive and select them again."
+                return@launch
+            }
+            val requiredBytes = files.fold(0L) { total, file ->
+                if (Long.MAX_VALUE - total < file.third) Long.MAX_VALUE else total + file.third
+            }
+            val availableBytes = runCatching {
+                withContext(Dispatchers.IO) { StatFs(Environment.getDataDirectory().absolutePath).availableBytes }
+            }.getOrDefault(0L)
+            val reserveBytes = 128L * 1024L * 1024L
+            if (requiredBytes > (availableBytes - reserveBytes).coerceAtLeast(0L)) {
+                message = "Not enough phone storage for this batch. Need ${formatBytes(requiredBytes + reserveBytes)} including safety reserve; available ${formatBytes(availableBytes)}."
+                return@launch
+            }
+            val authority = target.uri.authority ?: run {
+                message = "Destination provider is unavailable."
+                return@launch
+            }
+            val destinationTreeUri = DocumentsContract.buildTreeDocumentUri(
+                authority, DocumentsContract.getDocumentId(target.uri)
+            )
+            var added = 0
+            for ((uri, name, size) in files) {
+                runCatching {
+                    TransferQueue.enqueue(context, uri, destinationTreeUri, name, size, moveAfterCopy = move)
+                }.onSuccess { added++ }
+            }
             message = "$added file(s) queued. SHA-256 verification runs before finalizing."
-            if (!cutMode) clipboard = emptyList()
-            else { clipboard = emptyList(); cutMode = false; message += " Source files will be deleted only after verified copy completes." }
+            clipboard = emptyList()
+            cutMode = false
+            if (move) message += " Source files will be deleted only after verified copy completes."
             history = TransferQueue.all(context)
         }
     }
