@@ -5,6 +5,8 @@ import android.provider.DocumentsContract
 import android.os.Bundle
 import android.os.Environment
 import android.os.StatFs
+import android.content.Intent
+import android.provider.Settings
 import android.widget.MediaController
 import android.widget.VideoView
 import androidx.activity.ComponentActivity
@@ -103,6 +105,17 @@ private fun ProFileManagerApp() {
             activePane = Pane.SOURCE
         }.onFailure { message = "Source permission failed: ${it.message}" }
     }
+    val allFilesAccessLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
+        if (Environment.isExternalStorageManager()) {
+            val rootFile = Environment.getExternalStorageDirectory()
+            val root = DocumentFile.fromFile(rootFile)
+            scan(Pane.PHONE, root, root, listOf(root))
+            activePane = Pane.PHONE
+            message = "Internal Shared Storage access granted."
+        } else {
+            message = "All files access was not granted. Internal storage browsing remains limited."
+        }
+    }
     val phonePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
         if (uri != null) runCatching {
             val id = android.provider.DocumentsContract.getTreeDocumentId(uri)
@@ -117,6 +130,10 @@ private fun ProFileManagerApp() {
 
     LaunchedEffect(Unit) {
         val prefs = context.getSharedPreferences("file_manager_settings", android.content.Context.MODE_PRIVATE)
+        if (Environment.isExternalStorageManager()) {
+            val root = DocumentFile.fromFile(Environment.getExternalStorageDirectory())
+            scan(Pane.PHONE, root, root, listOf(root))
+        }
         prefs.getString("source_tree_uri", null)?.let { saved ->
             runCatching {
                 val uri = Uri.parse(saved)
