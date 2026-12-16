@@ -1,6 +1,7 @@
 package com.profilemanager
 
 import android.net.Uri
+import android.provider.DocumentsContract
 import android.os.Bundle
 import android.os.Environment
 import android.os.StatFs
@@ -153,7 +154,10 @@ private fun ProFileManagerApp() {
             for (uri in items) {
                 val doc = DocumentFile.fromSingleUri(context, uri)
                 if (doc != null && doc.exists() && !doc.isDirectory) {
-                    TransferQueue.enqueue(context, uri, target.uri, doc.name ?: "file", doc.length().coerceAtLeast(0L), moveAfterCopy = cutMode)
+                    val authority = target.uri.authority ?: error("Destination provider is unavailable")
+                    val targetDocumentId = DocumentsContract.getDocumentId(target.uri)
+                    val destinationTreeUri = DocumentsContract.buildTreeDocumentUri(authority, targetDocumentId)
+                    TransferQueue.enqueue(context, uri, destinationTreeUri, doc.name ?: "file", doc.length().coerceAtLeast(0L), moveAfterCopy = cutMode)
                     added++
                 }
             }
