@@ -24,6 +24,9 @@ This audit found multiple reliability and workflow defects in the Phase 5 source
 | AUD-09 | Low | VideoView could outlive the preview dialog lifecycle. | Stop playback when AndroidView is released. | CI pending; repeated open/close test not run. |
 | AUD-10 | Medium | Very large size-plus-reserve calculations could overflow a signed Long. | Use subtraction-based capacity comparison and saturating required-size display. | CI pending; boundary test not run. |
 
+
+| AUD-11 | Medium | Cut recovery could report “source removed” if the SAF provider returned no DocumentFile for the source URI, even though deletion could not be confirmed. | Treat an unresolved source document as “could not be deleted”; only report removal when the source is confirmed absent or delete() succeeds. | Source fix committed as `1742ae0706bc87e47c5fec5e6f2699bb40dd4014`; latest CI and provider test pending. |
+
 ## Remaining product limitations / risks
 
 1. **Physical hardware validation is outstanding.** No USB OTG, SD card, Android OEM, codec, long transfer, low-storage, or reboot test can be honestly marked PASS from this environment.
