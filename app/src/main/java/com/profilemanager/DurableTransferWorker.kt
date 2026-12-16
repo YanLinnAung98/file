@@ -52,8 +52,9 @@ class DurableTransferWorker(
 
             val available = StatFs(android.os.Environment.getDataDirectory().absolutePath).availableBytes
             val reserve = 128L * 1024L * 1024L
-            if (available < job.size + reserve) {
-                TransferQueue.saveUnlessCancelled(applicationContext, job.copy(state = "Failed", message = "Not enough internal storage. Need about ${formatBytes(job.size + reserve)}; available ${formatBytes(available)}"), id.toString())
+            val requiredWithReserve = if (job.size > Long.MAX_VALUE - reserve) Long.MAX_VALUE else job.size + reserve
+            if (available <= reserve || job.size > available - reserve) {
+                TransferQueue.saveUnlessCancelled(applicationContext, job.copy(state = "Failed", message = "Not enough internal storage. Need about ${formatBytes(requiredWithReserve)}; available ${formatBytes(available)}"), id.toString())
                 return@withContext Result.success()
             }
 
