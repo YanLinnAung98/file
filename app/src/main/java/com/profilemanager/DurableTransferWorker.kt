@@ -5,6 +5,7 @@ import android.app.NotificationManager
 import android.content.Context
 import android.content.pm.ServiceInfo
 import android.net.Uri
+import android.provider.DocumentsContract
 import android.os.Build
 import android.os.StatFs
 import androidx.core.app.NotificationCompat
@@ -50,6 +51,8 @@ class DurableTransferWorker(
 
             val source = Uri.parse(job.sourceUri)
             val destinationUri = Uri.parse(job.destinationUri)
+            if (isProtectedDocumentUri(source)) throw SecurityException("Android/data and Android/obb are restricted sources.")
+            if (destinationUri.scheme != "file" && isProtectedDocumentUri(destinationUri)) throw SecurityException("Android/data and Android/obb are restricted destinations.")
             if (destinationUri.scheme == "file") {
                 return@withContext copyToInternalStorage(job, source, File(destinationUri.path ?: throw IllegalStateException("Invalid internal destination")), recoveringFinalizing, recoveringVerifiedDestination)
             }
@@ -58,6 +61,7 @@ class DurableTransferWorker(
             for (folderName in job.destinationPath) {
                 destination = destination.findFile(folderName)?.takeIf { it.isDirectory }
                     ?: throw IllegalStateException("Destination subfolder is no longer accessible: $folderName")
+                if (isProtectedDocumentUri(destination.uri)) throw SecurityException("Android/data and Android/obb are restricted destinations.")
             }
             if (TransferQueue.get(applicationContext, jobId)?.state == "Cancelled") {
                 return@withContext Result.success()
@@ -402,6 +406,19 @@ class DurableTransferWorker(
     }
 }
 
+private fun isProtectedDocumentUri(uri: Uri): Boolean {
+    if (uri.scheme == "file") {
+        val path = runCatching { File(uri.path ?: return false).canonicalPath }.getOrDefault("")
+        return InternalStoragePolicy.isProtectedPath(path)
+    }
+    if (uri.scheme != "content") return false
+    val ids = buildList {
+        runCatching { DocumentsContract.getDocumentId(uri) }.getOrNull()?.let(::add)
+        runCatching { DocumentsContract.getTreeDocumentId(uri) }.getOrNull()?.let(::add)
+    }
+    return ids.any(InternalStoragePolicy::isProtectedDocumentId)
+}
+
 private class JobCancelledException : Exception()
 
 private fun isProtectedAndroidPath(file: File): Boolean = InternalStoragePolicy.isProtectedPath(file.canonicalPath)
@@ -415,6 +432,7 @@ private fun deleteSourceUri(context: Context, uri: Uri): Boolean = runCatching {
         val file = File(uri.path ?: return false)
         !isProtectedAndroidPath(file) && file.isFile && file.delete()
     } else {
+        if (isProtectedDocumentUri(uri)) return false
         val document = DocumentFile.fromSingleUri(context, uri) ?: return false
         document.exists() && document.delete()
     }
