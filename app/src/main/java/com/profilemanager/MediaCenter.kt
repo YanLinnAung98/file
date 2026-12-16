@@ -74,18 +74,61 @@ internal fun MediaCenter(uri: android.net.Uri, fileName: String, fileSize: Long,
     var speedMenu by remember(uri) { mutableStateOf(false) }
     var volume by remember(uri) { mutableFloatStateOf(1f) }
     var fitMode by remember(uri) { mutableIntStateOf(AspectRatioFrameLayout.RESIZE_MODE_FIT) }
-    var subtitleMessage by remember(uri) { mutableStateOf("No external subtitle loaded") }
+    var subtitleMessage by remember(uri) { mutableStateOf("Checking subtitles…") }
+    var sleepMinutes by remember(uri) { mutableIntStateOf(0) }
+    var sleepRemaining by remember(uri) { mutableIntStateOf(0) }
+    var sleepMenu by remember(uri) { mutableStateOf(false) }
+    val prefs = remember(context) { context.getSharedPreferences("media_resume", android.content.Context.MODE_PRIVATE) }
+    val resumeKey = remember(uri) { "position:" + uri.toString() }
+    val playlist = remember(uri, kind) {
+        runCatching { DocumentFile.fromSingleUri(context, uri)?.parentFile?.listFiles()
+            ?.filter { it.isFile && mediaKind(it.name ?: "", it.type) == kind && (kind == MediaKind.VIDEO || kind == MediaKind.AUDIO) }
+            ?.sortedBy { it.name?.lowercase() ?: "" }?.map { it.uri }.orEmpty()
+        }.getOrDefault(emptyList()).let { if (uri in it) it else listOf(uri) }
+    }
+    val startIndex = playlist.indexOf(uri).coerceAtLeast(0)
 
     val player = remember(uri, kind) {
         if (kind == MediaKind.VIDEO || kind == MediaKind.AUDIO) {
             ExoPlayer.Builder(context).build().apply {
-                setMediaItem(MediaItem.fromUri(uri))
+                setMediaItems(playlist.map { MediaItem.fromUri(it) }, startIndex, prefs.getLong(resumeKey, 0L))
                 prepare()
                 playWhenReady = kind == MediaKind.VIDEO
             }
         } else null
     }
-    DisposableEffect(player) { onDispose { player?.release() } }
+    DisposableEffect(player, uri) { onDispose {
+        if (player != null && player.currentPosition > 0L) prefs.edit().putLong(resumeKey, player.currentPosition).apply()
+        player?.release()
+    } }
+    LaunchedEffect(player, uri) {
+        if (player != null && kind == MediaKind.VIDEO) {
+            val stem = fileName.substringBeforeLast('.', fileName)
+            val sub = DocumentFile.fromSingleUri(context, uri)?.parentFile?.listFiles()?.firstOrNull {
+                val n = it.name ?: ""
+                n.substringBeforeLast('.', n).equals(stem, true) && n.substringAfterLast('.', "").lowercase() in setOf("srt", "vtt")
+            }
+            if (sub != null) runCatching {
+                val ext = sub.name?.substringAfterLast('.', "")?.lowercase()
+                val cfg = MediaItem.SubtitleConfiguration.Builder(sub.uri)
+                    .setMimeType(if (ext == "vtt") MimeTypes.TEXT_VTT else MimeTypes.APPLICATION_SUBRIP)
+                    .setLanguage("und").setSelectionFlags(C.SELECTION_FLAG_DEFAULT).build()
+                player.setMediaItem(MediaItem.Builder().setUri(uri).setSubtitleConfigurations(listOf(cfg)).build(), prefs.getLong(resumeKey, 0L))
+                player.prepare()
+                player.playWhenReady = true
+                subtitleMessage = "Auto subtitle: " + (sub.name ?: "loaded")
+            }.onFailure { subtitleMessage = "Subtitle auto-load failed" }
+            else subtitleMessage = "No matching SRT/VTT subtitle found"
+        }
+    }
+    LaunchedEffect(sleepMinutes) {
+        if (sleepMinutes > 0) {
+            sleepRemaining = sleepMinutes
+            while (sleepRemaining > 0) { kotlinx.coroutines.delay(60_000); sleepRemaining-- }
+            player?.pause()
+            sleepMinutes = 0
+        }
+    }
 
     val subtitlePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { subtitleUri ->
         if (subtitleUri != null && player != null) {
@@ -114,6 +157,14 @@ internal fun MediaCenter(uri: android.net.Uri, fileName: String, fileSize: Long,
                     }
                     if (kind == MediaKind.VIDEO || kind == MediaKind.AUDIO) {
                         Box {
+                            TextButton(onClick = { sleepMenu = true }) { Text(if (sleepRemaining > 0) "Sleep " + sleepRemaining + "m" else "Timer", color = Color.White) }
+                            DropdownMenu(expanded = sleepMenu, onDismissRequest = { sleepMenu = false }) {
+                                listOf(0, 15, 30, 45, 60, 90).forEach { minutes ->
+                                    DropdownMenuItem(text = { Text(if (minutes == 0) "Cancel timer" else minutes.toString() + " minutes") }, onClick = { sleepMinutes = minutes; sleepMenu = false })
+                                }
+                            }
+                        }
+                        Box {
                             TextButton(onClick = { speedMenu = true }) { Text("${speed}×", color = Color.White) }
                             DropdownMenu(expanded = speedMenu, onDismissRequest = { speedMenu = false }) {
                                 listOf(0.5f, 0.75f, 1f, 1.25f, 1.5f, 1.75f, 2f).forEach { value ->
@@ -140,6 +191,8 @@ internal fun MediaCenter(uri: android.net.Uri, fileName: String, fileSize: Long,
                                 }
                             }, update = { it.player = player; it.resizeMode = fitMode }, modifier = Modifier.fillMaxWidth().weight(1f))
                             Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                                TextButton(onClick = { player?.seekToPreviousMediaItem() }, enabled = (player?.mediaItemCount ?: 0) > 1) { Text("Prev", color = Color.White) }
+                                TextButton(onClick = { player?.seekToNextMediaItem() }, enabled = (player?.mediaItemCount ?: 0) > 1) { Text("Next", color = Color.White) }
                                 IconButton(onClick = { player?.let { it.seekTo((it.currentPosition - 10_000).coerceAtLeast(0)) } }) { Icon(Icons.Default.FastRewind, "Back 10 seconds", tint = Color.White) }
                                 IconButton(onClick = { player?.let { it.seekTo((it.currentPosition + 10_000).coerceAtMost(it.duration.coerceAtLeast(0))) } }) { Icon(Icons.Default.FastForward, "Forward 10 seconds", tint = Color.White) }
                                 TextButton(onClick = {
