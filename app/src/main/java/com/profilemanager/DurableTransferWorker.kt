@@ -90,7 +90,10 @@ class DurableTransferWorker(
 
             // Use a per-job temporary name; never delete a user file that merely shares the source filename.
             val tempName = ".profilemanager-${job.id}.part"
-            destination.findFile(tempName)?.delete()
+            val staleTemp = destination.findFile(tempName)
+            if (staleTemp != null && !staleTemp.delete()) {
+                throw IllegalStateException("Cannot remove this job's previous partial file")
+            }
             val temp = destination.createFile("application/octet-stream", tempName)
                 ?: throw IllegalStateException("Cannot create temporary destination file")
             val sourceDigest = MessageDigest.getInstance("SHA-256")
