@@ -19,7 +19,8 @@ data class TransferJob(
     val createdAt: Long = System.currentTimeMillis(),
     val attempt: Int = 0,
     val moveAfterCopy: Boolean = false,
-    val workerId: String = ""
+    val workerId: String = "",
+    val destinationPath: List<String> = emptyList()
 )
 
 object TransferQueue {
@@ -45,7 +46,10 @@ object TransferQueue {
                     createdAt = item.optLong("createdAt"),
                     attempt = item.optInt("attempt"),
                     moveAfterCopy = item.optBoolean("moveAfterCopy", false),
-                    workerId = item.optString("workerId", "")
+                    workerId = item.optString("workerId", ""),
+                    destinationPath = (item.optJSONArray("destinationPath")?.let { path ->
+                        (0 until path.length()).mapNotNull { path.optString(it).takeIf { value -> value.isNotBlank() } }
+                    } ?: emptyList())
                 )
             }.sortedByDescending { it.createdAt }
         } catch (_: Exception) { emptyList() }
@@ -120,20 +124,21 @@ object TransferQueue {
                 put("destinationUri", item.destinationUri); put("fileName", item.fileName)
                 put("size", item.size); put("state", item.state); put("progress", item.progress)
                 put("message", item.message); put("createdAt", item.createdAt); put("attempt", item.attempt)
-                put("moveAfterCopy", item.moveAfterCopy); put("workerId", item.workerId)
+                put("moveAfterCopy", item.moveAfterCopy); put("workerId", item.workerId); put("destinationPath", JSONArray(item.destinationPath))
             })
         }
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString(KEY_JOBS, array.toString()).commit()
     }
 
-    fun enqueue(context: Context, sourceUri: Uri, destinationUri: Uri, fileName: String, size: Long, moveAfterCopy: Boolean = false) {
+    fun enqueue(context: Context, sourceUri: Uri, destinationUri: Uri, destinationPath: List<String>, fileName: String, size: Long, moveAfterCopy: Boolean = false) {
         val job = TransferJob(
             id = UUID.randomUUID().toString(),
             sourceUri = sourceUri.toString(),
             destinationUri = destinationUri.toString(),
             fileName = fileName,
             size = size,
-            moveAfterCopy = moveAfterCopy
+            moveAfterCopy = moveAfterCopy,
+            destinationPath = destinationPath
         )
         save(context, job)
         schedule(context, job)
