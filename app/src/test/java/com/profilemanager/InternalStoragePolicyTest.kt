@@ -30,12 +30,12 @@ class InternalStoragePolicyTest {
 
     @Test fun validatesRenameNames() {
         assertTrue(InternalStoragePolicy.validateRenameName("", "old.txt", emptyList()) != null)
-        assertTrue(validateRenameName("   ", "old.txt", emptyList()) != null)
-        assertTrue(validateRenameName("../escape", "old.txt", emptyList()) != null)
-        assertTrue(validateRenameName("new\\name", "old.txt", emptyList()) != null)
-        assertTrue(validateRenameName("report.txt", "old.txt", listOf("REPORT.TXT")) != null)
-        assertTrue(validateRenameName("old.txt", "old.txt", emptyList()) != null)
-        assertTrue(validateRenameName("new.txt", "old.txt", listOf("other.txt")) == null)
+        assertTrue(InternalStoragePolicy.validateRenameName("   ", "old.txt", emptyList()) != null)
+        assertTrue(InternalStoragePolicy.validateRenameName("../escape", "old.txt", emptyList()) != null)
+        assertTrue(InternalStoragePolicy.validateRenameName("new\\name", "old.txt", emptyList()) != null)
+        assertTrue(InternalStoragePolicy.validateRenameName("report.txt", "old.txt", listOf("REPORT.TXT")) != null)
+        assertTrue(InternalStoragePolicy.validateRenameName("old.txt", "old.txt", emptyList()) != null)
+        assertTrue(InternalStoragePolicy.validateRenameName("new.txt", "old.txt", listOf("other.txt")) == null)
     }
 
     @Test fun rejectsPathTraversalOutsideRoot() {
