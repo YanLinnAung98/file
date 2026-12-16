@@ -58,7 +58,8 @@ private fun mediaKind(name: String, mime: String?): MediaKind {
     }
 }
 
-@OptIn(UnstableApi::class, ExperimentalMaterial3Api::class)
+@androidx.annotation.OptIn(UnstableApi::class)
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun MediaCenter(uri: android.net.Uri, fileName: String, fileSize: Long, onClose: () -> Unit) {
     val context = androidx.compose.ui.platform.LocalContext.current
