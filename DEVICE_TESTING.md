@@ -3,9 +3,9 @@
 **Build under test:** Phase 5 debug APK  
 **Repository:** `YanLinnAung98/file`  
 **Branch:** `feature/pro-file-manager`  
-**Latest PR-head commit:** `775d339a525df80416cc2bc3fd2bc54113d94ad0`  
-**GitHub Actions:** Run #81 / Run ID `49713512151`  
-**Build result:** IN PROGRESS (latest reliability fixes + lint/unit-test tasks)  
+**Latest PR-head commit:** `af34013f96af3919ec680fc1ab219c69bc2fe7e7`  
+**GitHub Actions:** Run #83 / Run ID `49713720070`  
+**Build result:** PENDING (latest reliability fixes + lint/unit-test tasks)  
 **Artifact:** Awaiting successful latest run upload  
 **Test status:** NOT RUN ON A PHYSICAL ANDROID DEVICE  
 **Important:** A successful CI build proves compilation and packaging only. It does not prove that SAF USB/SD access, playback, long transfers, SHA-256, cancellation, recovery, or device-specific behavior works on hardware.
@@ -19,8 +19,8 @@
 | Tester / date / time | NOT RECORDED |
 | Phone manufacturer / model | NOT RECORDED |
 | Android version / API level | NOT RECORDED |
-| APK install source / version | Latest Run #81 artifact — pending |
-| Build commit | `775d339a...` |
+| APK install source / version | Latest Run #83 artifact — pending |
+| Build commit | `af34013f...` |
 | Internal free storage before testing | NOT RECORDED |
 | OTG adapter / card reader model | NOT RECORDED |
 | USB drive make / capacity / filesystem | NOT RECORDED |
@@ -223,8 +223,8 @@ Follow-up issue:
 
 | Area | Status | Evidence |
 |---|---|---|
-| Current source / commit | VERIFIED | PR branch head is `775d339a525df80416cc2bc3fd2bc54113d94ad0`; source fixes are committed. |
-| Latest Android debug build | PENDING | Run #81 (`49713512151`) is validating the latest PR-head commit, including Android lint and unit-test tasks. |
+| Current source / commit | VERIFIED | PR branch head is `af34013f96af3919ec680fc1ab219c69bc2fe7e7`; source fixes are committed. |
+| Latest Android debug build | PENDING | Run #83 (`49713720070`) is validating the latest PR-head commit, including Android lint and unit-test tasks. |
 | Latest APK artifact upload | PENDING | Use only the artifact uploaded by a successful run matching the current PR-head SHA. |
 | Portrait tabs / landscape dual pane | NOT RUN | Requires physical device or emulator layout verification. |
 | Grid/List interaction | NOT RUN | Requires UI interaction test. |
