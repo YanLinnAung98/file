@@ -27,7 +27,6 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -99,22 +98,6 @@ internal fun MediaCenter(uri: android.net.Uri, fileName: String, fileSize: Long,
     val audioManager = remember(context) { context.getSystemService(Context.AUDIO_SERVICE) as AudioManager }
     val activity = remember(context) { context.findActivity() }
     var brightness by remember(uri) { mutableFloatStateOf(activity?.window?.attributes?.screenBrightness?.takeIf { it >= 0f } ?: 0.5f) }
-    val equalizer = remember(player) {
-        runCatching {
-            player?.audioSessionId?.takeIf { it > 0 }?.let { Equalizer(0, it) }
-        }.getOrNull()
-    }
-    DisposableEffect(equalizer) {
-        onDispose { runCatching { equalizer?.release() } }
-    }
-    LaunchedEffect(equalizer, equalizerEnabled) {
-        if (equalizer != null) runCatching {
-            equalizer.enabled = equalizerEnabled
-            val count = equalizer.numberOfBands.toInt().coerceAtMost(5)
-            equalizerBandLevels = (0 until count).map { equalizer.getBandLevel(it.toShort()).toFloat() }
-            equalizerStatus = if (equalizerEnabled) "Equalizer enabled" else "Equalizer ready"
-        }.onFailure { equalizerStatus = "Equalizer not supported by device" }
-    }
     val prefs = remember(context) { context.getSharedPreferences("media_resume", android.content.Context.MODE_PRIVATE) }
     val resumeKey = remember(uri) { "position:" + uri.toString() }
     val playlist = remember(uri, kind) {
@@ -133,6 +116,22 @@ internal fun MediaCenter(uri: android.net.Uri, fileName: String, fileSize: Long,
                 playWhenReady = kind == MediaKind.VIDEO
             }
         } else null
+    }
+    val equalizer = remember(player) {
+        runCatching {
+            player?.audioSessionId?.takeIf { it > 0 }?.let { Equalizer(0, it) }
+        }.getOrNull()
+    }
+    DisposableEffect(equalizer) {
+        onDispose { runCatching { equalizer?.release() } }
+    }
+    LaunchedEffect(equalizer, equalizerEnabled) {
+        if (equalizer != null) runCatching {
+            equalizer.enabled = equalizerEnabled
+            val count = equalizer.numberOfBands.toInt().coerceAtMost(5)
+            equalizerBandLevels = (0 until count).map { equalizer.getBandLevel(it.toShort()).toFloat() }
+            equalizerStatus = if (equalizerEnabled) "Equalizer enabled" else "Equalizer ready"
+        }.onFailure { equalizerStatus = "Equalizer not supported by device" }
     }
     DisposableEffect(player, uri) { onDispose {
         if (player != null && player.currentPosition > 0L) prefs.edit().putLong(resumeKey, player.currentPosition).apply()
@@ -228,26 +227,27 @@ internal fun MediaCenter(uri: android.net.Uri, fileName: String, fileSize: Long,
                                     keepScreenOn = true
                                 }
                             }, update = { it.player = player; it.resizeMode = fitMode }, modifier = Modifier.fillMaxSize())
-                            Row(Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(1.dp).pointerInput(uri) {
-                                var total = 0f
-                                detectVerticalDragGestures(onVerticalDrag = { change, dragAmount ->
-                                    total += dragAmount
-                                    if (kotlin.math.abs(total) >= 8f) {
-                                        if (change.position.x < size.width / 2f) {
-                                            brightness = (brightness - total / 900f).coerceIn(0.05f, 1f)
-                                            activity?.window?.attributes = activity.window.attributes.apply { screenBrightness = brightness }
-                                        } else {
-                                            val max = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
-                                            val current = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
-                                            val next = (current - (total / 45f).toInt()).coerceIn(0, max)
-                                            audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, next, 0)
-                                            volume = next.toFloat() / max.coerceAtLeast(1)
-                                        }
-                                        total = 0f
+                            Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                Box(Modifier.fillMaxHeight().fillMaxWidth(0.22f).pointerInput(uri) {
+                                    detectVerticalDragGestures { change, dragAmount ->
                                         change.consume()
+                                        brightness = (brightness - dragAmount / 900f).coerceIn(0.05f, 1f)
+                                        activity?.window?.attributes = activity.window.attributes.apply { screenBrightness = brightness }
+                                        gestureHint = "Brightness " + (brightness * 100).toInt() + "%"
                                     }
-                                }, onDragEnd = { gestureHint = "Brightness " + (brightness * 100).toInt() + "% • Volume " + (volume * 100).toInt() + "%" })
-                            }) {}
+                                })
+                                Box(Modifier.fillMaxHeight().fillMaxWidth(0.28f).pointerInput(uri) {
+                                    detectVerticalDragGestures { change, dragAmount ->
+                                        change.consume()
+                                        val max = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
+                                        val current = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
+                                        val next = (current - (dragAmount / 45f).toInt()).coerceIn(0, max)
+                                        audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, next, 0)
+                                        volume = next.toFloat() / max.coerceAtLeast(1)
+                                        gestureHint = "Volume " + (volume * 100).toInt() + "%"
+                                    }
+                                })
+                            }
                             }
                             Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
                                 TextButton(onClick = { player?.seekToPreviousMediaItem() }, enabled = (player?.mediaItemCount ?: 0) > 1) { Text("Prev", color = Color.White) }
