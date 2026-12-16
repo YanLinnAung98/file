@@ -181,6 +181,10 @@ private fun ProFileManagerApp() {
             message = "Choose a destination folder and copy/cut files first."
             return
         }
+        if (isProtectedInternalUri(target.uri)) {
+            message = "Android/data and Android/obb are restricted destinations."
+            return
+        }
         if (which != Pane.PHONE) {
             message = "Transfers are currently directed to Phone Storage to preserve verified-copy safety."
             return
