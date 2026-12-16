@@ -172,8 +172,9 @@ private fun ProFileManagerApp() {
                 withContext(Dispatchers.IO) { StatFs(Environment.getDataDirectory().absolutePath).availableBytes }
             }.getOrDefault(0L)
             val reserveBytes = 128L * 1024L * 1024L
-            if (requiredBytes > (availableBytes - reserveBytes).coerceAtLeast(0L)) {
-                message = "Not enough phone storage for this batch. Need ${formatBytes(requiredBytes + reserveBytes)} including safety reserve; available ${formatBytes(availableBytes)}."
+            val requiredWithReserve = if (requiredBytes > Long.MAX_VALUE - reserveBytes) Long.MAX_VALUE else requiredBytes + reserveBytes
+            if (availableBytes <= reserveBytes || requiredBytes > availableBytes - reserveBytes) {
+                message = "Not enough phone storage for this batch. Need ${formatBytes(requiredWithReserve)} including safety reserve; available ${formatBytes(availableBytes)}."
                 return@launch
             }
             val rootUri = phone.root?.uri ?: run {
