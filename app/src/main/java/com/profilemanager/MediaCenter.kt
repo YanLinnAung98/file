@@ -139,7 +139,7 @@ internal fun MediaCenter(uri: android.net.Uri, fileName: String, fileSize: Long,
             }
             controller.setMediaItems(items, startIndex, prefs.getLong(resumeKey, 0L))
             controller.prepare()
-            controller.playWhenReady = kind == MediaKind.VIDEO
+            controller.playWhenReady = true
         }
     }
     DisposableEffect(player, uri) {
