@@ -21,15 +21,16 @@ object InternalStoragePolicy {
         val volume = documentId.substring(0, separator)
         if (!volume.equals("primary", ignoreCase = true)) return false
         val relative = documentId.substring(separator + 1).replace(92.toChar(), '/').trim('/')
-        return isProtectedPath("/storage/emulated/0/$relative")
+        val storagePath = if (volume.equals("primary", ignoreCase = true)) "/storage/emulated/0/$relative" else "/storage/$volume/$relative"
+        return isProtectedPath(storagePath)
     }
 
     fun isProtectedPath(path: String): Boolean {
         val normalized = path.replace(92.toChar(), '/').trimEnd('/').lowercase()
-        return normalized == "/storage/emulated/0/android/data" ||
-            normalized.startsWith("/storage/emulated/0/android/data/") ||
-            normalized == "/storage/emulated/0/android/obb" ||
-            normalized.startsWith("/storage/emulated/0/android/obb/")
+        if (!normalized.startsWith("/storage/")) return false
+        val removableVolumePath = Regex("^/storage/[^/]+/android/(data|obb)(/.*)?$").matches(normalized)
+        val primaryPath = Regex("^/storage/emulated/0/android/(data|obb)(/.*)?$").matches(normalized)
+        return primaryPath || removableVolumePath
     }
 
     fun isChildOf(root: File, candidate: File): Boolean {
