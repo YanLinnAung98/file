@@ -33,7 +33,12 @@ class DurableTransferWorker(
         val recoveringFinalizing = job.state == "Finalizing"
         val recoveringVerifiedDestination = job.state == "DestinationVerified"
         try {
-            if (!TransferQueue.markRunning(applicationContext, job, id.toString())) return@withContext Result.success()
+            if (!TransferQueue.markRunning(applicationContext, job, id.toString())) {
+                val latest = TransferQueue.get(applicationContext, jobId)
+                val canRetryClaim = latest?.state == "Queued" ||
+                    (latest?.workerId == id.toString() && latest.state in setOf("Running", "Interrupted", "Finalizing", "DestinationVerified"))
+                return@withContext if (canRetryClaim) Result.retry() else Result.success()
+            }
             ensureChannel()
             setForeground(foregroundInfo("Preparing ${job.fileName}", 0))
 
@@ -56,7 +61,9 @@ class DurableTransferWorker(
                 val message = if (!job.moveAfterCopy) "Copied and SHA-256 verified (recovered)" else if (removed) {
                     "Moved successfully; destination was verified before recovery and source is removed"
                 } else "Destination was verified; source removal could not be confirmed (check the source drive)"
-                TransferQueue.saveUnlessCancelled(applicationContext, job.copy(state = "Completed", progress = 100, message = message), id.toString())
+                if (!TransferQueue.saveUnlessCancelled(applicationContext, job.copy(state = "Completed", progress = 100, message = message), id.toString())) {
+                    throw IllegalStateException("Could not persist recovered completion state")
+                }
                 return@withContext Result.success()
             }
             if (existingFinal != null) {
@@ -71,9 +78,13 @@ class DurableTransferWorker(
                     val message = if (!job.moveAfterCopy) "Copied and SHA-256 verified (recovered)" else if (removed) {
                         "Moved successfully; destination SHA-256 verified and source removed"
                     } else "Destination copied and SHA-256 verified; source removal could not be confirmed (check the source drive)"
-                    TransferQueue.saveUnlessCancelled(applicationContext, job.copy(state = "Completed", progress = 100, message = message), id.toString())
+                    if (!TransferQueue.saveUnlessCancelled(applicationContext, job.copy(state = "Completed", progress = 100, message = message), id.toString())) {
+                        throw IllegalStateException("Could not persist recovered completion state")
+                    }
                 } else {
-                    TransferQueue.saveUnlessCancelled(applicationContext, job.copy(state = "Skipped", message = "A file with this name already exists"), id.toString())
+                    if (!TransferQueue.saveUnlessCancelled(applicationContext, job.copy(state = "Skipped", message = "A file with this name already exists"), id.toString())) {
+                        throw IllegalStateException("Could not persist destination conflict state")
+                    }
                 }
                 return@withContext Result.success()
             }
@@ -82,7 +93,9 @@ class DurableTransferWorker(
             val reserve = 128L * 1024L * 1024L
             val requiredWithReserve = if (job.size > Long.MAX_VALUE - reserve) Long.MAX_VALUE else job.size + reserve
             if (available <= reserve || job.size > available - reserve) {
-                TransferQueue.saveUnlessCancelled(applicationContext, job.copy(state = "Failed", message = "Not enough internal storage. Need about ${formatBytes(requiredWithReserve)}; available ${formatBytes(available)}"), id.toString())
+                if (!TransferQueue.saveUnlessCancelled(applicationContext, job.copy(state = "Failed", message = "Not enough internal storage. Need about ${formatBytes(requiredWithReserve)}; available ${formatBytes(available)}"), id.toString())) {
+                    throw IllegalStateException("Could not persist insufficient-storage state")
+                }
                 return@withContext Result.success()
             }
 
@@ -149,7 +162,13 @@ class DurableTransferWorker(
                     throw IllegalStateException("SHA-256 verification failed")
                 }
                 if (TransferQueue.get(applicationContext, jobId)?.state == "Cancelled") throw JobCancelledException()
-                if (!TransferQueue.markFinalizing(applicationContext, jobId, id.toString())) throw JobCancelledException()
+                if (!TransferQueue.markFinalizing(applicationContext, jobId, id.toString())) {
+                    val latest = TransferQueue.get(applicationContext, jobId)
+                    if (latest?.state == "Cancelled" || latest?.workerId != id.toString() || latest?.state != "Running") {
+                        throw JobCancelledException()
+                    }
+                    throw IllegalStateException("Could not persist finalizing state")
+                }
                 if (destination.findFile(job.fileName) != null) {
                     throw IllegalStateException("Destination name appeared during copy; refusing to overwrite")
                 }
@@ -170,9 +189,9 @@ class DurableTransferWorker(
                         "Destination copied and SHA-256 verified; source could not be deleted"
                     }
                 }
-                TransferQueue.saveUnlessCancelled(applicationContext, job.copy(
+                if (!TransferQueue.saveUnlessCancelled(applicationContext, job.copy(
                     state = "Completed", progress = 100, message = completionMessage
-                ), id.toString())
+                ), id.toString())) throw IllegalStateException("Could not persist completed transfer state")
                 Result.success()
             } catch (cancelled: JobCancelledException) {
                 temp.delete()
