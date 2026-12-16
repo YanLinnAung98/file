@@ -236,3 +236,30 @@ Follow-up issue:
 | Low-storage / filesystem edge cases | NOT RUN | Requires controlled device storage and test media. |
 
 **Release gate:** Phase 5 is build-verified, not device-tested. Do not label it production-ready until all Critical and High tests pass on the intended Android phone and USB/SD hardware. At minimum, complete browsing, preview, a 1 GiB transfer, a >4 GiB transfer on exFAT, independent SHA-256, Cut safety, cancellation, and restart recovery before release.
+
+
+---
+
+## 16. Regression tests added after source audit
+
+The following regressions are specifically required for the queue/browser hardening changes. These tests remain **NOT RUN** until exercised on a real device.
+
+| ID | Procedure | Expected result | Status |
+|---|---|---|---|
+| REG-01 | Select USB and Phone folders, close the app, then relaunch. | Previously granted roots are restored automatically; disconnected USB shows a recoverable message and can be reselected. | NOT RUN |
+| REG-02 | Browse to a nested Phone Storage folder (at least 3 levels), queue a copy there, and inspect the exact destination. | Worker uses the original granted tree permission plus the nested relative path; file lands in the selected nested folder. | NOT RUN |
+| REG-03 | Rapidly tap Retry twice on one failed job, or reproduce duplicate scheduling in a test build. | Exactly one worker owns the job; no two writers use the same temporary file. | NOT RUN |
+| REG-04 | Interrupt a transfer during final rename / immediately after verified rename, then allow WorkManager recovery. | Existing final file is checked against the source when recovering Finalizing; a persisted DestinationVerified state safely completes Cut recovery without deleting source early. | NOT RUN |
+| REG-05 | Select a batch larger than available free space (including 128 MiB reserve) and press Paste. | Entire batch is rejected before any job is queued; no partial batch is silently started. | NOT RUN |
+| REG-06 | Select a folder only, without selecting any files. | Copy/Cut are disabled; no empty clipboard operation is reported as successful. | NOT RUN |
+| REG-07 | Navigate quickly through several folders while list loading is delayed. | Only the latest folder scan result is displayed. | NOT RUN |
+| REG-08 | Open video preview, then close the dialog repeatedly. | VideoView playback is stopped/released; no audio continues after close. | NOT RUN |
+
+## 17. Source-audit notes
+
+- Queue worker ownership is persisted per WorkManager request ID. State updates are accepted only from the current owner; duplicate/stale workers cannot update progress or overwrite terminal states.
+- Interrupted jobs are retained alongside active queue entries rather than being counted among the 100 terminal-history records.
+- A verified destination marker is persisted before deleting a Cut source. This gives recovery a durable commit point after destination verification.
+- SAF folder selection is persisted and restored on relaunch. Nested destination folders are represented as a relative path under the original granted tree URI, avoiding a synthetic child-tree URI that may not carry the original grant.
+- Batch preflight checks the selected file sizes plus the 128 MiB reserve before enqueueing. The worker still performs its own per-file check.
+- Source-code inspection and CI do not replace physical-device testing. All tests above must be recorded with evidence.
