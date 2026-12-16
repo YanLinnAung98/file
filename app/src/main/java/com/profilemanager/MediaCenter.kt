@@ -7,6 +7,7 @@ import android.os.Build
 import android.util.Rational
 import android.content.Context
 import android.content.ContextWrapper
+import android.content.ComponentName
 import android.media.AudioManager
 import android.media.audiofx.Equalizer
 import android.graphics.Bitmap
@@ -44,7 +45,9 @@ import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.util.UnstableApi
-import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.session.MediaController
+import androidx.media3.session.SessionToken
+import com.google.common.util.concurrent.MoreExecutors
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import coil.compose.AsyncImage
@@ -118,14 +121,30 @@ internal fun MediaCenter(uri: android.net.Uri, fileName: String, fileSize: Long,
     }
     val startIndex = playlist.indexOf(uri).coerceAtLeast(0)
 
-    val player = remember(uri, kind) {
+    val sessionToken = remember(context) {
+        SessionToken(context, ComponentName(context, PlaybackService::class.java))
+    }
+    var player by remember { mutableStateOf<MediaController?>(null) }
+    DisposableEffect(sessionToken) {
+        val future = MediaController.Builder(context, sessionToken).buildAsync()
+        future.addListener({ player = runCatching { future.get() }.getOrNull() }, MoreExecutors.directExecutor())
+        onDispose {
+            MediaController.releaseFuture(future)
+            player = null
+        }
+    }
+    LaunchedEffect(player, uri, kind) {
+        val controller = player ?: return@LaunchedEffect
         if (kind == MediaKind.VIDEO || kind == MediaKind.AUDIO) {
-            ExoPlayer.Builder(context).build().apply {
-                setMediaItems(playlist.map { MediaItem.fromUri(it) }, startIndex, prefs.getLong(resumeKey, 0L))
-                prepare()
-                playWhenReady = kind == MediaKind.VIDEO
+            val items = playlist.map { itemUri ->
+                MediaItem.Builder().setUri(itemUri)
+                    .setMediaMetadata(androidx.media3.common.MediaMetadata.Builder().setTitle(if (itemUri == uri) fileName else itemUri.lastPathSegment ?: "Media").build())
+                    .build()
             }
-        } else null
+            controller.setMediaItems(items, startIndex, prefs.getLong(resumeKey, 0L))
+            controller.prepare()
+            controller.playWhenReady = kind == MediaKind.VIDEO
+        }
     }
     val equalizer = remember(player) {
         runCatching {
@@ -145,7 +164,6 @@ internal fun MediaCenter(uri: android.net.Uri, fileName: String, fileSize: Long,
     }
     DisposableEffect(player, uri) { onDispose {
         if (player != null && player.currentPosition > 0L) prefs.edit().putLong(resumeKey, player.currentPosition).apply()
-        player?.release()
     } }
     LaunchedEffect(player, uri) {
         if (player != null && kind == MediaKind.VIDEO) {
