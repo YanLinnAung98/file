@@ -3,10 +3,10 @@
 **Build under test:** Phase 5 debug APK  
 **Repository:** `YanLinnAung98/file`  
 **Branch:** `feature/pro-file-manager`  
-**Build commit:** `9b91b3ef104c1b373fa4a14c06fd3bf51915e32d`  
-**GitHub Actions:** Run #40 / Run ID `49579782600`  
-**Build result:** SUCCESS (debug APK assembled and artifact uploaded)  
-**Artifact:** `pro-file-manager-debug-apk`  
+**Latest PR-head commit:** `775d339a525df80416cc2bc3fd2bc54113d94ad0`  
+**GitHub Actions:** Run #81 / Run ID `49713512151`  
+**Build result:** IN PROGRESS (latest reliability fixes + lint/unit-test tasks)  
+**Artifact:** Awaiting successful latest run upload  
 **Test status:** NOT RUN ON A PHYSICAL ANDROID DEVICE  
 **Important:** A successful CI build proves compilation and packaging only. It does not prove that SAF USB/SD access, playback, long transfers, SHA-256, cancellation, recovery, or device-specific behavior works on hardware.
 
@@ -19,8 +19,8 @@
 | Tester / date / time | NOT RECORDED |
 | Phone manufacturer / model | NOT RECORDED |
 | Android version / API level | NOT RECORDED |
-| APK install source / version | Run #40 artifact |
-| Build commit | `9b91b3ef...` |
+| APK install source / version | Latest Run #81 artifact — pending |
+| Build commit | `775d339a...` |
 | Internal free storage before testing | NOT RECORDED |
 | OTG adapter / card reader model | NOT RECORDED |
 | USB drive make / capacity / filesystem | NOT RECORDED |
@@ -223,9 +223,9 @@ Follow-up issue:
 
 | Area | Status | Evidence |
 |---|---|---|
-| Phase 5 source / commit | VERIFIED | Branch head commit recorded as `9b91b3ef104c1b373fa4a14c06fd3bf51915e32d`. |
-| Android debug build | PASS | GitHub Actions Run #40 (`49579782600`) completed successfully. |
-| APK artifact upload | PASS | Run #40 uploaded `pro-file-manager-debug-apk`; artifact is available from the workflow run. |
+| Current source / commit | VERIFIED | PR branch head is `775d339a525df80416cc2bc3fd2bc54113d94ad0`; source fixes are committed. |
+| Latest Android debug build | PENDING | Run #81 (`49713512151`) is validating the latest PR-head commit, including Android lint and unit-test tasks. |
+| Latest APK artifact upload | PENDING | Use only the artifact uploaded by a successful run matching the current PR-head SHA. |
 | Portrait tabs / landscape dual pane | NOT RUN | Requires physical device or emulator layout verification. |
 | Grid/List interaction | NOT RUN | Requires UI interaction test. |
 | Built-in video playback | NOT RUN | Requires actual device codecs and sample files. |
