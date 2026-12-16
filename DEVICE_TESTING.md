@@ -262,6 +262,8 @@ The following regressions are specifically required for the queue/browser harden
 
 | REG-11 | Before transfer, create a harmless file whose name matches the old predictable partial-file pattern, then copy a different file with the same source base name. | Existing user files must remain untouched; only the current job's unique partial may be cleaned up. | NOT RUN |
 
+| REG-12 | If a test build can simulate a SharedPreferences commit failure during enqueue/finalization, trigger it; otherwise inspect logcat while device storage is critically low. | App must not start unpersisted jobs or delete Cut source unless DestinationVerified was durably saved; job retries or reports a clear recoverable error. | NOT RUN |
+
 ## 17. Source-audit notes
 
 - Queue worker ownership is persisted per WorkManager request ID. State updates are accepted only from the current owner; duplicate/stale workers cannot update progress or overwrite terminal states.
