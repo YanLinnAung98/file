@@ -303,17 +303,17 @@ private fun ProFileManagerApp() {
               Text("Offline • Local storage", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             HorizontalDivider()
-            listOf("Favorite", "Local", "Phone Storage", "USB / SD", "Library", "Network", "Tools", "Settings", "Transfer History").forEach { entry ->
+            listOf("Local", "USB / SD", "Transfers").forEach { entry ->
               NavigationDrawerItem(
                 label = { Text(entry) },
-                selected = entry == "Local" || (entry == "Transfer History" && selectedTab == 1),
+                selected = (entry == "Local" && selectedTab == 0 && activePane == Pane.PHONE) ||
+                  (entry == "USB / SD" && selectedTab == 0 && activePane == Pane.SOURCE) ||
+                  (entry == "Transfers" && selectedTab == 1),
                 onClick = {
                   when (entry) {
-                    "Local", "Phone Storage" -> { selectedTab = 0; activePane = Pane.PHONE }
+                    "Local" -> { selectedTab = 0; activePane = Pane.PHONE }
                     "USB / SD" -> { selectedTab = 0; activePane = Pane.SOURCE; if (source.root == null) sourcePicker.launch(null) }
-                    "Transfer History" -> selectedTab = 1
-                    "Settings" -> message = "Settings are available from the More menu."
-                    else -> message = "$entry section is coming soon."
+                    "Transfers" -> selectedTab = 1
                   }
                   scope.launch { drawerState.close() }
                 },
