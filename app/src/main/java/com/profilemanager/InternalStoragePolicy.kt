@@ -3,6 +3,18 @@ package com.profilemanager
 import java.io.File
 
 object InternalStoragePolicy {
+    fun validateRenameName(newName: String, currentName: String, siblingNames: List<String>): String? {
+        if (newName.isBlank()) return "Name cannot be empty."
+        if (newName == "." || newName == "..") return "That name is not allowed."
+        if (newName.length > 255) return "Name is too long (maximum 255 characters)."
+        if (newName.any { it == '/' || it == 92.toChar() || it == 0.toChar() || it.isISOControl() }) {
+            return "Name contains a character that is not allowed."
+        }
+        if (newName == currentName) return "Enter a different name."
+        if (siblingNames.any { it.equals(newName, ignoreCase = true) }) return "An item with that name already exists."
+        return null
+    }
+
     fun isProtectedDocumentId(documentId: String): Boolean {
         val separator = documentId.indexOf(':')
         if (separator <= 0) return false
