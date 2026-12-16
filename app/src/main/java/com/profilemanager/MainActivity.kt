@@ -76,6 +76,7 @@ private fun ProFileManagerApp() {
     var message by remember { mutableStateOf("Choose a USB/SD folder and an Internal Storage folder.") }
     var details by remember { mutableStateOf<TransferJob?>(null) }
     var manageItem by remember { mutableStateOf<BrowserItem?>(null) }
+    var deleteConfirmItem by remember { mutableStateOf<BrowserItem?>(null) }
     var renameText by remember { mutableStateOf("") }
 
     fun updatePane(which: Pane, value: PaneState) {
@@ -330,17 +331,29 @@ private fun ProFileManagerApp() {
     manageItem?.let { item ->
         AlertDialog(
             onDismissRequest = { manageItem = null },
-            title = { Text(item.name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+            title = { Text("Manage \${item.name}", maxLines = 1, overflow = TextOverflow.Ellipsis) },
             text = {
-                OutlinedTextField(value = renameText, onValueChange = { renameText = it }, singleLine = true, label = { Text("New name") })
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(if (item.isDirectory) "Folder" else "File")
+                    OutlinedTextField(value = renameText, onValueChange = { renameText = it }, singleLine = true, label = { Text("New name") })
+                }
             },
             confirmButton = {
                 TextButton(onClick = {
                     val nextName = renameText.trim()
-                    if (nextName.isBlank() || nextName == item.name || nextName.contains("/") || nextName.contains(92.toChar()) || isProtectedInternalUri(item.doc.uri)) {
-                        message = "Invalid name or restricted Android/data / Android/obb item."
+                    if (isProtectedInternalUri(item.doc.uri)) {
+                        message = "Android/data and Android/obb are restricted."
                     } else {
                         scope.launch {
+                            val validation = withContext(Dispatchers.IO) {
+                                val parent = if (activePane == Pane.SOURCE) source.stack.lastOrNull() else phone.stack.lastOrNull()
+                                val siblingNames = runCatching { parent?.listFiles()?.filter { it.uri != item.doc.uri }?.mapNotNull { it.name }.orEmpty() }.getOrDefault(emptyList())
+                                InternalStoragePolicy.validateRenameName(nextName, item.name, siblingNames)
+                            }
+                            if (validation != null) {
+                                message = validation
+                                return@launch
+                            }
                             val ok = withContext(Dispatchers.IO) { runCatching { item.doc.renameTo(nextName) }.getOrDefault(false) }
                             message = if (ok) "Renamed to $nextName" else "Rename failed; storage provider refused the operation."
                             val paneState = if (activePane == Pane.SOURCE) source else phone
@@ -353,22 +366,54 @@ private fun ProFileManagerApp() {
             dismissButton = {
                 Row {
                     TextButton(onClick = {
-                        val target = item
-                        if (isProtectedInternalUri(target.doc.uri)) {
+                        if (isProtectedInternalUri(item.doc.uri)) {
                             message = "Android/data and Android/obb are restricted."
                             manageItem = null
                         } else {
-                            scope.launch {
-                                val ok = withContext(Dispatchers.IO) { runCatching { target.doc.delete() }.getOrDefault(false) }
-                                message = if (ok) "Deleted ${target.name}" else "Delete failed; item may be protected or in use."
-                                val paneState = if (activePane == Pane.SOURCE) source else phone
-                                paneState.stack.lastOrNull()?.let { scan(activePane, it, paneState.root ?: it, paneState.stack) }
-                                manageItem = null
-                            }
+                            deleteConfirmItem = item
+                            manageItem = null
                         }
                     }) { Text("Delete", color = MaterialTheme.colorScheme.error) }
-                    TextButton(onClick = { manageItem = null }) { Text("Close") }
+                    TextButton(onClick = { manageItem = null }) { Text("Cancel") }
                 }
+            }
+        )
+    }
+
+    deleteConfirmItem?.let { item ->
+        AlertDialog(
+            onDismissRequest = { deleteConfirmItem = null },
+            title = { Text(if (item.isDirectory) "Delete folder?" else "Delete file?") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(item.name, style = MaterialTheme.typography.titleMedium)
+                    Text(
+                        if (item.isDirectory) "This will delete this folder and its contents. This action cannot be undone."
+                        else "This file will be permanently deleted. This action cannot be undone.",
+                        color = MaterialTheme.colorScheme.error
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    val target = item
+                    deleteConfirmItem = null
+                    if (isProtectedInternalUri(target.doc.uri)) {
+                        message = "Android/data and Android/obb are restricted."
+                    } else {
+                        scope.launch {
+                            val ok = withContext(Dispatchers.IO) {
+                                runCatching { target.doc.exists() && target.doc.delete() }.getOrDefault(false)
+                            }
+                            message = if (ok) "Deleted \${target.name}" else "Delete failed; item may be protected, unavailable, or in use."
+                            val paneState = if (activePane == Pane.SOURCE) source else phone
+                            paneState.stack.lastOrNull()?.let { scan(activePane, it, paneState.root ?: it, paneState.stack) }
+                        }
+                    }
+                }) { Text("Delete permanently", color = MaterialTheme.colorScheme.error) }
+            },
+            dismissButton = {
+                TextButton(onClick = { deleteConfirmItem = null }) { Text("Keep item") }
             }
         )
     }
@@ -454,9 +499,20 @@ private fun PaneBrowser(
 
 
 private fun isProtectedInternalUri(uri: Uri): Boolean {
-    if (uri.scheme != "file") return false
-    val path = runCatching { File(uri.path ?: return false).canonicalPath }.getOrDefault("")
-    return InternalStoragePolicy.isProtectedPath(path)
+    return when (uri.scheme) {
+        "file" -> {
+            val path = runCatching { File(uri.path ?: return false).canonicalPath }.getOrDefault("")
+            InternalStoragePolicy.isProtectedPath(path)
+        }
+        "content" -> {
+            val ids = buildList {
+                runCatching { DocumentsContract.getDocumentId(uri) }.getOrNull()?.let(::add)
+                runCatching { DocumentsContract.getTreeDocumentId(uri) }.getOrNull()?.let(::add)
+            }
+            ids.any(InternalStoragePolicy::isProtectedDocumentId)
+        }
+        else -> false
+    }
 }
 
 private fun formatBytes(bytes: Long): String {
