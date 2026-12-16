@@ -81,7 +81,7 @@ class DurableTransferWorker(
                                 lastReportedPercent = percent
                                 setProgress(Data.Builder().putInt("progress", percent).putLong("bytes", bytesCopied).build())
                                 if (!TransferQueue.updateProgress(
-                                        applicationContext, jobId, percent, "Copying ${job.fileName}: $percent%"
+                                        applicationContext, jobId, id.toString(), percent, "Copying ${job.fileName}: $percent%"
                                     )) throw JobCancelledException()
                                 setForeground(foregroundInfo("Copying ${job.fileName}", percent))
                             }
@@ -112,7 +112,7 @@ class DurableTransferWorker(
                     throw IllegalStateException("SHA-256 verification failed")
                 }
                 if (TransferQueue.get(applicationContext, jobId)?.state == "Cancelled") throw JobCancelledException()
-                if (!TransferQueue.markFinalizing(applicationContext, jobId)) throw JobCancelledException()
+                if (!TransferQueue.markFinalizing(applicationContext, jobId, id.toString())) throw JobCancelledException()
                 if (destination.findFile(job.fileName) != null) {
                     throw IllegalStateException("Destination name appeared during copy; refusing to overwrite")
                 }
@@ -131,9 +131,9 @@ class DurableTransferWorker(
                         "Destination copied and SHA-256 verified; source could not be deleted"
                     }
                 }
-                TransferQueue.save(applicationContext, job.copy(
+                TransferQueue.saveUnlessCancelled(applicationContext, job.copy(
                     state = "Completed", progress = 100, message = completionMessage
-                ))
+                ), id.toString())
                 Result.success()
             } catch (cancelled: JobCancelledException) {
                 temp.delete()
@@ -142,7 +142,7 @@ class DurableTransferWorker(
             } catch (cancelled: CancellationException) {
                 temp.delete()
                 TransferQueue.markInterruptedUnlessCancelled(
-                    applicationContext, jobId, "Interrupted by Android; retry will restart this file from the beginning"
+                    applicationContext, jobId, "Interrupted by Android; retry will restart this file from the beginning", id.toString()
                 )
                 throw cancelled
             } catch (error: Exception) {
@@ -151,7 +151,7 @@ class DurableTransferWorker(
             }
         } catch (cancelled: CancellationException) {
             TransferQueue.markInterruptedUnlessCancelled(
-                applicationContext, jobId, "Interrupted by Android; retry will restart this file from the beginning"
+                applicationContext, jobId, "Interrupted by Android; retry will restart this file from the beginning", id.toString()
             )
             throw cancelled
         } catch (error: Exception) {
@@ -159,13 +159,14 @@ class DurableTransferWorker(
             if (runAttemptCount < 2 && !message.contains("not enough internal storage", true)) {
                 val saved = TransferQueue.saveUnlessCancelled(
                     applicationContext,
-                    job.copy(state = "Queued", message = "Temporary error; automatic retry scheduled: " + message)
+                    job.copy(state = "Queued", message = "Temporary error; automatic retry scheduled: " + message, workerId = id.toString()),
+                    id.toString()
                 )
                 if (saved) Result.retry() else Result.success()
             } else {
                 TransferQueue.saveUnlessCancelled(
                     applicationContext,
-                    job.copy(state = "Failed", message = message)
+                    job.copy(state = "Failed", message = message), id.toString()
                 )
                 Result.success()
             }
