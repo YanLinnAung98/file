@@ -38,6 +38,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.text.DecimalFormat
+import java.io.File
 
 private data class BrowserItem(val doc: DocumentFile, val isDirectory: Boolean, val size: Long, val modified: Long) {
     val name: String get() = doc.name ?: "Unnamed"
@@ -84,6 +85,7 @@ private fun ProFileManagerApp() {
         scope.launch {
             val result = withContext(Dispatchers.IO) {
                 runCatching {
+                    if (isProtectedInternalUri(folder.uri)) throw SecurityException("Android/data and Android/obb are restricted.")
                     folder.listFiles().map { doc ->
                         BrowserItem(doc, doc.isDirectory, if (doc.isDirectory) 0L else doc.length().coerceAtLeast(0L), doc.lastModified())
                     }.sortedWith(compareBy<BrowserItem> { !it.isDirectory }.thenBy { it.name.lowercase() })
@@ -172,8 +174,8 @@ private fun ProFileManagerApp() {
             val files = withContext(Dispatchers.IO) {
                 items.mapNotNull { uri ->
                     runCatching {
-                        val doc = DocumentFile.fromSingleUri(context, uri)
-                        if (doc != null && doc.exists() && !doc.isDirectory) {
+                        val doc = if (uri.scheme == "file") uri.path?.let { DocumentFile.fromFile(File(it)) } else DocumentFile.fromSingleUri(context, uri)
+                        if (doc != null && doc.exists() && !doc.isDirectory && !isProtectedInternalUri(uri)) {
                             Triple(uri, doc.name ?: "file", doc.length().coerceAtLeast(0L))
                         } else null
                     }.getOrNull()
@@ -199,15 +201,15 @@ private fun ProFileManagerApp() {
                 message = "Choose Phone Storage again; its root folder is unavailable."
                 return@launch
             }
-            val authority = rootUri.authority ?: run {
-                message = "Destination provider is unavailable."
-                return@launch
+            val grantedTreeUri = if (rootUri.scheme == "file") rootUri else {
+                val authority = rootUri.authority ?: run {
+                    message = "Destination provider is unavailable."
+                    return@launch
+                }
+                DocumentsContract.buildTreeDocumentUri(authority, DocumentsContract.getTreeDocumentId(rootUri))
             }
-            val grantedTreeUri = DocumentsContract.buildTreeDocumentUri(
-                authority, DocumentsContract.getTreeDocumentId(rootUri)
-            )
             val destinationPath = phone.stack.drop(1).map { it.name ?: "" }
-            if (destinationPath.any { it.isBlank() }) {
+            if (destinationPath.any { it.isBlank() } || (rootUri.scheme == "file" && destinationPath.any { it.equals("Android", true) })) {
                 message = "Cannot resolve the selected destination folder path."
                 return@launch
             }
@@ -396,6 +398,14 @@ private fun PaneBrowser(
             }
         }
     }
+}
+
+
+private fun isProtectedInternalUri(uri: Uri): Boolean {
+    if (uri.scheme != "file") return false
+    val path = runCatching { File(uri.path ?: return false).canonicalPath.lowercase() }.getOrDefault("")
+    return path == "/storage/emulated/0/android/data" || path.startsWith("/storage/emulated/0/android/data/") ||
+        path == "/storage/emulated/0/android/obb" || path.startsWith("/storage/emulated/0/android/obb/")
 }
 
 private fun formatBytes(bytes: Long): String {
