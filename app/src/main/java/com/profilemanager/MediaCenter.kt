@@ -1,4 +1,3 @@
-@file:OptIn(androidx.media3.common.util.UnstableApi::class)
 package com.profilemanager
 
 import android.annotation.SuppressLint
@@ -75,6 +74,7 @@ private tailrec fun Context.findActivity(): Activity? = when (this) {
     else -> null
 }
 
+@androidx.media3.common.util.UnstableApi
 @Composable
 internal fun MediaCenter(uri: android.net.Uri, fileName: String, fileSize: Long, onClose: () -> Unit) {
     val context = androidx.compose.ui.platform.LocalContext.current
