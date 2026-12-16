@@ -62,7 +62,7 @@ object TransferQueue {
     fun markRunning(context: Context, job: TransferJob, workerId: String): Boolean {
         val current = get(context, job.id) ?: return false
         val canClaim = current.state == "Queued" ||
-            (current.state in setOf("Running", "Interrupted", "Finalizing") &&
+            (current.state in setOf("Running", "Interrupted", "Finalizing", "DestinationVerified") &&
                 (current.workerId == workerId || current.workerId.isBlank()))
         if (!canClaim) return false
         save(context, current.copy(
@@ -91,7 +91,7 @@ object TransferQueue {
     @Synchronized
     fun markInterruptedUnlessCancelled(context: Context, id: String, reason: String, workerId: String): Boolean {
         val current = get(context, id) ?: return false
-        if (current.state in setOf("Cancelled", "Completed", "Failed", "Skipped") || current.workerId != workerId) return false
+        if (current.state in setOf("Cancelled", "Completed", "Failed", "Skipped", "DestinationVerified") || current.workerId != workerId) return false
         save(context, current.copy(
             state = "Interrupted",
             progress = 0,
@@ -112,7 +112,7 @@ object TransferQueue {
     fun save(context: Context, job: TransferJob) {
         val jobs = all(context).filterNot { it.id == job.id }.toMutableList()
         jobs.add(job)
-        val activeStates = setOf("Queued", "Running", "Finalizing", "Interrupted")
+        val activeStates = setOf("Queued", "Running", "Finalizing", "Interrupted", "DestinationVerified")
         val activeJobs = jobs.filter { it.state in activeStates }
         val recentHistory = jobs.filter { it.state !in activeStates }
             .sortedByDescending { it.createdAt }
