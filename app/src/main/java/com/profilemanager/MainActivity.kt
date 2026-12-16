@@ -75,6 +75,7 @@ private fun ProFileManagerApp() {
         if (which == Pane.SOURCE) source = value else phone = value
     }
     fun scan(which: Pane, folder: DocumentFile, root: DocumentFile, stack: List<DocumentFile>) {
+        val token = if (which == Pane.SOURCE) ++sourceScanToken else ++phoneScanToken
         updatePane(which, if (which == Pane.SOURCE) source.copy(loading = true) else phone.copy(loading = true))
         scope.launch {
             val result = withContext(Dispatchers.IO) {
@@ -95,6 +96,7 @@ private fun ProFileManagerApp() {
     val sourcePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
         if (uri != null) runCatching {
             context.contentResolver.takePersistableUriPermission(uri, android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION or android.content.Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+            context.getSharedPreferences("file_manager_settings", android.content.Context.MODE_PRIVATE).edit().putString("source_tree_uri", uri.toString()).apply()
             val root = DocumentFile.fromTreeUri(context, uri) ?: error("Cannot open source folder")
             scan(Pane.SOURCE, root, root, listOf(root))
             activePane = Pane.SOURCE
@@ -105,6 +107,7 @@ private fun ProFileManagerApp() {
             val id = android.provider.DocumentsContract.getTreeDocumentId(uri)
             require(id.substringBefore(':').equals("primary", true)) { "Choose Internal shared storage, not SD card." }
             context.contentResolver.takePersistableUriPermission(uri, android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION or android.content.Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+            context.getSharedPreferences("file_manager_settings", android.content.Context.MODE_PRIVATE).edit().putString("phone_tree_uri", uri.toString()).apply()
             val root = DocumentFile.fromTreeUri(context, uri) ?: error("Cannot open destination folder")
             scan(Pane.PHONE, root, root, listOf(root))
             activePane = Pane.PHONE
@@ -112,6 +115,21 @@ private fun ProFileManagerApp() {
     }
 
     LaunchedEffect(Unit) {
+        val prefs = context.getSharedPreferences("file_manager_settings", android.content.Context.MODE_PRIVATE)
+        prefs.getString("source_tree_uri", null)?.let { saved ->
+            runCatching {
+                val uri = Uri.parse(saved)
+                val root = DocumentFile.fromTreeUri(context, uri) ?: error("Saved source folder is unavailable")
+                scan(Pane.SOURCE, root, root, listOf(root))
+            }.onFailure { message = "Reconnect/select USB or SD folder: ${it.message}" }
+        }
+        prefs.getString("phone_tree_uri", null)?.let { saved ->
+            runCatching {
+                val uri = Uri.parse(saved)
+                val root = DocumentFile.fromTreeUri(context, uri) ?: error("Saved phone folder is unavailable")
+                scan(Pane.PHONE, root, root, listOf(root))
+            }.onFailure { message = "Select Phone Storage folder again: ${it.message}" }
+        }
         while (true) {
             history = TransferQueue.all(context)
             freeBytes = runCatching { StatFs(Environment.getDataDirectory().absolutePath).availableBytes }.getOrDefault(0L)
@@ -235,7 +253,7 @@ private fun ProFileManagerApp() {
                             val controller = MediaController(c); controller.setAnchorView(this); setMediaController(controller)
                             setVideoURI(item.doc.uri); setOnPreparedListener { it.start() }
                         }
-                    })
+                    }, modifier = Modifier.fillMaxWidth().height(220.dp), onRelease = { it.stopPlayback() })
                 } else {
                     Column { Text("File preview is not available for this format."); Text(formatBytes(item.size), style = MaterialTheme.typography.bodySmall) }
                 }
@@ -257,7 +275,8 @@ private fun PaneBrowser(
     onActivate: () -> Unit, onOpen: (DocumentFile) -> Unit, onUp: () -> Unit,
     onCopy: (List<Uri>) -> Unit, onCut: (List<Uri>) -> Unit, onPreview: (BrowserItem) -> Unit, modifier: Modifier = Modifier
 ) {
-    var selected by remember(which) { mutableStateOf(setOf<String>()) }
+    var selected by remember(which, pane.stack.lastOrNull()?.uri?.toString()) { mutableStateOf(setOf<String>()) }
+    val selectedFiles = pane.items.filter { it.doc.uri.toString() in selected && !it.isDirectory }
     val visible = pane.items.filter { it.name.contains(search, true) }
     Card(modifier.fillMaxSize().clickable { onActivate() }, colors = CardDefaults.cardColors(containerColor = if (active) MaterialTheme.colorScheme.surfaceContainerHigh else MaterialTheme.colorScheme.surface)) {
         Column(Modifier.fillMaxSize().padding(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
