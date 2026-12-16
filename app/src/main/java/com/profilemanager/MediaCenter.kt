@@ -1,6 +1,11 @@
 package com.profilemanager
 
 import android.annotation.SuppressLint
+import android.app.Activity
+import android.content.Context
+import android.content.ContextWrapper
+import android.media.AudioManager
+import android.media.audiofx.Equalizer
 import android.graphics.Bitmap
 import android.graphics.pdf.PdfRenderer
 import android.content.Intent
@@ -22,6 +27,8 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
@@ -62,6 +69,12 @@ private fun mediaKind(name: String, mime: String?): MediaKind {
 @androidx.annotation.OptIn(UnstableApi::class)
 @OptIn(ExperimentalMaterial3Api::class)
 @SuppressLint("ProduceStateDoesNotAssignValue")
+private tailrec fun Context.findActivity(): Activity? = when (this) {
+    is Activity -> this
+    is ContextWrapper -> baseContext.findActivity()
+    else -> null
+}
+
 @Composable
 internal fun MediaCenter(uri: android.net.Uri, fileName: String, fileSize: Long, onClose: () -> Unit) {
     val context = androidx.compose.ui.platform.LocalContext.current
@@ -78,6 +91,30 @@ internal fun MediaCenter(uri: android.net.Uri, fileName: String, fileSize: Long,
     var sleepMinutes by remember(uri) { mutableIntStateOf(0) }
     var sleepRemaining by remember(uri) { mutableIntStateOf(0) }
     var sleepMenu by remember(uri) { mutableStateOf(false) }
+    var gestureHint by remember(uri) { mutableStateOf("Left: brightness • Right: volume") }
+    var showEqualizer by remember(uri) { mutableStateOf(false) }
+    var equalizerEnabled by remember(uri) { mutableStateOf(false) }
+    var equalizerBandLevels by remember(uri) { mutableStateOf(listOf(0f, 0f, 0f, 0f, 0f)) }
+    var equalizerStatus by remember(uri) { mutableStateOf("Equalizer unavailable") }
+    val audioManager = remember(context) { context.getSystemService(Context.AUDIO_SERVICE) as AudioManager }
+    val activity = remember(context) { context.findActivity() }
+    var brightness by remember(uri) { mutableFloatStateOf(activity?.window?.attributes?.screenBrightness?.takeIf { it >= 0f } ?: 0.5f) }
+    val equalizer = remember(player) {
+        runCatching {
+            player?.audioSessionId?.takeIf { it > 0 }?.let { Equalizer(0, it) }
+        }.getOrNull()
+    }
+    DisposableEffect(equalizer) {
+        onDispose { runCatching { equalizer?.release() } }
+    }
+    LaunchedEffect(equalizer, equalizerEnabled) {
+        if (equalizer != null) runCatching {
+            equalizer.enabled = equalizerEnabled
+            val count = equalizer.numberOfBands.toInt().coerceAtMost(5)
+            equalizerBandLevels = (0 until count).map { equalizer.getBandLevel(it.toShort()).toFloat() }
+            equalizerStatus = if (equalizerEnabled) "Equalizer enabled" else "Equalizer ready"
+        }.onFailure { equalizerStatus = "Equalizer not supported by device" }
+    }
     val prefs = remember(context) { context.getSharedPreferences("media_resume", android.content.Context.MODE_PRIVATE) }
     val resumeKey = remember(uri) { "position:" + uri.toString() }
     val playlist = remember(uri, kind) {
@@ -179,6 +216,7 @@ internal fun MediaCenter(uri: android.net.Uri, fileName: String, fileSize: Long,
                 when (kind) {
                     MediaKind.VIDEO, MediaKind.AUDIO -> {
                         if (kind == MediaKind.VIDEO) {
+                            Box(Modifier.fillMaxWidth().weight(1f)) {
                             AndroidView(factory = { viewContext ->
                                 PlayerView(viewContext).apply {
                                     this.player = player
@@ -189,7 +227,28 @@ internal fun MediaCenter(uri: android.net.Uri, fileName: String, fileSize: Long,
                                     resizeMode = fitMode
                                     keepScreenOn = true
                                 }
-                            }, update = { it.player = player; it.resizeMode = fitMode }, modifier = Modifier.fillMaxWidth().weight(1f))
+                            }, update = { it.player = player; it.resizeMode = fitMode }, modifier = Modifier.fillMaxSize())
+                            Row(Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(1.dp).pointerInput(uri) {
+                                var total = 0f
+                                detectVerticalDragGestures(onVerticalDrag = { change, dragAmount ->
+                                    total += dragAmount
+                                    if (kotlin.math.abs(total) >= 8f) {
+                                        if (change.position.x < size.width / 2f) {
+                                            brightness = (brightness - total / 900f).coerceIn(0.05f, 1f)
+                                            activity?.window?.attributes = activity.window.attributes.apply { screenBrightness = brightness }
+                                        } else {
+                                            val max = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
+                                            val current = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
+                                            val next = (current - (total / 45f).toInt()).coerceIn(0, max)
+                                            audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, next, 0)
+                                            volume = next.toFloat() / max.coerceAtLeast(1)
+                                        }
+                                        total = 0f
+                                        change.consume()
+                                    }
+                                }, onDragEnd = { gestureHint = "Brightness " + (brightness * 100).toInt() + "% • Volume " + (volume * 100).toInt() + "%" })
+                            }) {}
+                            }
                             Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
                                 TextButton(onClick = { player?.seekToPreviousMediaItem() }, enabled = (player?.mediaItemCount ?: 0) > 1) { Text("Prev", color = Color.White) }
                                 TextButton(onClick = { player?.seekToNextMediaItem() }, enabled = (player?.mediaItemCount ?: 0) > 1) { Text("Next", color = Color.White) }
@@ -208,6 +267,32 @@ internal fun MediaCenter(uri: android.net.Uri, fileName: String, fileSize: Long,
                                 }
                             }
                             Text(subtitleMessage, color = Color.LightGray, style = MaterialTheme.typography.labelSmall, modifier = Modifier.padding(horizontal = 16.dp))
+                            Text(gestureHint, color = Color.LightGray, style = MaterialTheme.typography.labelSmall, modifier = Modifier.padding(horizontal = 16.dp))
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                                TextButton(onClick = { showEqualizer = !showEqualizer }) { Text("Equalizer", color = Color.White) }
+                            }
+                            if (showEqualizer) {
+                                Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Text(equalizerStatus, color = Color.White, modifier = Modifier.weight(1f))
+                                        Switch(checked = equalizerEnabled, onCheckedChange = { equalizerEnabled = it })
+                                    }
+                                    equalizerBandLevels.forEachIndexed { index, level ->
+                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                            Text("Band " + (index + 1), color = Color.White, modifier = Modifier.width(64.dp))
+                                            Slider(value = level, onValueChange = { value ->
+                                                equalizerBandLevels = equalizerBandLevels.toMutableList().also { it[index] = value }
+                                                runCatching {
+                                                    val range = equalizer?.bandLevelRange
+                                                    if (range != null && index < (equalizer?.numberOfBands ?: 0)) {
+                                                        equalizer?.setBandLevel(index.toShort(), value.coerceIn(range[0].toFloat(), range[1].toFloat()).toInt().toShort())
+                                                    }
+                                                }.onFailure { equalizerStatus = "Equalizer control failed" }
+                                            }, valueRange = -1500f..1500f, modifier = Modifier.weight(1f))
+                                        }
+                                    }
+                                }
+                            }
                         } else {
                             Spacer(Modifier.weight(1f))
                             Icon(Icons.Default.MusicNote, null, tint = Color.White, modifier = Modifier.size(76.dp).align(Alignment.CenterHorizontally))
