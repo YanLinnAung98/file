@@ -19,7 +19,7 @@ object InternalStoragePolicy {
         val separator = documentId.indexOf(':')
         if (separator <= 0) return false
         val volume = documentId.substring(0, separator)
-        if (!volume.equals("primary", ignoreCase = true)) return false
+        if (!volume.matches(Regex("[A-Za-z0-9._-]+"))) return false
         val relative = documentId.substring(separator + 1).replace(92.toChar(), '/').trim('/')
         val storagePath = if (volume.equals("primary", ignoreCase = true)) "/storage/emulated/0/$relative" else "/storage/$volume/$relative"
         return isProtectedPath(storagePath)
