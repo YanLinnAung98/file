@@ -51,8 +51,7 @@ class DurableTransferWorker(
             if (recoveringVerifiedDestination) {
                 if (existingFinal == null) throw IllegalStateException("Previously verified destination is missing; source was kept safe")
                 val removed = if (job.moveAfterCopy) {
-                    val sourceDocument = DocumentFile.fromSingleUri(applicationContext, source)
-                    sourceDocument?.let { runCatching { it.exists() && it.delete() }.getOrDefault(false) } ?: false
+                    deleteSourceIfConfirmed(applicationContext, source)
                 } else false
                 val message = if (!job.moveAfterCopy) "Copied and SHA-256 verified (recovered)" else if (removed) {
                     "Moved successfully; destination was verified before recovery and source is removed"
@@ -67,8 +66,7 @@ class DurableTransferWorker(
                             message = "Recovered verified destination; finalizing"
                         ), id.toString())) throw IllegalStateException("Transfer state changed during recovery")
                     val removed = if (job.moveAfterCopy) {
-                        val sourceDocument = DocumentFile.fromSingleUri(applicationContext, source)
-                        sourceDocument?.let { !it.exists() || runCatching { it.delete() }.getOrDefault(false) } ?: false
+                        deleteSourceIfConfirmed(applicationContext, source)
                     } else false
                     val message = if (!job.moveAfterCopy) "Copied and SHA-256 verified (recovered)" else if (removed) {
                         "Moved successfully; destination SHA-256 verified and source removed"
@@ -165,8 +163,7 @@ class DurableTransferWorker(
                 var completionMessage = "Copied and SHA-256 verified"
                 if (job.moveAfterCopy) {
                     // DestinationVerified is persisted before deleting the source, making Cut recovery idempotent.
-                    val sourceDocument = DocumentFile.fromSingleUri(applicationContext, source)
-                    val removed = sourceDocument?.exists() != true || runCatching { sourceDocument.delete() }.getOrDefault(false)
+                    val removed = deleteSourceIfConfirmed(applicationContext, source)
                     completionMessage = if (removed) {
                         "Moved successfully; destination SHA-256 verified and source removed"
                     } else {
@@ -240,6 +237,11 @@ class DurableTransferWorker(
 }
 
 private class JobCancelledException : Exception()
+
+private fun deleteSourceIfConfirmed(context: Context, source: Uri): Boolean {
+    val document = DocumentFile.fromSingleUri(context, source) ?: return false
+    return runCatching { document.exists() && document.delete() }.getOrDefault(false)
+}
 
 private fun filesMatch(context: Context, source: Uri, destination: Uri, expectedSize: Long): Boolean {
     fun digest(uri: Uri): Pair<Long, ByteArray>? {
