@@ -176,17 +176,26 @@ private fun ProFileManagerApp() {
                 message = "Not enough phone storage for this batch. Need ${formatBytes(requiredBytes + reserveBytes)} including safety reserve; available ${formatBytes(availableBytes)}."
                 return@launch
             }
-            val authority = target.uri.authority ?: run {
+            val rootUri = phone.root?.uri ?: run {
+                message = "Choose Phone Storage again; its root folder is unavailable."
+                return@launch
+            }
+            val authority = rootUri.authority ?: run {
                 message = "Destination provider is unavailable."
                 return@launch
             }
-            val destinationTreeUri = DocumentsContract.buildTreeDocumentUri(
-                authority, DocumentsContract.getDocumentId(target.uri)
+            val grantedTreeUri = DocumentsContract.buildTreeDocumentUri(
+                authority, DocumentsContract.getTreeDocumentId(rootUri)
             )
+            val destinationPath = phone.stack.drop(1).map { it.name ?: "" }
+            if (destinationPath.any { it.isBlank() }) {
+                message = "Cannot resolve the selected destination folder path."
+                return@launch
+            }
             var added = 0
             for ((uri, name, size) in files) {
                 runCatching {
-                    TransferQueue.enqueue(context, uri, destinationTreeUri, name, size, moveAfterCopy = move)
+                    TransferQueue.enqueue(context, uri, grantedTreeUri, destinationPath, name, size, moveAfterCopy = move)
                 }.onSuccess { added++ }
             }
             message = "$added file(s) queued. SHA-256 verification runs before finalizing."
