@@ -64,7 +64,7 @@ class DurableTransferWorker(
             }
             val existingFinal = destination.findFile(job.fileName)
             if (recoveringVerifiedDestination) {
-                if (existingFinal == null) throw IllegalStateException("Previously verified destination is missing; source was kept safe")
+                if (existingFinal == null || !filesMatchUris(applicationContext, source, existingFinal.uri, job.size)) throw IllegalStateException("Previously verified destination is missing or mismatched; source was kept safe")
                 val removed = if (job.moveAfterCopy) {
                     deleteSourceIfConfirmed(applicationContext, source)
                 } else false
@@ -121,8 +121,7 @@ class DurableTransferWorker(
             var bytesCopied = 0L
             var lastReportedPercent = -1
             try {
-                val input = applicationContext.contentResolver.openInputStream(source)
-                    ?: throw IllegalStateException("Source media is unavailable. Reconnect the USB / SD card.")
+                val input = openSourceStream(applicationContext, source)
                 val output = applicationContext.contentResolver.openOutputStream(temp.uri, "w")
                     ?: throw IllegalStateException("Cannot write to destination")
                 input.use { src ->
@@ -441,13 +440,12 @@ private fun filesMatchUris(context: Context, source: Uri, destination: Uri, expe
 
 
 private fun deleteSourceIfConfirmed(context: Context, source: Uri): Boolean {
-    val document = DocumentFile.fromSingleUri(context, source) ?: return false
-    return runCatching { document.exists() && document.delete() }.getOrDefault(false)
+    return deleteSourceUri(context, source)
 }
 
 private fun filesMatch(context: Context, source: Uri, destination: Uri, expectedSize: Long): Boolean {
     fun digest(uri: Uri): Pair<Long, ByteArray>? {
-        val stream = context.contentResolver.openInputStream(uri) ?: return null
+        val stream = runCatching { openSourceStream(context, uri) }.getOrNull() ?: return null
         val hash = MessageDigest.getInstance("SHA-256")
         var count = 0L
         stream.use { input ->
