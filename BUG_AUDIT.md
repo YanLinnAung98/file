@@ -31,6 +31,8 @@ This audit found multiple reliability and workflow defects in the Phase 5 source
 
 | AUD-13 | Critical | The temporary file name was derived from the source filename and the worker deleted any existing file with that name before copying. A legitimate user file could be deleted if it matched the predictable temporary name. | Use a unique per-job temporary filename and refuse to proceed if that job's stale partial cannot be deleted. | Fix committed as `c2e39cfc2629e29e5cc7353de243e9e737463bef`; fresh CI and no-data-loss device test pending. |
 
+| AUD-14 | Critical | Queue persistence used `SharedPreferences.commit()` but ignored its Boolean result. The worker could proceed to Cut source deletion even when the durable `DestinationVerified` marker had not been written successfully. | Queue writes now return persistence success; worker finalization checks every critical state write, and retries when durable state cannot be committed instead of deleting source or claiming completion. | Fix commits: `c0f093d9c4a50616603656e3d9b9ee62ddeba485`, `05f571dc74198483a02e6cab25c661597fde0099`, `4f1cf232749d6a0b7835597382cd0bb118c955ca`; fresh CI pending. |
+
 ## Remaining product limitations / risks
 
 1. **Physical hardware validation is outstanding.** No USB OTG, SD card, Android OEM, codec, long transfer, low-storage, or reboot test can be honestly marked PASS from this environment.
