@@ -288,7 +288,7 @@ private fun ProFileManagerApp() {
                                 onActivate = { activePane = Pane.PHONE }, onOpen = { scan(Pane.PHONE, it, phone.root ?: it, phone.stack + it) },
                                 onUp = { if (phone.stack.size > 1) scan(Pane.PHONE, phone.stack[phone.stack.lastIndex - 1], phone.root!!, phone.stack.dropLast(1)) },
                                 onCopy = { clipboard = it; cutMode = false }, onCut = { clipboard = it; cutMode = true },
-                                onPreview = { preview = it }, modifier = Modifier.weight(1f))
+                                onPreview = { preview = it }, onManage = { manageItem = it; renameText = it.name }, modifier = Modifier.weight(1f))
                         }
                     } else {
                         TabRow(selectedTabIndex = if (activePane == Pane.SOURCE) 0 else 1) {
