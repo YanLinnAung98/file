@@ -1,189 +1,238 @@
-# Pro File Manager — Phase 4 Device Test Plan & Results
+# Pro File Manager — Phase 5 Physical Device Test Plan
 
-**Build under test:** Phase 4 debug APK  
+**Build under test:** Phase 5 debug APK  
 **Repository:** `YanLinnAung98/file`  
 **Branch:** `feature/pro-file-manager`  
-**Build commit:** `e4ca21d8acae5fd5b5c3c32129d484f4c33551ae`  
-**Build:** GitHub Actions Run #33 / Run ID `49573871471`  
+**Build commit:** `9b91b3ef104c1b373fa4a14c06fd3bf51915e32d`  
+**GitHub Actions:** Run #40 / Run ID `49579782600`  
+**Build result:** SUCCESS (debug APK assembled and artifact uploaded)  
 **Artifact:** `pro-file-manager-debug-apk`  
 **Test status:** NOT RUN ON A PHYSICAL ANDROID DEVICE  
-**Important:** CI build success is not evidence that USB/SD, playback, large-file I/O, cancellation, or recovery works on a real device. Fill in the result fields only after performing each test on hardware.
+**Important:** A successful CI build proves compilation and packaging only. It does not prove that SAF USB/SD access, playback, long transfers, SHA-256, cancellation, recovery, or device-specific behavior works on hardware.
 
-## 1. Test environment record
+---
 
-Complete this before testing:
+## 1. Test environment — fill in before execution
 
-| Field | Value |
+| Field | Actual value |
 |---|---|
-| Tester / date / time | Pending |
-| Phone manufacturer / model | Pending |
-| Android version / API level | Pending |
-| Available internal storage before test | Pending |
-| USB OTG adapter / card reader model | Pending |
-| USB drive make / capacity / filesystem | Pending |
-| SD card make / capacity / filesystem | Pending |
-| Source media formats | Pending (MP4 / MOV) |
-| APK version / commit | Phase 4 / `e4ca21d8...` |
-| Battery optimization setting | Pending |
-| Test destination folder | Pending |
+| Tester / date / time | NOT RECORDED |
+| Phone manufacturer / model | NOT RECORDED |
+| Android version / API level | NOT RECORDED |
+| APK install source / version | Run #40 artifact |
+| Build commit | `9b91b3ef...` |
+| Internal free storage before testing | NOT RECORDED |
+| OTG adapter / card reader model | NOT RECORDED |
+| USB drive make / capacity / filesystem | NOT RECORDED |
+| SD card make / capacity / filesystem | NOT RECORDED |
+| Sample file names / formats / exact byte sizes | NOT RECORDED |
+| Battery saver / app battery setting | NOT RECORDED |
+| Test destination folder | NOT RECORDED |
 
-Use a spare USB drive or SD card and non-valuable test videos. Keep the originals untouched until every copied file has been independently verified. Do not use the only copy of important footage.
+Use disposable test media and a spare USB/SD device. Keep a second copy of every source file. Never use the only copy of important footage. For a 5 GiB test, the phone must have more than the file size plus the app's 128 MiB safety reserve and additional operating headroom.
 
-## 2. Result vocabulary
+## 2. Result vocabulary and evidence rules
 
-For every test record one of:
-- **PASS** — all stated acceptance criteria met.
-- **FAIL** — reproducible mismatch, crash, data loss, corruption, or unsafe state.
-- **BLOCKED** — hardware, permission, or test prerequisite unavailable.
-- **NOT RUN** — not yet attempted.
+Use exactly one status per test:
+- **PASS** — every stated acceptance criterion was observed.
+- **FAIL** — a reproducible mismatch, crash, data loss, corruption, unsafe state, or misleading success occurred.
+- **BLOCKED** — required device, adapter, media, permissions, free space, or test condition was unavailable.
+- **NOT RUN** — not attempted yet.
 
-Attach evidence where possible: screenshot, screen recording, Android version, file sizes, elapsed time, app message, and relevant logcat excerpt. Do not mark an unperformed test as PASS.
+Do not mark tests PASS based only on source-code inspection or CI. Record screenshots / screen recordings, exact file sizes, elapsed time, device and Android version, app messages, and logcat excerpts where possible. For failures, preserve the app history and temporary/final destination state before retrying or cleaning up.
 
-## 3. USB / SD folder browsing
+## 3. Safe installation and first launch
 
-| ID | Test procedure | Expected result / acceptance criteria | Result |
+| ID | Procedure | Expected result | Status |
 |---|---|---|---|
-| USB-01 | Connect a USB flash drive through OTG. Open the source-folder picker and select the intended folder. | Android SAF picker opens; selected folder is shown as source; app does not request unrelated access. | NOT RUN |
-| USB-02 | Browse folders with nested directories (at least 3 levels). Enter a folder, then navigate back to its parent. | Correct folder contents shown; parent navigation works; no crash or accidental selection loss. | NOT RUN |
-| USB-03 | Browse a folder containing MP4, MOV, JPG, TXT, and subfolders. | Only supported video files appear in the video list; folders remain navigable; unrelated files are not queued. | NOT RUN |
-| USB-04 | Disconnect and reconnect the USB drive after granting folder access; reopen the app. | Valid persisted SAF access remains usable when Android/device supports it; unavailable media produces a clear recoverable error, not a crash. | NOT RUN |
-| SD-01 | Repeat USB-01 to USB-04 with an SD card and card reader. | Same behavior as USB; SD source is readable. | NOT RUN |
-| BROWSE-01 | Test empty folder, folder with many entries (500+ if available), long filenames, Burmese/Unicode names, and names with spaces. | No crash or truncation that makes files indistinguishable; empty state is clear; navigation remains responsive. | NOT RUN |
-| BROWSE-02 | Change sort order: name ascending/descending, largest/smallest, newest/oldest. | Order matches the selected sort; no item disappears or becomes duplicated. | NOT RUN |
-| BROWSE-03 | Search for a video in the current folder, including partial and mixed-case names. | Matching current-folder items appear; clearing search restores the folder listing. Note: Phase 4 search is current-folder only, not global recursive search. | NOT RUN |
-| BROWSE-04 | Select files, visit another folder, then return. | Selection behavior is consistent and visible. Record any stale or unexpected cross-folder selection. | NOT RUN |
+| SETUP-01 | Download the Run #40 artifact, extract the APK, install it on the test phone. | APK installs without package or signature error. | NOT RUN |
+| SETUP-02 | Launch the app, grant only permissions requested by Android during actual use. | App opens without crash; no login, account, or network setup is required. | NOT RUN |
+| SETUP-03 | Force-stop and relaunch before selecting storage. | App starts cleanly and shows a usable empty/setup state. | NOT RUN |
+| SETUP-04 | Deny a storage-tree selection, then retry and grant access. | App explains or handles the missing selection without crashing; picker can be opened again. | NOT RUN |
 
-## 4. Video preview
+## 4. Phase 5 dual-pane UI and browsing
 
-| ID | Test procedure | Expected result / acceptance criteria | Result |
+The intended layout is two storage panes: portrait uses tabs; landscape places the panes side by side. The source pane is USB/SD; the phone pane is internal storage.
+
+| ID | Procedure | Expected result | Status |
 |---|---|---|---|
-| PREV-01 | Preview a small MP4 from USB. | Video opens and plays; play/pause and seek controls respond. | NOT RUN |
-| PREV-02 | Preview a MOV file known to be supported by the phone's Android media codecs. | Playback succeeds or a clear unsupported-format error is shown; app does not crash. | NOT RUN |
-| PREV-03 | Pause, seek, resume, and close the preview dialog. | Controls work; closing preview stops playback/audio; opening another preview does not overlap audio. | NOT RUN |
-| PREV-04 | Disconnect the source while preview is open. | Playback fails gracefully; no app crash or stuck UI. | NOT RUN |
-| PREV-05 | Preview a large 1–5 GB video and seek to later portions. | Playback/seek behavior is recorded; no claim of support until tested with the actual codec/container and device. | NOT RUN |
+| UI-01 | Open the app in portrait orientation. | USB/SD and Phone Storage are reachable through two tabs; content is not clipped. | NOT RUN |
+| UI-02 | Switch between the two portrait tabs several times. | Correct pane title and folder contents are shown; no crash or stale pane content. | NOT RUN |
+| UI-03 | Rotate to landscape. | Source and phone panes appear side by side and remain usable. | NOT RUN |
+| UI-04 | Rotate back to portrait while browsing nested folders. | Layout returns to tabs; current folder remains understandable and navigation still works. | NOT RUN |
+| UI-05 | Toggle Grid and List modes in each pane. | Both modes render folders/files correctly; names and actions remain accessible. | NOT RUN |
+| UI-06 | Browse at least three nested folder levels, then use Up/back navigation. | Correct parent folder is restored at each step. | NOT RUN |
+| UI-07 | Browse empty folder, 500+ entries if available, long names, spaces, Burmese/Unicode names, and mixed-case extensions. | No crash; empty state is clear; filenames remain distinguishable and readable. | NOT RUN |
+| UI-08 | Search for partial and mixed-case filenames, then clear search. | Search filters the current displayed folder; clearing restores its listing. Do not assume global recursive search. | NOT RUN |
+| UI-09 | Change sort order if the UI exposes sorting controls. | Items follow the selected order with no missing/duplicate entries. If no sort control is present, record N/A rather than assuming it exists. | NOT RUN |
+| UI-10 | Select several files, use Select All and None, and switch Grid/List. | Selection indicators and selected count remain accurate; no unintended file opens. | NOT RUN |
+| UI-11 | Tap a file row/card. | It selects the item; it does not unexpectedly launch the phone's external file manager. | NOT RUN |
+| UI-12 | Inspect status text and free-storage display. | Values/messages are readable and do not cover the file list or controls. | NOT RUN |
 
-## 5. Large-file transfer (1–5 GB)
+## 5. USB OTG and SD card access
 
-Prepare known test files at approximately 1 GiB, 3 GiB, and 5 GiB. Record exact byte sizes, source hashes, destination hashes, phone free space, USB/SD filesystem, and elapsed time. Use at least one MP4 and one MOV if available.
-
-| ID | Test procedure | Expected result / acceptance criteria | Result |
+| ID | Procedure | Expected result | Status |
 |---|---|---|---|
-| COPY-01 | Copy one approximately 1 GiB video from USB to internal storage. | Job completes; destination exists; exact byte size matches source; independently calculated SHA-256 matches. | NOT RUN |
-| COPY-02 | Copy one approximately 3 GiB video. | Same as COPY-01; no truncation, zero-byte output, or app crash. | NOT RUN |
-| COPY-03 | Copy one approximately 5 GiB video. | Same as COPY-01; enough free space is available; no 32-bit size/overflow issue. | NOT RUN |
-| COPY-04 | Select multiple videos whose combined size is large; start batch transfer. | Preflight rejects insufficient space before copying; otherwise queue processes files sequentially and each file verifies. | NOT RUN |
-| COPY-05 | Copy a file when a destination file with the same name already exists. | Existing destination is not silently overwritten; conflict is reported safely. | NOT RUN |
-| COPY-06 | Copy files with spaces, Unicode/Burmese characters, very long names, and uppercase extensions (e.g. .MP4/.MOV). | Names and file contents are preserved; supported extension matching behaves consistently. | NOT RUN |
-| COPY-07 | Observe progress during a long transfer and background the app. | Progress/foreground notification remains meaningful; transfer continues according to Android OS policy. Record OEM battery restrictions. | NOT RUN |
+| USB-01 | Connect USB flash drive through OTG. Use the source folder picker and grant access to the intended folder. | Android Storage Access Framework picker opens; selected source folder appears in the app. | NOT RUN |
+| USB-02 | Browse folders and open files/folders on the USB drive. | Folder contents load; no unrelated storage permission is requested. | NOT RUN |
+| USB-03 | Close/reopen the app with the USB still connected. | Persisted SAF permission is usable; no repeated picker prompt unless Android/provider revoked access. | NOT RUN |
+| USB-04 | Eject/disconnect USB, then revisit its pane. Reconnect and retry. | Missing-media error is handled without crash; access recovers after reconnect where supported. | NOT RUN |
+| SD-01 | Repeat USB-01 to USB-04 using an SD card/card reader. | SD source can be browsed under the same conditions. | NOT RUN |
+| SD-02 | Test read-only media or a provider that does not permit delete. | Browsing/copy remains possible; a Cut operation must never claim source deletion if provider refuses it. | NOT RUN |
+| MEDIA-01 | Test source media with FAT32 and exFAT if available; record the actual filesystem. | Supported files are readable. FAT32 cannot hold a single file larger than 4 GiB; use exFAT or another suitable filesystem for >4 GiB tests. | NOT RUN |
 
-## 6. SHA-256 integrity verification
+## 6. In-app video preview
 
-The app implementation computes SHA-256 while reading the source and then reads the destination back for comparison. Validate independently rather than relying only on the app's Completed state.
+Use the Play/preview action, not just tapping the file row. Preview is implemented with Android VideoView and device codecs; codec/container support varies by phone.
 
-1. On a computer, calculate the source file hash before transfer:
-   - Windows PowerShell: `Get-FileHash .\\sample.mp4 -Algorithm SHA256`
-   - macOS/Linux: `shasum -a 256 sample.mp4`
-2. Transfer the file using the app.
-3. Copy the destination file back to the computer or connect the phone to the computer and calculate its SHA-256.
-4. Compare the full 64-character hexadecimal hashes and exact byte sizes.
-5. Repeat for the 1 GiB, 3 GiB, and 5 GiB samples.
-
-| ID | Test procedure | Expected result / acceptance criteria | Result |
+| ID | Procedure | Expected result | Status |
 |---|---|---|---|
-| HASH-01 | Independently compare source and destination SHA-256 for 1 GiB file. | Exact hash and byte-size match. | NOT RUN |
-| HASH-02 | Repeat for 3 GiB and 5 GiB files. | Exact hash and byte-size match for each file. | NOT RUN |
-| HASH-03 | Use a deliberately damaged test copy as the source (not the original) or alter destination after completion, then re-check externally. | External hash mismatch is detected by the test process. Do not assume the app continuously revalidates completed files. | NOT RUN |
-| HASH-04 | Record whether the app exposes checksum values or only reports verification status. | Document actual UI behavior; do not infer an on-screen hash if none is displayed. | NOT RUN |
+| PREV-01 | Preview a small, known-good H.264/AAC MP4 from USB. | Video plays inside the app; it does not switch to an external file manager/player. | NOT RUN |
+| PREV-02 | Use play/pause, seek, resume, and close. | Controls respond; closing preview stops playback/audio. | NOT RUN |
+| PREV-03 | Preview a MOV file known to be supported by the device. | Plays, or displays a clear playback error without crashing. | NOT RUN |
+| PREV-04 | Preview an unsupported/corrupt video sample. | Failure is contained and recoverable; app remains usable. | NOT RUN |
+| PREV-05 | Disconnect USB while preview is active. | Playback stops/fails gracefully; no crash or permanently blocked UI. | NOT RUN |
+| PREV-06 | Open and close preview repeatedly, then preview a second file. | No overlapping audio, stale video, or obvious resource leak. | NOT RUN |
+| PREV-07 | Preview a 1–5 GiB video and seek to later positions. | Record startup time, seek behavior, and codec result; do not infer large-file playback support from a small sample. | NOT RUN |
 
-## 7. Cancellation and queue safety
+## 7. Copy / Cut / Paste workflow
 
-Cancel tests should use disposable test files. The worker treats Finalizing as the commit boundary: cancellation is expected to be available while Queued/Running, but not after Finalizing begins.
+Phase 5 paste target is **Phone Storage**. Test USB/SD → internal phone storage. Do not assume reverse Phone → USB copy is implemented.
 
-| ID | Test procedure | Expected result / acceptance criteria | Result |
+| ID | Procedure | Expected result | Status |
 |---|---|---|---|
-| CANCEL-01 | Cancel a queued item before it starts. | Item becomes Cancelled; it does not later copy unexpectedly. | NOT RUN |
-| CANCEL-02 | Cancel during an active large-file copy. | Partial temporary file is removed; final destination is not presented as a completed file; queue remains usable. | NOT RUN |
-| CANCEL-03 | Cancel one item in a multi-file queue. | Only the selected item is cancelled; later queued items follow the documented queue behavior. | NOT RUN |
-| CANCEL-04 | Attempt cancellation while status is Finalizing. | UI does not offer a misleading successful cancellation; final commit completes or reports a real error. | NOT RUN |
-| CANCEL-05 | Rapidly tap Cancel repeatedly and immediately retry. | No duplicate worker, corrupted final file, or status regression (e.g. Cancelled changing back to Completed). | NOT RUN |
+| CLIP-01 | Select one source file and tap Copy. | Clipboard message confirms one item copied; source remains unchanged. | NOT RUN |
+| CLIP-02 | Select multiple files and tap Copy, then switch to Phone Storage and Paste. | Each selected file is queued to the chosen internal destination; no source is removed. | NOT RUN |
+| CLIP-03 | Select one file and tap Cut, then Paste to Phone Storage. | Job is treated as move; source is deleted only after destination copy and SHA-256 verification succeed. | NOT RUN |
+| CLIP-04 | Cut from read-only USB/SD or provider that refuses deletion. | Destination is still verified; source remains; history/message clearly says source could not be deleted. | NOT RUN |
+| CLIP-05 | Paste into a folder containing a same-name file. | Existing destination is not overwritten; job reports a safe skipped/conflict outcome. | NOT RUN |
+| CLIP-06 | Cancel a Cut job before successful verification. | Source remains untouched; partial destination is removed; no false move-success message. | NOT RUN |
+| CLIP-07 | Select a folder and inspect available actions. | If folder copy/cut is not supported, UI must not silently claim it was queued. Record actual behavior. | NOT RUN |
+| CLIP-08 | Copy a file with Burmese/Unicode, spaces, and a long filename. | Name and content are preserved, or a clear provider limitation is reported. | NOT RUN |
 
-## 8. Recovery / interruption
+## 8. Large-file transfer: 1 GiB, 3 GiB, and 5 GiB
 
-Important implementation behavior: interrupted copies restart from byte zero; this build does not promise byte-for-byte resume.
+Prepare at least one MP4 and one MOV if possible. Prefer exFAT for files larger than 4 GiB. Record exact bytes rather than rounded “GB”.
 
-| ID | Test procedure | Expected result / acceptance criteria | Result |
+| ID | Procedure | Expected result | Status |
 |---|---|---|---|
-| REC-01 | Start a large transfer, force-stop the app during copying, then reopen it. | Active job is recovered/reconciled; interrupted work restarts safely from the beginning or reports a clear recoverable state; no partial file is marked Completed. | NOT RUN |
-| REC-02 | Start a transfer, reboot the phone, then reopen the app. | WorkManager/queue state is reconciled; no false Completed status; retry/recovery behavior is clear. | NOT RUN |
-| REC-03 | Disconnect USB/SD during transfer, wait for failure, reconnect, then Retry. | Error is recorded; Retry works after source is available; destination hash matches source. | NOT RUN |
-| REC-04 | Remove source permission or unmount media before retry. | Clear permission/media error; no crash or false success. | NOT RUN |
-| REC-05 | Interrupt during the Finalizing window if it can be safely reproduced. | No partial final file is reported as Completed; inspect destination and history carefully. | NOT RUN |
-| REC-06 | Queue several files, kill/restart the app, then inspect history and queue order. | Active queue items are retained; completed/cancelled terminal history remains consistent. | NOT RUN |
+| COPY-01 | Copy a ~1 GiB file from USB/SD to Phone Storage. | Completed; destination exact byte size matches source. | NOT RUN |
+| COPY-02 | Copy a ~3 GiB file. | Completed; exact byte size matches; no truncation or crash. | NOT RUN |
+| COPY-03 | Copy a ~5 GiB file from a filesystem that supports it. | Completed; exact byte size matches; no 4 GiB overflow/truncation. | NOT RUN |
+| COPY-04 | Queue multiple files with combined size near available storage. | Batch preflight blocks insufficient capacity before starting; otherwise files process sequentially. | NOT RUN |
+| COPY-05 | Background the app, lock screen, and monitor notification during a long transfer. | Foreground notification remains meaningful; transfer behavior is recorded for the device/OEM. | NOT RUN |
+| COPY-06 | Compare source and destination names, sizes, and playable result after transfer. | Destination is intact and can be opened/previewed where codec supports it. | NOT RUN |
 
-## 9. Storage and filesystem edge cases
+## 9. Independent SHA-256 verification
 
-| ID | Test procedure | Expected result / acceptance criteria | Result |
+The worker computes SHA-256 from the source stream and reads the temporary destination back for comparison before finalizing. Independently verify the result outside the app.
+
+**Before transfer and after transfer:**
+- Windows PowerShell: `Get-FileHash .\\sample.mp4 -Algorithm SHA256`
+- macOS/Linux: `shasum -a 256 sample.mp4`
+- Compare the full 64-character hash and exact byte size.
+- If possible, transfer the destination back to a computer before hashing; otherwise use a trusted on-device hashing utility and record its name/version.
+
+| ID | Procedure | Expected result | Status |
 |---|---|---|---|
-| SPACE-01 | Attempt a transfer when free space is less than selected file size plus the app's 128 MiB reserve. | Batch preflight blocks the transfer before copying and explains insufficient space. | NOT RUN |
-| SPACE-02 | Start with adequate space, then consume phone storage during transfer using a separate test process. | Worker fails safely; partial file is not marked complete; app reports a useful error. | NOT RUN |
-| SPACE-03 | Test a nearly full destination volume and then free space and retry. | Retry succeeds after space is available; no stale failure state. | NOT RUN |
-| SPACE-04 | Choose an SD card as destination if the UI exposes that path. | App rejects it; destination must be internal primary shared storage. | NOT RUN |
-| SPACE-05 | Test a USB/SD source formatted as exFAT, FAT32, and (if available) NTFS. | Read access is validated per device/Android support. FAT32 cannot store a single file larger than 4 GiB; record filesystem limitation rather than treating it as an app defect. | NOT RUN |
-| SPACE-06 | Test a file larger than 4 GiB from a filesystem that supports it (e.g. exFAT). | Exact size and hash match; no 4 GiB truncation. | NOT RUN |
-| SPACE-07 | Test destination filename collision and a destination folder that becomes unavailable. | No overwrite or false success; actionable error. | NOT RUN |
+| HASH-01 | Independently compare source and destination hash for the ~1 GiB file. | Exact SHA-256 and byte-size match. | NOT RUN |
+| HASH-02 | Repeat for ~3 GiB and ~5 GiB files. | Exact match for each file. | NOT RUN |
+| HASH-03 | Alter a disposable destination copy after transfer and hash it again. | External check shows a mismatch; this confirms the test method detects changed content. It does not imply the app continuously rechecks completed files. | NOT RUN |
+| HASH-04 | Inspect app transfer detail/history. | Record whether it reports verification status; do not assume raw hash values are shown in the UI. | NOT RUN |
 
-## 10. Crash, lifecycle, and usability checks
+## 10. Queue, cancellation, retry, and recovery
 
-| ID | Test procedure | Expected result / acceptance criteria | Result |
+Interrupted transfers restart from byte zero; this build does not promise byte-level resume. Finalizing is the commit boundary after verification.
+
+| ID | Procedure | Expected result | Status |
 |---|---|---|---|
-| LIFE-01 | Rotate screen / change orientation during browsing, preview, and transfer. | No crash; queue state remains intact. | NOT RUN |
-| LIFE-02 | Navigate away from preview and reopen it several times. | No overlapping playback/audio or obvious resource leak. | NOT RUN |
-| LIFE-03 | Lock screen during a transfer and leave it for 10+ minutes. | Foreground notification and transfer behavior remain consistent with Android background limits. | NOT RUN |
-| LIFE-04 | Deny or revoke a requested permission, then retry folder selection. | Clear explanation and recovery path; no crash. | NOT RUN |
-| LIFE-05 | Test on the oldest and newest Android versions available to the project. | Record API level and behavior; verify SAF and foreground-service compatibility. | NOT RUN |
+| QUEUE-01 | Queue at least three files. | Jobs execute sequentially; history identifies each file and state. | NOT RUN |
+| QUEUE-02 | Cancel a queued job before it starts. | It becomes Cancelled and does not later copy unexpectedly. | NOT RUN |
+| CANCEL-01 | Cancel during a large active copy. | Temporary partial file is removed; final file is not marked complete; source remains. | NOT RUN |
+| CANCEL-02 | Cancel one item in a multi-file queue. | Only the selected item is cancelled; other jobs follow queue order and remain valid. | NOT RUN |
+| CANCEL-03 | Tap Cancel repeatedly, then retry if offered. | No duplicate copy, corrupted final file, or state regression. | NOT RUN |
+| CANCEL-04 | Try to cancel when status is Finalizing. | UI does not claim cancellation succeeded after the commit boundary. | NOT RUN |
+| RETRY-01 | Disconnect source during transfer, allow failure/retry handling, reconnect, then retry. | Clear failure/recovery state; retry can complete and verify after source returns. | NOT RUN |
+| REC-01 | Start a large transfer, force-stop the app during copying, then relaunch. | Queue is reconciled; interrupted job restarts safely from byte zero or reports a clear recoverable state; partial output is not marked Completed. | NOT RUN |
+| REC-02 | Start a transfer and reboot during copying. | WorkManager/queue state recovers without false completion or source loss. | NOT RUN |
+| REC-03 | Revoke/unmount source access before retry. | Clear permission/media error; no crash or false success. | NOT RUN |
+| REC-04 | Queue several files, restart app, inspect queue and history. | Active work and terminal history remain consistent. | NOT RUN |
+| REC-05 | Interrupt around finalization only if safely reproducible. | No partial final file is reported Completed; inspect destination and queue history. | NOT RUN |
 
-## 11. Per-test execution log
+## 11. Storage and filesystem edge cases
 
-Copy this block for each executed test:
+| ID | Procedure | Expected result | Status |
+|---|---|---|---|
+| SPACE-01 | Attempt a copy with available space below file size + 128 MiB reserve. | Preflight/worker blocks the job with a clear insufficient-storage message. | NOT RUN |
+| SPACE-02 | Start with sufficient space, then consume storage during transfer using a separate test process. | Transfer fails safely; partial file is removed and not marked Completed. | NOT RUN |
+| SPACE-03 | Free space after a storage failure and retry. | Retry succeeds once sufficient space is available. | NOT RUN |
+| SPACE-04 | Select SD/USB as the destination if picker/UI allows it. | App rejects unsupported external destination; internal Phone Storage remains the intended destination. | NOT RUN |
+| SPACE-05 | Test destination folder removal/unavailability during transfer. | Useful failure state; no false success or overwrite. | NOT RUN |
+| SPACE-06 | Test duplicate filename conflict with an existing destination file. | Existing file remains byte-for-byte unchanged. | NOT RUN |
+| SPACE-07 | Test a source file that changes size or becomes unreadable during transfer. | Worker does not mark it Completed; error/retry state is recorded. | NOT RUN |
+
+## 12. Lifecycle, notifications, and usability
+
+| ID | Procedure | Expected result | Status |
+|---|---|---|---|
+| LIFE-01 | Rotate during browsing, preview, and transfer. | No crash; queue state remains intact. | NOT RUN |
+| LIFE-02 | Lock screen for 10+ minutes during transfer. | Transfer and notification behavior are stable within Android/OEM restrictions. | NOT RUN |
+| LIFE-03 | Test Android notification permission behavior on Android 13+. | If notification permission is denied, transfer behavior and user feedback remain understandable; record whether notification is visible. | NOT RUN |
+| LIFE-04 | Enable battery saver / OEM battery restriction and repeat a medium transfer. | Record whether OS throttles/stops work; app recovers safely if interrupted. | NOT RUN |
+| LIFE-05 | Rapidly navigate tabs, switch Grid/List, search, and open/close preview. | UI remains responsive; no crash or stale selection. | NOT RUN |
+| LIFE-06 | Test Burmese filenames and system font scaling/accessibility size. | Essential controls and filenames remain usable and not clipped beyond recognition. | NOT RUN |
+
+## 13. Execution log template
+
+Copy for every test performed:
 
 ```text
 Test ID:
 Date/time:
-Device / Android version:
-USB or SD device / filesystem:
+Tester:
+Phone model:
+Android version / API:
+APK build / commit:
+USB or SD model / filesystem:
+Source URI type (USB / SD / internal):
 Source filename:
-Source size (bytes):
-Destination free space before:
+Source size (exact bytes):
+Destination path:
+Free space before:
 Steps performed:
 Observed result:
 Expected result:
-PASS / FAIL / BLOCKED:
-Screenshot or recording:
-Logcat / error message:
+Status (PASS / FAIL / BLOCKED / NOT RUN):
+Elapsed time:
+App queue state / message:
 Source SHA-256:
 Destination SHA-256:
+Screenshot / screen recording:
+Logcat / error:
 Follow-up issue:
 ```
 
-## 12. Defect severity guide
+## 14. Defect severity
 
-- **Critical:** data loss, source modified/deleted, corrupted output marked Completed, overwrite of existing user data, or repeatable app crash that prevents safe use.
-- **High:** large-file truncation, checksum mismatch, unsafe cancellation/recovery, queue state corruption, or inability to access supported USB/SD media.
-- **Medium:** preview lifecycle issue, wrong sorting/search results, stale selection, misleading progress, or recoverable errors without useful messages.
-- **Low:** cosmetic alignment, minor wording, or non-blocking performance issue.
+- **Critical:** data loss, source deleted before verified copy, corrupted output marked Completed, silent overwrite, or repeatable crash causing unsafe operation.
+- **High:** 1–5 GiB truncation, SHA-256 mismatch, unsafe cancellation/recovery, queue corruption, or inability to browse supported USB/SD media.
+- **Medium:** video preview lifecycle issue, wrong pane/navigation, inaccurate selection, misleading progress, or recoverable error with poor feedback.
+- **Low:** cosmetic spacing, minor wording, or non-blocking performance issue.
 
-## 13. Current evidence-based status
+## 15. Evidence-based status at checklist preparation
 
 | Area | Status | Evidence |
 |---|---|---|
-| Android debug build | PASS | GitHub Actions Run #33 succeeded for commit `e4ca21d8...`. |
-| APK artifact upload | PASS | Artifact `pro-file-manager-debug-apk` was reported uploaded by Run #33. |
-| USB/SD browsing on hardware | NOT RUN | No physical Android device/OTG/card-reader session is available to this test record. |
-| Video preview on hardware | NOT RUN | Requires real device and sample media. |
-| 1–5 GiB transfer | NOT RUN | Requires real device, suitable source filesystem, and sufficient internal storage. |
-| Independent SHA-256 comparison | NOT RUN | Requires transferred output and independent hash calculation. |
-| Cancellation / recovery | NOT RUN | Requires real WorkManager execution and process/device interruption. |
-| Storage edge cases | NOT RUN | Requires controlled device storage and filesystem test setup. |
+| Phase 5 source / commit | VERIFIED | Branch head commit recorded as `9b91b3ef104c1b373fa4a14c06fd3bf51915e32d`. |
+| Android debug build | PASS | GitHub Actions Run #40 (`49579782600`) completed successfully. |
+| APK artifact upload | PASS | Run #40 uploaded `pro-file-manager-debug-apk`; artifact is available from the workflow run. |
+| Portrait tabs / landscape dual pane | NOT RUN | Requires physical device or emulator layout verification. |
+| Grid/List interaction | NOT RUN | Requires UI interaction test. |
+| Built-in video playback | NOT RUN | Requires actual device codecs and sample files. |
+| USB/SD browse and permission persistence | NOT RUN | Requires OTG/card reader and physical media. |
+| Copy/Cut/Paste | NOT RUN | Requires device SAF provider and real storage. |
+| 1–5 GiB transfer and independent SHA-256 | NOT RUN | Requires suitable media, filesystem, storage headroom, and independent hash tool. |
+| Cancellation / retry / recovery | NOT RUN | Requires actual WorkManager execution and process/device interruption. |
+| Low-storage / filesystem edge cases | NOT RUN | Requires controlled device storage and test media. |
 
-**Release gate:** Do not call Phase 4 device-tested or production-ready until all critical/high-risk tests pass on at least one real Android phone, and large-file/hash tests pass on the intended USB/SD hardware. Record failures before making fixes; rerun the affected tests after each fix.
+**Release gate:** Phase 5 is build-verified, not device-tested. Do not label it production-ready until all Critical and High tests pass on the intended Android phone and USB/SD hardware. At minimum, complete browsing, preview, a 1 GiB transfer, a >4 GiB transfer on exFAT, independent SHA-256, Cut safety, cancellation, and restart recovery before release.
