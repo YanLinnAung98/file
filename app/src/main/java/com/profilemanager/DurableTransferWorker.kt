@@ -30,6 +30,8 @@ class DurableTransferWorker(
     override suspend fun doWork(): Result = withContext(Dispatchers.IO) {
         val jobId = inputData.getString(KEY_JOB_ID) ?: return@withContext Result.failure()
         val job = TransferQueue.get(applicationContext, jobId) ?: return@withContext Result.failure()
+        val recoveringFinalizing = job.state == "Finalizing"
+        val recoveringVerifiedDestination = job.state == "DestinationVerified"
         try {
             if (!TransferQueue.markRunning(applicationContext, job, id.toString())) return@withContext Result.success()
             ensureChannel()
@@ -45,8 +47,36 @@ class DurableTransferWorker(
             if (TransferQueue.get(applicationContext, jobId)?.state == "Cancelled") {
                 return@withContext Result.success()
             }
-            if (destination.findFile(job.fileName) != null) {
-                TransferQueue.saveUnlessCancelled(applicationContext, job.copy(state = "Skipped", message = "A file with this name already exists"), id.toString())
+            val existingFinal = destination.findFile(job.fileName)
+            if (recoveringVerifiedDestination) {
+                if (existingFinal == null) throw IllegalStateException("Previously verified destination is missing; source was kept safe")
+                val removed = if (job.moveAfterCopy) {
+                    val sourceDocument = DocumentFile.fromSingleUri(applicationContext, source)
+                    sourceDocument?.exists() != true || runCatching { sourceDocument.delete() }.getOrDefault(false)
+                } else false
+                val message = if (!job.moveAfterCopy) "Copied and SHA-256 verified (recovered)" else if (removed) {
+                    "Moved successfully; destination was verified before recovery and source is removed"
+                } else "Destination was verified; source could not be deleted"
+                TransferQueue.saveUnlessCancelled(applicationContext, job.copy(state = "Completed", progress = 100, message = message), id.toString())
+                return@withContext Result.success()
+            }
+            if (existingFinal != null) {
+                if (recoveringFinalizing && filesMatch(applicationContext, source, existingFinal.uri, job.size)) {
+                    if (!TransferQueue.saveUnlessCancelled(applicationContext, job.copy(
+                            state = "DestinationVerified", progress = 99,
+                            message = "Recovered verified destination; finalizing"
+                        ), id.toString())) throw IllegalStateException("Transfer state changed during recovery")
+                    val removed = if (job.moveAfterCopy) {
+                        val sourceDocument = DocumentFile.fromSingleUri(applicationContext, source)
+                        sourceDocument?.exists() != true || runCatching { sourceDocument.delete() }.getOrDefault(false)
+                    } else false
+                    val message = if (!job.moveAfterCopy) "Copied and SHA-256 verified (recovered)" else if (removed) {
+                        "Moved successfully; destination SHA-256 verified and source removed"
+                    } else "Destination copied and SHA-256 verified; source could not be deleted"
+                    TransferQueue.saveUnlessCancelled(applicationContext, job.copy(state = "Completed", progress = 100, message = message), id.toString())
+                } else {
+                    TransferQueue.saveUnlessCancelled(applicationContext, job.copy(state = "Skipped", message = "A file with this name already exists"), id.toString())
+                }
                 return@withContext Result.success()
             }
 
@@ -124,12 +154,15 @@ class DurableTransferWorker(
                 if (!temp.renameTo(job.fileName)) {
                     throw IllegalStateException("Storage provider cannot finalize the temporary file")
                 }
+                if (!TransferQueue.saveUnlessCancelled(applicationContext, job.copy(
+                        state = "DestinationVerified", progress = 99,
+                        message = "Destination renamed and SHA-256 verified; finalizing"
+                    ), id.toString())) throw IllegalStateException("Transfer state changed before finalization")
                 var completionMessage = "Copied and SHA-256 verified"
                 if (job.moveAfterCopy) {
-                    // Delete the source only after the destination has been renamed
-                    // into place following a successful size + SHA-256 verification.
+                    // DestinationVerified is persisted before deleting the source, making Cut recovery idempotent.
                     val sourceDocument = DocumentFile.fromSingleUri(applicationContext, source)
-                    val removed = runCatching { sourceDocument?.delete() == true }.getOrDefault(false)
+                    val removed = sourceDocument?.exists() != true || runCatching { sourceDocument.delete() }.getOrDefault(false)
                     completionMessage = if (removed) {
                         "Moved successfully; destination SHA-256 verified and source removed"
                     } else {
@@ -201,6 +234,31 @@ class DurableTransferWorker(
 }
 
 private class JobCancelledException : Exception()
+
+private fun filesMatch(context: Context, source: Uri, destination: Uri, expectedSize: Long): Boolean {
+    fun digest(uri: Uri): Pair<Long, ByteArray>? {
+        val stream = context.contentResolver.openInputStream(uri) ?: return null
+        val hash = MessageDigest.getInstance("SHA-256")
+        var count = 0L
+        stream.use { input ->
+            val buffer = ByteArray(1024 * 1024)
+            while (true) {
+                val read = input.read(buffer)
+                if (read < 0) break
+                hash.update(buffer, 0, read)
+                count += read
+            }
+        }
+        return count to hash.digest()
+    }
+    return runCatching {
+        val original = digest(source) ?: return false
+        val copied = digest(destination) ?: return false
+        original.first == copied.first &&
+            (expectedSize <= 0L || original.first == expectedSize) &&
+            MessageDigest.isEqual(original.second, copied.second)
+    }.getOrDefault(false)
+}
 
 private fun formatBytes(bytes: Long): String {
     if (bytes < 1024) return "$bytes B"
