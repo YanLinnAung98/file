@@ -52,7 +52,7 @@ class DurableTransferWorker(
                 if (existingFinal == null) throw IllegalStateException("Previously verified destination is missing; source was kept safe")
                 val removed = if (job.moveAfterCopy) {
                     val sourceDocument = DocumentFile.fromSingleUri(applicationContext, source)
-                    sourceDocument?.let { !it.exists() || runCatching { it.delete() }.getOrDefault(false) } ?: true
+                    sourceDocument?.let { !it.exists() || runCatching { it.delete() }.getOrDefault(false) } ?: false
                 } else false
                 val message = if (!job.moveAfterCopy) "Copied and SHA-256 verified (recovered)" else if (removed) {
                     "Moved successfully; destination was verified before recovery and source is removed"
@@ -68,7 +68,7 @@ class DurableTransferWorker(
                         ), id.toString())) throw IllegalStateException("Transfer state changed during recovery")
                     val removed = if (job.moveAfterCopy) {
                         val sourceDocument = DocumentFile.fromSingleUri(applicationContext, source)
-                        sourceDocument?.exists() != true || runCatching { sourceDocument.delete() }.getOrDefault(false)
+                        sourceDocument?.let { !it.exists() || runCatching { it.delete() }.getOrDefault(false) } ?: false
                     } else false
                     val message = if (!job.moveAfterCopy) "Copied and SHA-256 verified (recovered)" else if (removed) {
                         "Moved successfully; destination SHA-256 verified and source removed"
