@@ -14,6 +14,10 @@ import androidx.work.ForegroundInfo
 import androidx.work.WorkerParameters
 import androidx.work.Data
 import java.security.MessageDigest
+import java.io.File
+import java.io.FileInputStream
+import java.io.FileOutputStream
+import java.io.InputStream
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -44,7 +48,11 @@ class DurableTransferWorker(
             setForeground(foregroundInfo("Preparing ${job.fileName}", 0))
 
             val source = Uri.parse(job.sourceUri)
-            var destination = DocumentFile.fromTreeUri(applicationContext, Uri.parse(job.destinationUri))
+            val destinationUri = Uri.parse(job.destinationUri)
+            if (destinationUri.scheme == "file") {
+                return@withContext copyToInternalStorage(job, source, File(destinationUri.path ?: throw IllegalStateException("Invalid internal destination")), recoveringFinalizing, recoveringVerifiedDestination)
+            }
+            var destination = DocumentFile.fromTreeUri(applicationContext, destinationUri)
                 ?: throw IllegalStateException("Destination folder is no longer accessible")
             for (folderName in job.destinationPath) {
                 destination = destination.findFile(folderName)?.takeIf { it.isDirectory }
@@ -247,6 +255,124 @@ class DurableTransferWorker(
         }
     }
 
+
+    private suspend fun copyToInternalStorage(
+        job: TransferJob, source: Uri, root: File,
+        recoveringFinalizing: Boolean, recoveringVerifiedDestination: Boolean
+    ): Result {
+        val canonicalRoot = root.canonicalFile
+        if (!canonicalRoot.isDirectory || canonicalRoot.path != "/storage/emulated/0") {
+            throw IllegalStateException("Internal destination must be the shared-storage root")
+        }
+        var destination = canonicalRoot
+        for (segment in job.destinationPath) {
+            if (segment.isBlank() || segment == "." || segment == ".." || segment.contains("/") || segment.contains(92.toChar())) {
+                throw IllegalStateException("Invalid destination path segment")
+            }
+            destination = File(destination, segment).canonicalFile
+            if (!destination.toPath().startsWith(canonicalRoot.toPath()) || isProtectedAndroidPath(destination)) {
+                throw IllegalStateException("Android/data and Android/obb are restricted")
+            }
+        }
+        if (!destination.isDirectory || isProtectedAndroidPath(destination)) throw IllegalStateException("Internal destination folder is unavailable or restricted")
+        val finalFile = File(destination, job.fileName)
+        if (finalFile.canonicalFile.parentFile != destination || job.fileName.isBlank() || job.fileName == "." ||
+            job.fileName == ".." || job.fileName.contains("/") || job.fileName.contains(92.toChar())) {
+            throw IllegalStateException("Unsafe destination filename")
+        }
+
+        if (recoveringVerifiedDestination) {
+            if (!finalFile.isFile || !filesMatchUris(applicationContext, source, Uri.fromFile(finalFile), job.size)) {
+                throw IllegalStateException("Previously verified destination is missing or no longer matches; source kept safe")
+            }
+            val removed = if (job.moveAfterCopy) deleteSourceUri(applicationContext, source) else false
+            val msg = if (!job.moveAfterCopy) "Copied and SHA-256 verified (recovered)" else if (removed) "Moved successfully; verified destination recovered and source removed" else "Destination verified; source removal could not be confirmed"
+            if (!TransferQueue.saveUnlessCancelled(applicationContext, job.copy(state="Completed", progress=100, message=msg), id.toString())) throw IllegalStateException("Could not persist recovered completion")
+            return Result.success()
+        }
+        if (finalFile.exists()) {
+            if (recoveringFinalizing && finalFile.isFile && filesMatchUris(applicationContext, source, Uri.fromFile(finalFile), job.size)) {
+                if (!TransferQueue.saveUnlessCancelled(applicationContext, job.copy(state="DestinationVerified", progress=99, message="Recovered verified destination; finalizing"), id.toString())) throw IllegalStateException("Could not persist recovered verification")
+                val removed = if (job.moveAfterCopy) deleteSourceUri(applicationContext, source) else false
+                val msg = if (!job.moveAfterCopy) "Copied and SHA-256 verified (recovered)" else if (removed) "Moved successfully; source removed after recovery" else "Destination verified; source removal could not be confirmed"
+                if (!TransferQueue.saveUnlessCancelled(applicationContext, job.copy(state="Completed", progress=100, message=msg), id.toString())) throw IllegalStateException("Could not persist recovered completion")
+                return Result.success()
+            }
+            if (!TransferQueue.saveUnlessCancelled(applicationContext, job.copy(state="Skipped", message="A file with this name already exists"), id.toString())) throw IllegalStateException("Could not persist destination conflict")
+            return Result.success()
+        }
+
+        val available = StatFs(destination.absolutePath).availableBytes
+        val reserve = 128L * 1024L * 1024L
+        if (available <= reserve || job.size > available - reserve) {
+            if (!TransferQueue.saveUnlessCancelled(applicationContext, job.copy(state="Failed", message="Not enough internal storage"), id.toString())) throw IllegalStateException("Could not persist insufficient-storage state")
+            return Result.success()
+        }
+
+        val temp = File(destination, ".profilemanager-${job.id}.part")
+        if (temp.exists() && (!temp.isFile || !temp.delete())) throw IllegalStateException("Cannot remove this job's stale partial file")
+        val sourceDigest = MessageDigest.getInstance("SHA-256")
+        var bytesCopied = 0L
+        try {
+            openSourceStream(applicationContext, source).use { input ->
+                FileOutputStream(temp, false).use { output ->
+                    val buffer = ByteArray(1024 * 1024)
+                    var lastPercent = -1
+                    while (true) {
+                        if (isStopped || TransferQueue.get(applicationContext, job.id)?.state == "Cancelled") throw JobCancelledException()
+                        val n = input.read(buffer)
+                        if (n < 0) break
+                        output.write(buffer, 0, n)
+                        sourceDigest.update(buffer, 0, n)
+                        bytesCopied += n
+                        val percent = if (job.size <= 0L) 0 else ((bytesCopied * 100) / job.size).toInt().coerceIn(0, 99)
+                        if (percent != lastPercent) {
+                            lastPercent = percent
+                            setProgress(Data.Builder().putInt("progress", percent).putLong("bytes", bytesCopied).build())
+                            if (!TransferQueue.updateProgress(applicationContext, job.id, id.toString(), percent, "Copying ${job.fileName}: $percent%")) throw JobCancelledException()
+                            setForeground(foregroundInfo("Copying ${job.fileName}", percent))
+                        }
+                    }
+                    output.flush()
+                    output.fd.sync()
+                }
+            }
+            if (bytesCopied != job.size) throw IllegalStateException("File size changed during transfer")
+            if (isStopped || TransferQueue.get(applicationContext, job.id)?.state == "Cancelled") throw JobCancelledException()
+            val destinationDigest = MessageDigest.getInstance("SHA-256")
+            var verifiedBytes = 0L
+            FileInputStream(temp).use { input ->
+                val buffer = ByteArray(1024 * 1024)
+                while (true) {
+                    if (isStopped || TransferQueue.get(applicationContext, job.id)?.state == "Cancelled") throw JobCancelledException()
+                    val n = input.read(buffer)
+                    if (n < 0) break
+                    destinationDigest.update(buffer, 0, n)
+                    verifiedBytes += n
+                }
+            }
+            if (verifiedBytes != bytesCopied || !MessageDigest.isEqual(sourceDigest.digest(), destinationDigest.digest())) throw IllegalStateException("SHA-256 verification failed")
+            if (!TransferQueue.markFinalizing(applicationContext, job.id, id.toString())) throw JobCancelledException()
+            if (finalFile.exists()) throw IllegalStateException("Destination name appeared during copy; refusing to overwrite")
+            if (!temp.renameTo(finalFile)) throw IllegalStateException("Could not atomically finalize internal-storage file")
+            if (!TransferQueue.saveUnlessCancelled(applicationContext, job.copy(state="DestinationVerified", progress=99, message="Destination renamed and SHA-256 verified; finalizing"), id.toString())) throw IllegalStateException("Could not persist verified destination state")
+            val removed = if (job.moveAfterCopy) deleteSourceUri(applicationContext, source) else false
+            val msg = if (!job.moveAfterCopy) "Copied and SHA-256 verified" else if (removed) "Moved successfully; destination SHA-256 verified and source removed" else "Destination copied and SHA-256 verified; source could not be deleted"
+            if (!TransferQueue.saveUnlessCancelled(applicationContext, job.copy(state="Completed", progress=100, message=msg), id.toString())) throw IllegalStateException("Could not persist completed transfer state")
+            return Result.success()
+        } catch (cancelled: JobCancelledException) {
+            temp.delete()
+            return Result.success()
+        } catch (cancelled: CancellationException) {
+            temp.delete()
+            TransferQueue.markInterruptedUnlessCancelled(applicationContext, job.id, "Interrupted by Android; retry restarts from byte zero", id.toString())
+            throw cancelled
+        } catch (error: Exception) {
+            temp.delete()
+            throw error
+        }
+    }
+
     private fun ensureChannel() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val manager = applicationContext.getSystemService(NotificationManager::class.java)
@@ -270,6 +396,48 @@ class DurableTransferWorker(
 }
 
 private class JobCancelledException : Exception()
+
+private fun isProtectedAndroidPath(file: File): Boolean {
+    val path = file.canonicalPath.lowercase()
+    return path == "/storage/emulated/0/android/data" || path.startsWith("/storage/emulated/0/android/data/") ||
+        path == "/storage/emulated/0/android/obb" || path.startsWith("/storage/emulated/0/android/obb/")
+}
+
+private fun openSourceStream(context: Context, uri: Uri): InputStream =
+    if (uri.scheme == "file") FileInputStream(File(uri.path ?: throw IllegalStateException("Invalid source path")))
+    else context.contentResolver.openInputStream(uri) ?: throw IllegalStateException("Source file is unavailable")
+
+private fun deleteSourceUri(context: Context, uri: Uri): Boolean = runCatching {
+    if (uri.scheme == "file") {
+        val file = File(uri.path ?: return false)
+        !isProtectedAndroidPath(file) && file.isFile && file.delete()
+    } else {
+        val document = DocumentFile.fromSingleUri(context, uri) ?: return false
+        document.exists() && document.delete()
+    }
+}.getOrDefault(false)
+
+private fun filesMatchUris(context: Context, source: Uri, destination: Uri, expectedSize: Long): Boolean {
+    fun digest(uri: Uri): Pair<Long, ByteArray>? = runCatching {
+        val hash = MessageDigest.getInstance("SHA-256")
+        var count = 0L
+        openSourceStream(context, uri).use { input ->
+            val buffer = ByteArray(1024 * 1024)
+            while (true) {
+                val n = input.read(buffer)
+                if (n < 0) break
+                hash.update(buffer, 0, n)
+                count += n
+            }
+        }
+        count to hash.digest()
+    }.getOrNull()
+    val original = digest(source) ?: return false
+    val copied = digest(destination) ?: return false
+    return original.first == copied.first && (expectedSize <= 0L || original.first == expectedSize) &&
+        MessageDigest.isEqual(original.second, copied.second)
+}
+
 
 private fun deleteSourceIfConfirmed(context: Context, source: Uri): Boolean {
     val document = DocumentFile.fromSingleUri(context, source) ?: return false
