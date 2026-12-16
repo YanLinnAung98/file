@@ -258,6 +258,8 @@ The following regressions are specifically required for the queue/browser harden
 
 | REG-09 | Complete a normal Copy and a Cut operation; inspect queue state after each, then force a restart during the verified-finalization window if reproducible. | Worker ownership remains attached through DestinationVerified and Completed updates; normal jobs finish as Completed, and Cut never reports source removal unless deletion is confirmed. | NOT RUN |
 
+| REG-10 | Interrupt Cut after destination verification, then disconnect the USB/SD before recovery. | App must not claim source removal unless the provider confirms deletion; it must say removal could not be confirmed and leave the destination verified. | NOT RUN |
+
 ## 17. Source-audit notes
 
 - Queue worker ownership is persisted per WorkManager request ID. State updates are accepted only from the current owner; duplicate/stale workers cannot update progress or overwrite terminal states.
