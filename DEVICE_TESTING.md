@@ -1,12 +1,12 @@
 # Pro File Manager — Phase 5 Physical Device Test Plan
 
-**Build under test:** Phase 5 debug APK  
+**Build under test:** Pro File Manager Build #100 debug APK  
 **Repository:** `YanLinnAung98/file`  
 **Branch:** `feature/pro-file-manager`  
-**Latest PR-head commit:** `af34013f96af3919ec680fc1ab219c69bc2fe7e7`  
-**GitHub Actions:** Run #83 / Run ID `49713720070`  
-**Build result:** PENDING (latest reliability fixes + lint/unit-test tasks)  
-**Artifact:** Awaiting successful latest run upload  
+**Latest PR-head commit:** `2c4fb42938dab6750f9d885c76175fff53342306`  
+**GitHub Actions:** Run #100 / Run ID `49720867438`  
+**Build result:** PASS — lint, unit-test task, debug APK build, artifact upload  
+**Artifact:** `pro-file-manager-debug-apk` (Artifact ID `16964223906`)  
 **Test status:** NOT RUN ON A PHYSICAL ANDROID DEVICE  
 **Important:** A successful CI build proves compilation and packaging only. It does not prove that SAF USB/SD access, playback, long transfers, SHA-256, cancellation, recovery, or device-specific behavior works on hardware.
 
@@ -19,8 +19,8 @@
 | Tester / date / time | NOT RECORDED |
 | Phone manufacturer / model | NOT RECORDED |
 | Android version / API level | NOT RECORDED |
-| APK install source / version | Latest Run #83 artifact — pending |
-| Build commit | `af34013f...` |
+| APK install source / version | Build #100 artifact — `pro-file-manager-debug-apk` |
+| Build commit | `2c4fb42938da...` |
 | Internal free storage before testing | NOT RECORDED |
 | OTG adapter / card reader model | NOT RECORDED |
 | USB drive make / capacity / filesystem | NOT RECORDED |
@@ -45,7 +45,7 @@ Do not mark tests PASS based only on source-code inspection or CI. Record screen
 
 | ID | Procedure | Expected result | Status |
 |---|---|---|---|
-| SETUP-01 | Download the Run #40 artifact, extract the APK, install it on the test phone. | APK installs without package or signature error. | NOT RUN |
+| SETUP-01 | Download the Build #100 artifact, extract `app-debug.apk`, install it on the test phone. | APK installs without package or signature error. | NOT RUN |
 | SETUP-02 | Launch the app, grant only permissions requested by Android during actual use. | App opens without crash; no login, account, or network setup is required. | NOT RUN |
 | SETUP-03 | Force-stop and relaunch before selecting storage. | App starts cleanly and shows a usable empty/setup state. | NOT RUN |
 | SETUP-04 | Deny a storage-tree selection, then retry and grant access. | App explains or handles the missing selection without crashing; picker can be opened again. | NOT RUN |
@@ -223,8 +223,8 @@ Follow-up issue:
 
 | Area | Status | Evidence |
 |---|---|---|
-| Current source / commit | VERIFIED | PR branch head is `af34013f96af3919ec680fc1ab219c69bc2fe7e7`; source fixes are committed. |
-| Latest Android debug build | PENDING | Run #83 (`49713720070`) is validating the latest PR-head commit, including Android lint and unit-test tasks. |
+| Current source / commit | VERIFIED | PR branch head is `2c4fb42938dab6750f9d885c76175fff53342306`; source fixes are committed. |
+| Latest Android debug build | PENDING | Run #100 (`49713720070`) is validating the latest PR-head commit, including Android lint and unit-test tasks. |
 | Latest APK artifact upload | PENDING | Use only the artifact uploaded by a successful run matching the current PR-head SHA. |
 | Portrait tabs / landscape dual pane | NOT RUN | Requires physical device or emulator layout verification. |
 | Grid/List interaction | NOT RUN | Requires UI interaction test. |
@@ -272,3 +272,65 @@ The following regressions are specifically required for the queue/browser harden
 - SAF folder selection is persisted and restored on relaunch. Nested destination folders are represented as a relative path under the original granted tree URI, avoiding a synthetic child-tree URI that may not carry the original grant.
 - Batch preflight checks the selected file sizes plus the 128 MiB reserve before enqueueing. The worker still performs its own per-file check.
 - Source-code inspection and CI do not replace physical-device testing. All tests above must be recorded with evidence.
+
+
+## 18. Build #100 artifact and internal-storage-specific test additions
+
+**Build #100 evidence (CI only):**
+- Run: https://github.com/YanLinnAung98/file/actions/runs/49720867438
+- Run ID: `49720867438`; commit: `2c4fb42938dab6750f9d885c76175fff53342306`
+- CI job `assemble`: lint/unit-test task, debug APK build, and artifact upload all completed successfully.
+- Artifact: `pro-file-manager-debug-apk`, ID `16964223906`, ZIP size 16,409,071 bytes.
+- Extracted APK: `app-debug.apk`, size 16,877,850 bytes.
+- APK SHA-256 (computed from the downloaded artifact's extracted APK):
+  `94fe578d889e5db91364cd154ab238a795f0957317546f09c1b00d9f60ad8e5d`
+- Artifact download: https://github.com/YanLinnAung98/file/actions/runs/49720867438/artifacts/16964223906
+
+**Important implementation observation:** The current browser Delete action calls the delete operation immediately; source audit did not find a confirmation dialog. Therefore the requested Delete-confirmation behavior is an **implementation gap**, not a device-test PASS. Before release, add a confirmation step that names the selected item and clearly distinguishes file/folder deletion. Until implemented, do not run destructive delete tests against valuable data. Rename interaction should also be checked for invalid names, empty names, duplicate names, and cancellation.
+
+### Internal Storage root and protected paths
+
+| ID | Procedure | Expected result | Status |
+|---|---|---|---|
+| INT-ROOT-01 | Fresh install; choose Internal Root / Grant All Files; grant Android's All files access in Settings; return to app. | App opens the shared internal-storage root and lists accessible folders. | NOT RUN |
+| INT-ROOT-02 | Force-stop/relaunch after granting access. | Root remains accessible without selecting a SAF folder again. | NOT RUN |
+| INT-ROOT-03 | Deny All files access, then use the available SAF phone-folder selection. | App handles denial gracefully and uses only the selected SAF tree. | NOT RUN |
+| INT-ROOT-04 | Revoke All files access in Settings while app is stopped, then relaunch. | No crash; app falls back to an allowed selection flow and does not assume permission remains. | NOT RUN |
+| INT-ROOT-05 | Browse Downloads, DCIM, Pictures, Movies, Music, Documents and other visible shared folders. | Accessible public folders can be listed and navigated. | NOT RUN |
+| INT-PROTECT-01 | Attempt to browse into `Android/data` and `Android/obb` through every available navigation route. | Access is blocked with a clear explanation; no child contents are exposed. | NOT RUN |
+| INT-PROTECT-02 | Attempt Rename, Delete, Copy/Cut destination, and transfer into protected paths. | Protected paths are rejected for every mutating action. | NOT RUN |
+| INT-PROTECT-03 | Try path traversal / crafted relative path outside shared storage using a test build or instrumentation. | Canonical-path validation rejects the escape. | NOT RUN |
+
+### Rename and Delete safety
+
+| ID | Procedure | Expected result | Status |
+|---|---|---|---|
+| FILE-RENAME-01 | Rename a disposable file to a new valid name. | Name changes; file bytes and size remain unchanged. | NOT RUN |
+| FILE-RENAME-02 | Rename a disposable folder containing nested files. | Folder and contents remain accessible under the new name. | NOT RUN |
+| FILE-RENAME-03 | Try empty, whitespace-only, separator-containing, reserved/invalid, and duplicate names. | Invalid input is rejected; existing items are not overwritten. | NOT RUN |
+| FILE-RENAME-04 | Cancel rename after opening the dialog. | Original name remains unchanged. | NOT RUN |
+| FILE-DELETE-01 | Tap Delete on a disposable file. | A confirmation dialog must show the item name and require explicit confirmation before deletion. | NOT RUN — implementation gap: current source audit indicates Delete is immediate |
+| FILE-DELETE-02 | Tap Delete on a disposable folder with nested contents. | Confirmation clearly identifies folder deletion and consequences; cancel preserves all contents. | NOT RUN — implementation gap |
+| FILE-DELETE-03 | Confirm deletion of a disposable file/folder. | Only the confirmed target is deleted; app reports failure if provider refuses. | NOT RUN |
+| FILE-DELETE-04 | Attempt deletion inside `Android/data` or `Android/obb`. | Operation is blocked. | NOT RUN |
+
+### Build #100 execution record — current evidence
+
+| Area | Status | Evidence / limitation |
+|---|---|---|
+| CI lint task | PASS | Build #100 assemble job step completed successfully. |
+| CI unit-test task | PASS | Gradle unit-test task completed successfully; this is not proof of device behavior. |
+| Debug APK build | PASS | Artifact contains `app-debug.apk` (16,877,850 bytes). |
+| Artifact upload | PASS | Artifact ID `16964223906`; not expired at verification time. |
+| APK SHA-256 | VERIFIED | Computed from extracted APK: `94fe578d889e5db91364cd154ab238a795f0957317546f09c1b00d9f60ad8e5d`. |
+| Install / first launch | NOT RUN | No Android device or emulator session evidence available. |
+| Internal root / All files access | NOT RUN | Requires Android Settings permission flow on a device/emulator. |
+| Rename / Delete interaction | NOT RUN | UI interaction not executed; Delete confirmation is a known source-audit gap. |
+| USB OTG / SD | NOT RUN | Requires physical removable media and adapter. |
+| Video preview | NOT RUN | Requires device codec playback. |
+| 1 GiB / 3 GiB / 5 GiB transfers | NOT RUN | Requires real storage, sufficient free space, and suitable filesystem. |
+| Independent transfer SHA-256 | NOT RUN | APK hash above is not a transfer-integrity test. |
+| Cut safety / cancellation / retry / restart recovery | NOT RUN | Requires real WorkManager execution and controlled interruptions. |
+| Low-storage / filesystem edge cases | NOT RUN | Requires controlled device conditions. |
+
+**Do not interpret this document's test procedures as completed tests.** All device rows remain NOT RUN until the execution log contains actual device identity, exact actions, observations, and supporting evidence. Build #100 is CI/build verified only.
