@@ -29,7 +29,7 @@ class InternalStoragePolicyTest {
     }
 
     @Test fun validatesRenameNames() {
-        assertTrue(validateRenameName("", "old.txt", emptyList()) != null)
+        assertTrue(InternalStoragePolicy.validateRenameName("", "old.txt", emptyList()) != null)
         assertTrue(validateRenameName("   ", "old.txt", emptyList()) != null)
         assertTrue(validateRenameName("../escape", "old.txt", emptyList()) != null)
         assertTrue(validateRenameName("new\\name", "old.txt", emptyList()) != null)
