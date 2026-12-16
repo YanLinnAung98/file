@@ -211,7 +211,7 @@ private fun ProFileManagerApp() {
                 DocumentsContract.buildTreeDocumentUri(authority, DocumentsContract.getTreeDocumentId(rootUri))
             }
             val destinationPath = phone.stack.drop(1).map { it.name ?: "" }
-            if (destinationPath.any { it.isBlank() } || (rootUri.scheme == "file" && destinationPath.any { it.equals("Android", true) })) {
+            if (destinationPath.any { it.isBlank() }) {
                 message = "Cannot resolve the selected destination folder path."
                 return@launch
             }
@@ -452,9 +452,8 @@ private fun PaneBrowser(
 
 private fun isProtectedInternalUri(uri: Uri): Boolean {
     if (uri.scheme != "file") return false
-    val path = runCatching { File(uri.path ?: return false).canonicalPath.lowercase() }.getOrDefault("")
-    return path == "/storage/emulated/0/android/data" || path.startsWith("/storage/emulated/0/android/data/") ||
-        path == "/storage/emulated/0/android/obb" || path.startsWith("/storage/emulated/0/android/obb/")
+    val path = runCatching { File(uri.path ?: return false).canonicalPath }.getOrDefault("")
+    return InternalStoragePolicy.isProtectedPath(path)
 }
 
 private fun formatBytes(bytes: Long): String {
