@@ -79,18 +79,6 @@ private fun ProFileManagerApp() {
     var deleteConfirmItem by remember { mutableStateOf<BrowserItem?>(null) }
     var renameText by remember { mutableStateOf("") }
 
-    fun requestAllFilesAccess() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            val appSettings = Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, Uri.parse("package:${context.packageName}"))
-            val settingsIntent = if (appSettings.resolveActivity(context.packageManager) != null) appSettings
-                else Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION)
-            runCatching { allFilesAccessLauncher.launch(settingsIntent) }
-                .onFailure { message = "Cannot open All files access settings. Use Choose Phone Folder to select an accessible folder." }
-        } else {
-            phonePicker.launch(null)
-        }
-    }
-
     fun updatePane(which: Pane, value: PaneState) {
         if (which == Pane.SOURCE) source = value else phone = value
     }
@@ -144,6 +132,18 @@ private fun ProFileManagerApp() {
             scan(Pane.PHONE, root, root, listOf(root))
             activePane = Pane.PHONE
         }.onFailure { message = "Phone storage selection failed: ${it.message}" }
+    }
+
+    fun requestAllFilesAccess() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            val appSettings = Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, Uri.parse("package:${context.packageName}"))
+            val settingsIntent = if (appSettings.resolveActivity(context.packageManager) != null) appSettings
+                else Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION)
+            runCatching { allFilesAccessLauncher.launch(settingsIntent) }
+                .onFailure { message = "Cannot open All files access settings. Use Choose Phone Folder to select an accessible folder." }
+        } else {
+            phonePicker.launch(null)
+        }
     }
 
     LaunchedEffect(Unit) {
