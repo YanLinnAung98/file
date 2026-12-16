@@ -31,7 +31,7 @@ class DurableTransferWorker(
         val jobId = inputData.getString(KEY_JOB_ID) ?: return@withContext Result.failure()
         val job = TransferQueue.get(applicationContext, jobId) ?: return@withContext Result.failure()
         try {
-            if (!TransferQueue.markRunning(applicationContext, job)) return@withContext Result.success()
+            if (!TransferQueue.markRunning(applicationContext, job, id.toString())) return@withContext Result.success()
             ensureChannel()
             setForeground(foregroundInfo("Preparing ${job.fileName}", 0))
 
@@ -42,14 +42,14 @@ class DurableTransferWorker(
                 return@withContext Result.success()
             }
             if (destination.findFile(job.fileName) != null) {
-                TransferQueue.save(applicationContext, job.copy(state = "Skipped", message = "A file with this name already exists"))
+                TransferQueue.saveUnlessCancelled(applicationContext, job.copy(state = "Skipped", message = "A file with this name already exists"))
                 return@withContext Result.success()
             }
 
             val available = StatFs(android.os.Environment.getDataDirectory().absolutePath).availableBytes
             val reserve = 128L * 1024L * 1024L
             if (available < job.size + reserve) {
-                TransferQueue.save(applicationContext, job.copy(state = "Failed", message = "Not enough internal storage. Need about ${formatBytes(job.size + reserve)}; available ${formatBytes(available)}"))
+                TransferQueue.saveUnlessCancelled(applicationContext, job.copy(state = "Failed", message = "Not enough internal storage. Need about ${formatBytes(job.size + reserve)}; available ${formatBytes(available)}"))
                 return@withContext Result.success()
             }
 
@@ -137,7 +137,7 @@ class DurableTransferWorker(
                 Result.success()
             } catch (cancelled: JobCancelledException) {
                 temp.delete()
-                TransferQueue.save(applicationContext, job.copy(state = "Cancelled", message = "Cancelled by user"))
+                // The UI already committed the Cancelled state; never overwrite a newer terminal state here.
                 return@withContext Result.success()
             } catch (cancelled: CancellationException) {
                 temp.delete()
