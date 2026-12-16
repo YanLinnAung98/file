@@ -68,37 +68,37 @@ object TransferQueue {
     }
 
     @Synchronized
-    fun updateProgress(context: Context, id: String, progress: Int, message: String): Boolean {
+    fun updateProgress(context: Context, id: String, workerId: String, progress: Int, message: String): Boolean {
         val current = get(context, id) ?: return false
-        if (current.state != "Running") return false
+        if (current.state != "Running" || current.workerId != workerId) return false
         save(context, current.copy(state = "Running", progress = progress, message = message))
         return true
     }
 
     @Synchronized
-    fun markFinalizing(context: Context, id: String): Boolean {
+    fun markFinalizing(context: Context, id: String, workerId: String): Boolean {
         val current = get(context, id) ?: return false
-        if (current.state != "Running") return false
+        if (current.state != "Running" || current.workerId != workerId) return false
         save(context, current.copy(state = "Finalizing", progress = 99, message = "Verified; finalizing file"))
         return true
     }
 
     @Synchronized
-    fun markInterruptedUnlessCancelled(context: Context, id: String, reason: String): Boolean {
+    fun markInterruptedUnlessCancelled(context: Context, id: String, reason: String, workerId: String): Boolean {
         val current = get(context, id) ?: return false
-        if (current.state in setOf("Cancelled", "Completed", "Failed", "Skipped")) return false
+        if (current.state in setOf("Cancelled", "Completed", "Failed", "Skipped") || current.workerId != workerId) return false
         save(context, current.copy(
             state = "Interrupted",
             progress = 0,
-            message = reason
+            message = reason, workerId = workerId
         ))
         return true
     }
 
     @Synchronized
-    fun saveUnlessCancelled(context: Context, job: TransferJob): Boolean {
+    fun saveUnlessCancelled(context: Context, job: TransferJob, workerId: String): Boolean {
         val current = get(context, job.id) ?: return false
-        if (current.state in setOf("Cancelled", "Completed", "Failed", "Skipped")) return false
+        if (current.state in setOf("Cancelled", "Completed", "Failed", "Skipped") || current.workerId != workerId) return false
         save(context, job)
         return true
     }
@@ -139,8 +139,11 @@ object TransferQueue {
         schedule(context, job)
     }
 
+    @Synchronized
     fun retry(context: Context, old: TransferJob) {
-        val retry = old.copy(
+        val current = get(context, old.id) ?: return
+        if (current.state !in setOf("Failed", "Interrupted", "Cancelled")) return
+        val retry = current.copy(
             state = "Queued", progress = 0, message = "Retry queued",
             attempt = old.attempt + 1, workerId = ""
         )
