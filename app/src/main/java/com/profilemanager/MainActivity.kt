@@ -3,6 +3,7 @@ package com.profilemanager
 import android.net.Uri
 import android.provider.DocumentsContract
 import android.os.Bundle
+import android.os.Build
 import android.os.Environment
 import android.os.StatFs
 import android.content.Intent
@@ -106,7 +107,7 @@ private fun ProFileManagerApp() {
         }.onFailure { message = "Source permission failed: ${it.message}" }
     }
     val allFilesAccessLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
-        if (Environment.isExternalStorageManager()) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && Environment.isExternalStorageManager()) {
             val rootFile = Environment.getExternalStorageDirectory()
             val root = DocumentFile.fromFile(rootFile)
             scan(Pane.PHONE, root, root, listOf(root))
@@ -130,7 +131,7 @@ private fun ProFileManagerApp() {
 
     LaunchedEffect(Unit) {
         val prefs = context.getSharedPreferences("file_manager_settings", android.content.Context.MODE_PRIVATE)
-        if (Environment.isExternalStorageManager()) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && Environment.isExternalStorageManager()) {
             val root = DocumentFile.fromFile(Environment.getExternalStorageDirectory())
             scan(Pane.PHONE, root, root, listOf(root))
         }
@@ -231,7 +232,7 @@ private fun ProFileManagerApp() {
                     title = { Column { Text("Pro File Manager"); Text("Dual-pane • Verified transfers", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary) } },
                     actions = {
                         IconButton(onClick = { gridMode = !gridMode }) { Icon(if (gridMode) Icons.Default.ViewList else Icons.Default.GridView, contentDescription = "Toggle grid/list") }
-                        IconButton(onClick = { if (activePane == Pane.SOURCE) sourcePicker.launch(null) else phonePicker.launch(null) }) { Icon(Icons.Default.FolderOpen, contentDescription = "Choose folder") }
+                        IconButton(onClick = { if (activePane == Pane.SOURCE) sourcePicker.launch(null) else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) allFilesAccessLauncher.launch(Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, Uri.parse("package:${context.packageName}"))) else phonePicker.launch(null) }) { Icon(Icons.Default.FolderOpen, contentDescription = "Choose folder") }
                     }
                 )
             },
@@ -262,7 +263,7 @@ private fun ProFileManagerApp() {
                 Column(Modifier.fillMaxSize().padding(padding).padding(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                         OutlinedButton(onClick = { sourcePicker.launch(null) }, modifier = Modifier.weight(1f)) { Icon(Icons.Default.Usb, null); Spacer(Modifier.width(4.dp)); Text("USB / SD", maxLines = 1) }
-                        OutlinedButton(onClick = { phonePicker.launch(null) }, modifier = Modifier.weight(1f)) { Icon(Icons.Default.Smartphone, null); Spacer(Modifier.width(4.dp)); Text("Phone", maxLines = 1) }
+                        OutlinedButton(onClick = { if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && Environment.isExternalStorageManager()) { val root = DocumentFile.fromFile(Environment.getExternalStorageDirectory()); scan(Pane.PHONE, root, root, listOf(root)); activePane = Pane.PHONE } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) allFilesAccessLauncher.launch(Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, Uri.parse("package:${context.packageName}"))) else phonePicker.launch(null) }, modifier = Modifier.weight(1f)) { Icon(Icons.Default.Smartphone, null); Spacer(Modifier.width(4.dp)); Text(if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && Environment.isExternalStorageManager()) "Internal Root" else "Grant All Files", maxLines = 1) }
                     }
                     OutlinedTextField(value = search, onValueChange = { search = it }, modifier = Modifier.fillMaxWidth(), singleLine = true, placeholder = { Text("Search this folder") }, leadingIcon = { Icon(Icons.Default.Search, null) })
                     Row(verticalAlignment = Alignment.CenterVertically) {
