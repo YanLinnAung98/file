@@ -104,7 +104,9 @@ object TransferQueue {
     fun saveUnlessCancelled(context: Context, job: TransferJob, workerId: String): Boolean {
         val current = get(context, job.id) ?: return false
         if (current.state in setOf("Cancelled", "Completed", "Failed", "Skipped") || current.workerId != workerId) return false
-        save(context, job)
+        // Never write the stale workerId captured before markRunning(); retain the
+        // current owner so subsequent progress/finalization updates remain valid.
+        save(context, job.copy(workerId = workerId))
         return true
     }
 
