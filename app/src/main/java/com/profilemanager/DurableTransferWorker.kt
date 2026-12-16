@@ -397,11 +397,7 @@ class DurableTransferWorker(
 
 private class JobCancelledException : Exception()
 
-private fun isProtectedAndroidPath(file: File): Boolean {
-    val path = file.canonicalPath.lowercase()
-    return path == "/storage/emulated/0/android/data" || path.startsWith("/storage/emulated/0/android/data/") ||
-        path == "/storage/emulated/0/android/obb" || path.startsWith("/storage/emulated/0/android/obb/")
-}
+private fun isProtectedAndroidPath(file: File): Boolean = InternalStoragePolicy.isProtectedPath(file.canonicalPath)
 
 private fun openSourceStream(context: Context, uri: Uri): InputStream =
     if (uri.scheme == "file") FileInputStream(File(uri.path ?: throw IllegalStateException("Invalid source path")))
