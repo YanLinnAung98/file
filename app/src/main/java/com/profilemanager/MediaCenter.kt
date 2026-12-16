@@ -9,7 +9,6 @@ import android.content.Context
 import android.content.ContextWrapper
 import android.content.ComponentName
 import android.media.AudioManager
-import android.media.audiofx.Equalizer
 import android.graphics.Bitmap
 import android.graphics.pdf.PdfRenderer
 import android.content.Intent
@@ -99,9 +98,6 @@ internal fun MediaCenter(uri: android.net.Uri, fileName: String, fileSize: Long,
     var sleepMenu by remember(uri) { mutableStateOf(false) }
     var gestureHint by remember(uri) { mutableStateOf("Left: brightness • Right: volume") }
     var showEqualizer by remember(uri) { mutableStateOf(false) }
-    var equalizerEnabled by remember(uri) { mutableStateOf(false) }
-    var equalizerBandLevels by remember(uri) { mutableStateOf(listOf(0f, 0f, 0f, 0f, 0f)) }
-    var equalizerStatus by remember(uri) { mutableStateOf("Equalizer unavailable") }
     val audioManager = remember(context) { context.getSystemService(Context.AUDIO_SERVICE) as AudioManager }
     val activity = remember(context) { context.findActivity() }
     var brightness by remember(uri) { mutableFloatStateOf(activity?.window?.attributes?.screenBrightness?.takeIf { it >= 0f } ?: 0.5f) }
@@ -146,27 +142,12 @@ internal fun MediaCenter(uri: android.net.Uri, fileName: String, fileSize: Long,
             controller.playWhenReady = kind == MediaKind.VIDEO
         }
     }
-    val equalizer = remember(player) {
-        runCatching {
-            player?.audioSessionId?.takeIf { it > 0 }?.let { Equalizer(0, it) }
-        }.getOrNull()
-    }
-    DisposableEffect(equalizer) {
-        onDispose { runCatching { equalizer?.release() } }
-    }
-    LaunchedEffect(equalizer, equalizerEnabled) {
-        if (equalizer != null) runCatching {
-            equalizer.enabled = equalizerEnabled
-            val count = equalizer.numberOfBands.toInt().coerceAtMost(5)
-            equalizerBandLevels = (0 until count).map { equalizer.getBandLevel(it.toShort()).toFloat() }
-            equalizerStatus = if (equalizerEnabled) "Equalizer enabled" else "Equalizer ready"
-        }.onFailure { equalizerStatus = "Equalizer not supported by device" }
-    }
     DisposableEffect(player, uri) { onDispose {
         if (player != null && player.currentPosition > 0L) prefs.edit().putLong(resumeKey, player.currentPosition).apply()
     } }
     LaunchedEffect(player, uri) {
-        if (player != null && kind == MediaKind.VIDEO) {
+        val controller = player ?: return@LaunchedEffect
+        if (kind == MediaKind.VIDEO) {
             val stem = fileName.substringBeforeLast('.', fileName)
             val sub = DocumentFile.fromSingleUri(context, uri)?.parentFile?.listFiles()?.firstOrNull {
                 val n = it.name ?: ""
@@ -177,9 +158,9 @@ internal fun MediaCenter(uri: android.net.Uri, fileName: String, fileSize: Long,
                 val cfg = MediaItem.SubtitleConfiguration.Builder(sub.uri)
                     .setMimeType(if (ext == "vtt") MimeTypes.TEXT_VTT else MimeTypes.APPLICATION_SUBRIP)
                     .setLanguage("und").setSelectionFlags(C.SELECTION_FLAG_DEFAULT).build()
-                player.setMediaItem(MediaItem.Builder().setUri(uri).setSubtitleConfigurations(listOf(cfg)).build(), prefs.getLong(resumeKey, 0L))
-                player.prepare()
-                player.playWhenReady = true
+                controller.setMediaItem(MediaItem.Builder().setUri(uri).setSubtitleConfigurations(listOf(cfg)).build(), prefs.getLong(resumeKey, 0L))
+                controller.prepare()
+                controller.playWhenReady = true
                 subtitleMessage = "Auto subtitle: " + (sub.name ?: "loaded")
             }.onFailure { subtitleMessage = "Subtitle auto-load failed" }
             else subtitleMessage = "No matching SRT/VTT subtitle found"
@@ -195,7 +176,8 @@ internal fun MediaCenter(uri: android.net.Uri, fileName: String, fileSize: Long,
     }
 
     val subtitlePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { subtitleUri ->
-        if (subtitleUri != null && player != null) {
+        val controller = player
+        if (subtitleUri != null && controller != null) {
             runCatching { context.contentResolver.takePersistableUriPermission(subtitleUri, Intent.FLAG_GRANT_READ_URI_PERMISSION) }
             val subMime = when (subtitleUri.lastPathSegment?.substringAfterLast('.', "")?.lowercase()) {
                 "vtt" -> MimeTypes.TEXT_VTT
@@ -203,9 +185,9 @@ internal fun MediaCenter(uri: android.net.Uri, fileName: String, fileSize: Long,
             }
             val subtitle = MediaItem.SubtitleConfiguration.Builder(subtitleUri)
                 .setMimeType(subMime).setLanguage("und").setSelectionFlags(C.SELECTION_FLAG_DEFAULT).build()
-            player.setMediaItem(MediaItem.Builder().setUri(uri).setSubtitleConfigurations(listOf(subtitle)).build())
-            player.prepare()
-            player.playWhenReady = kind == MediaKind.VIDEO
+            controller.setMediaItem(MediaItem.Builder().setUri(uri).setSubtitleConfigurations(listOf(subtitle)).build())
+            controller.prepare()
+            controller.playWhenReady = kind == MediaKind.VIDEO
             subtitleMessage = "External subtitle loaded"
         }
     }
@@ -311,26 +293,7 @@ internal fun MediaCenter(uri: android.net.Uri, fileName: String, fileSize: Long,
                                 TextButton(onClick = { showEqualizer = !showEqualizer }) { Text("Equalizer", color = Color.White) }
                             }
                             if (showEqualizer) {
-                                Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
-                                    Row(verticalAlignment = Alignment.CenterVertically) {
-                                        Text(equalizerStatus, color = Color.White, modifier = Modifier.weight(1f))
-                                        Switch(checked = equalizerEnabled, onCheckedChange = { equalizerEnabled = it })
-                                    }
-                                    equalizerBandLevels.forEachIndexed { index, level ->
-                                        Row(verticalAlignment = Alignment.CenterVertically) {
-                                            Text("Band " + (index + 1), color = Color.White, modifier = Modifier.width(64.dp))
-                                            Slider(value = level, onValueChange = { value ->
-                                                equalizerBandLevels = equalizerBandLevels.toMutableList().also { it[index] = value }
-                                                runCatching {
-                                                    val range = equalizer?.bandLevelRange
-                                                    if (range != null && index < (equalizer?.numberOfBands ?: 0)) {
-                                                        equalizer?.setBandLevel(index.toShort(), value.coerceIn(range[0].toFloat(), range[1].toFloat()).toInt().toShort())
-                                                    }
-                                                }.onFailure { equalizerStatus = "Equalizer control failed" }
-                                            }, valueRange = -1500f..1500f, modifier = Modifier.weight(1f))
-                                        }
-                                    }
-                                }
+                                Text("Equalizer controls are temporarily unavailable with background playback.", color = Color.LightGray, modifier = Modifier.padding(horizontal = 16.dp))
                             }
                         } else {
                             Spacer(Modifier.weight(1f))
