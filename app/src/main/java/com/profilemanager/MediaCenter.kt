@@ -129,37 +129,48 @@ internal fun MediaCenter(uri: android.net.Uri, fileName: String, fileSize: Long,
             player = null
         }
     }
+    val currentItemKey = remember(uri) { "current-item:" + uri.toString() }
+    fun savePlaybackState(controller: MediaController?) {
+        if (controller == null || controller.currentMediaItem == null) return
+        val currentUri = controller.currentMediaItem?.localConfiguration?.uri ?: return
+        val position = controller.currentPosition.coerceAtLeast(0L)
+        prefs.edit()
+            .putString(currentItemKey, currentUri.toString())
+            .putLong("position:" + currentUri.toString(), position)
+            .apply()
+    }
+
     LaunchedEffect(player, uri, kind) {
         val controller = player ?: return@LaunchedEffect
         if (kind == MediaKind.VIDEO || kind == MediaKind.AUDIO) {
+            val savedUri = prefs.getString(currentItemKey, null)?.let { android.net.Uri.parse(it) }
+            val resumeIndex = savedUri?.let { saved -> playlist.indexOf(saved) }
+                ?.takeIf { it >= 0 } ?: startIndex
+            val resumeUri = playlist.getOrNull(resumeIndex) ?: uri
+            val resumePosition = prefs.getLong("position:" + resumeUri.toString(), 0L)
             val items = playlist.map { itemUri ->
                 MediaItem.Builder().setUri(itemUri)
-                    .setMediaMetadata(androidx.media3.common.MediaMetadata.Builder().setTitle(if (itemUri == uri) fileName else itemUri.lastPathSegment ?: "Media").build())
+                    .setMediaMetadata(androidx.media3.common.MediaMetadata.Builder()
+                        .setTitle(if (itemUri == uri) fileName else itemUri.lastPathSegment ?: "Media")
+                        .build())
                     .build()
             }
-            controller.setMediaItems(items, startIndex, prefs.getLong(resumeKey, 0L))
+            controller.setMediaItems(items, resumeIndex, resumePosition)
             controller.prepare()
             controller.playWhenReady = true
         }
     }
     DisposableEffect(player, uri) {
         val controller = player
-        onDispose {
-            if (controller != null && controller.currentPosition > 0L) {
-                prefs.edit().putLong(resumeKey, controller.currentPosition).apply()
-            }
-        }
+        onDispose { savePlaybackState(controller) }
     }
 
-    // Persist playback progress periodically so process death does not lose the last resume point.
-    LaunchedEffect(player, resumeKey) {
+    // Persist the active playlist item and its position so recovery survives process death and track changes.
+    LaunchedEffect(player, currentItemKey) {
         val controller = player ?: return@LaunchedEffect
         while (true) {
             kotlinx.coroutines.delay(5_000)
-            val position = controller.currentPosition
-            if (position > 0L) {
-                prefs.edit().putLong(resumeKey, position).apply()
-            }
+            savePlaybackState(controller)
         }
     }
     LaunchedEffect(player, uri) {
@@ -175,7 +186,17 @@ internal fun MediaCenter(uri: android.net.Uri, fileName: String, fileSize: Long,
                 val cfg = MediaItem.SubtitleConfiguration.Builder(sub.uri)
                     .setMimeType(if (ext == "vtt") MimeTypes.TEXT_VTT else MimeTypes.APPLICATION_SUBRIP)
                     .setLanguage("und").setSelectionFlags(C.SELECTION_FLAG_DEFAULT).build()
-                controller.setMediaItem(MediaItem.Builder().setUri(uri).setSubtitleConfigurations(listOf(cfg)).build(), prefs.getLong(resumeKey, 0L))
+                val activeUri = controller.currentMediaItem?.localConfiguration?.uri ?: uri
+                val activeIndex = playlist.indexOf(activeUri).takeIf { it >= 0 } ?: startIndex
+                val activePosition = controller.currentPosition
+                val items = playlist.map { itemUri ->
+                    val builder = MediaItem.Builder().setUri(itemUri)
+                    if (itemUri == activeUri) builder.setSubtitleConfigurations(listOf(cfg))
+                    builder.setMediaMetadata(androidx.media3.common.MediaMetadata.Builder()
+                        .setTitle(if (itemUri == uri) fileName else itemUri.lastPathSegment ?: "Media")
+                        .build()).build()
+                }
+                controller.setMediaItems(items, activeIndex, activePosition)
                 controller.prepare()
                 controller.playWhenReady = true
                 subtitleMessage = "Auto subtitle: " + (sub.name ?: "loaded")
@@ -202,7 +223,17 @@ internal fun MediaCenter(uri: android.net.Uri, fileName: String, fileSize: Long,
             }
             val subtitle = MediaItem.SubtitleConfiguration.Builder(subtitleUri)
                 .setMimeType(subMime).setLanguage("und").setSelectionFlags(C.SELECTION_FLAG_DEFAULT).build()
-            controller.setMediaItem(MediaItem.Builder().setUri(uri).setSubtitleConfigurations(listOf(subtitle)).build())
+            val activeUri = controller.currentMediaItem?.localConfiguration?.uri ?: uri
+            val activeIndex = playlist.indexOf(activeUri).takeIf { it >= 0 } ?: startIndex
+            val activePosition = controller.currentPosition
+            val items = playlist.map { itemUri ->
+                val builder = MediaItem.Builder().setUri(itemUri)
+                if (itemUri == activeUri) builder.setSubtitleConfigurations(listOf(subtitle))
+                builder.setMediaMetadata(androidx.media3.common.MediaMetadata.Builder()
+                    .setTitle(if (itemUri == uri) fileName else itemUri.lastPathSegment ?: "Media")
+                    .build()).build()
+            }
+            controller.setMediaItems(items, activeIndex, activePosition)
             controller.prepare()
             controller.playWhenReady = kind == MediaKind.VIDEO
             subtitleMessage = "External subtitle loaded"
