@@ -286,7 +286,7 @@ The following regressions are specifically required for the queue/browser harden
   `94fe578d889e5db91364cd154ab238a795f0957317546f09c1b00d9f60ad8e5d`
 - Artifact download: https://github.com/YanLinnAung98/file/actions/runs/49720867438/artifacts/16964223906
 
-**Important implementation observation:** The current browser Delete action calls the delete operation immediately; source audit did not find a confirmation dialog. Therefore the requested Delete-confirmation behavior is an **implementation gap**, not a device-test PASS. Before release, add a confirmation step that names the selected item and clearly distinguishes file/folder deletion. Until implemented, do not run destructive delete tests against valuable data. Rename interaction should also be checked for invalid names, empty names, duplicate names, and cancellation.
+**Important implementation observation:** The current browser Delete action calls the delete operation immediately; source audit did not find a confirmation dialog. The Delete-confirmation gap has since been addressed in source: Delete now opens a separate confirmation dialog that names the target, distinguishes file/folder, warns that folder contents are included, and requires an explicit destructive confirmation. This is source-level implementation evidence only; device interaction remains **NOT RUN**. Use disposable test data. Rename interaction should also be checked for invalid names, empty names, duplicate names, and cancellation.
 
 ### Internal Storage root and protected paths
 
@@ -334,3 +334,30 @@ The following regressions are specifically required for the queue/browser harden
 | Low-storage / filesystem edge cases | NOT RUN | Requires controlled device conditions. |
 
 **Do not interpret this document's test procedures as completed tests.** All device rows remain NOT RUN until the execution log contains actual device identity, exact actions, observations, and supporting evidence. Build #100 is CI/build verified only.
+
+
+---
+
+## 19. Delete / Rename / protected-path hardening follow-up (Build #101+)
+
+Source changes committed to `feature/pro-file-manager`:
+- Delete now opens a separate confirmation dialog showing the selected name and whether it is a file or folder. Folder deletion explicitly warns that contents are included. The user must choose **Delete permanently**; **Keep item**, outside-tap, and Back dismiss without deleting.
+- Rename now validates empty/whitespace names, dot segments, path separators, NUL/control characters, names longer than 255 characters, unchanged names, and case-insensitive duplicate sibling names. Provider rename failure is reported.
+- `Android/data` and `Android/obb` checks now recognize SAF `content://` document/tree IDs as well as canonical `file://` paths. The policy covers primary shared storage and removable-storage volume IDs.
+- Protected source and destination checks are enforced in the transfer worker as well as the browser UI; Cut source deletion refuses protected SAF documents.
+- All-files permission settings use the app-specific Settings page when available and fall back to the general All files access Settings page. If permission is denied, the Files screen offers SAF selection of an accessible primary Phone folder rather than trapping the user in the permission screen.
+
+**Latest source commit at checklist update:** `15bc09d3e6f1a0e81226e7882ba88643fa48300a`.
+
+| Check | Status | Evidence / limitation |
+|---|---|---|
+| Delete confirmation source implementation | SOURCE REVIEWED | Separate file/folder confirmation and non-destructive cancel/dismiss paths are present in MainActivity. UI behavior not exercised. |
+| Rename validation policy | UNIT TEST ADDED | Pure Kotlin policy tests cover blank, whitespace, traversal/separators, duplicate names, unchanged name, and valid rename. Await CI result. |
+| SAF Android/data and Android/obb policy | UNIT TEST ADDED | Document-ID and primary/removable-volume path tests added. Await CI result. |
+| Transfer worker protected SAF source/destination guard | SOURCE REVIEWED | Worker rejects protected source/destination document IDs and refuses protected Cut source deletion. Device/provider behavior NOT RUN. |
+| Internal Root permission Settings flow | SOURCE REVIEWED | App-specific/general Settings fallback and SAF folder selection after denial are wired. Actual Settings grant/deny/revoke cycle NOT RUN. |
+| Install / launch / Delete / Rename UI tests | NOT RUN | Requires Android device or emulator. |
+| USB OTG / SD / video / 1–5 GiB transfer / independent SHA-256 | NOT RUN | Requires physical device and media. |
+| Cut / cancellation / retry / restart recovery / storage edge cases | NOT RUN | Requires controlled Android device testing. |
+
+**Evidence rule:** CI success can establish compilation and unit-test results only. It cannot convert any physical-device row above from NOT RUN to PASS.
