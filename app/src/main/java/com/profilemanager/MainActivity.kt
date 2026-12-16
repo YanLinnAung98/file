@@ -31,6 +31,7 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.documentfile.provider.DocumentFile
 import kotlinx.coroutines.Dispatchers
@@ -58,6 +59,8 @@ class MainActivity : ComponentActivity() {
 private fun ProFileManagerApp() {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val drawerState = rememberDrawerState(DrawerValue.Closed)
+    var overflowExpanded by remember { mutableStateOf(false) }
     val configuration = LocalConfiguration.current
     val landscape = configuration.screenWidthDp > configuration.screenHeightDp
     var source by remember { mutableStateOf(PaneState()) }
@@ -290,15 +293,73 @@ private fun ProFileManagerApp() {
         }
     }
 
-    MaterialTheme(colorScheme = darkColorScheme()) {
+    MaterialTheme(colorScheme = lightColorScheme(primary = Color(0xFF2475E8), secondary = Color(0xFF4C91F2), background = Color.White, surface = Color.White)) {
+      ModalNavigationDrawer(
+        drawerState = drawerState,
+        drawerContent = {
+          ModalDrawerSheet {
+            Column(Modifier.fillMaxWidth().padding(18.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+              Text("Pro File Manager", style = MaterialTheme.typography.titleLarge, color = Color(0xFF2475E8))
+              Text("Offline • Local storage", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            HorizontalDivider()
+            listOf("Favorite", "Local", "Phone Storage", "USB / SD", "Library", "Network", "Tools", "Settings", "Transfer History").forEach { entry ->
+              NavigationDrawerItem(
+                label = { Text(entry) },
+                selected = entry == "Local" || (entry == "Transfer History" && selectedTab == 1),
+                onClick = {
+                  when (entry) {
+                    "Local", "Phone Storage" -> { selectedTab = 0; activePane = Pane.PHONE }
+                    "USB / SD" -> { selectedTab = 0; activePane = Pane.SOURCE; if (source.root == null) sourcePicker.launch(null) }
+                    "Transfer History" -> selectedTab = 1
+                    "Settings" -> message = "Settings are available from the More menu."
+                    else -> message = "$entry section is coming soon."
+                  }
+                  scope.launch { drawerState.close() }
+                },
+                modifier = Modifier.padding(horizontal = 10.dp)
+              )
+            }
+          }
+        }
+      ) {
         Scaffold(
             topBar = {
                 TopAppBar(
-                    title = { Column { Text("Pro File Manager"); Text("Dual-pane • Verified transfers", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary) } },
+                    navigationIcon = { IconButton(onClick = { scope.launch { drawerState.open() } }) { Icon(Icons.Default.Menu, contentDescription = "Open navigation") } },
+                    title = {
+                      Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Icon(Icons.Default.Home, contentDescription = "Home", tint = Color.White)
+                        Surface(color = Color.White.copy(alpha = 0.16f), shape = MaterialTheme.shapes.large) {
+                          Row(Modifier.padding(horizontal = 12.dp, vertical = 7.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Default.Smartphone, null, tint = Color.White, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp)); Text(if (activePane == Pane.PHONE) "Local" else "USB / SD", color = Color.White)
+                          }
+                        }
+                      }
+                    },
                     actions = {
-                        IconButton(onClick = { gridMode = !gridMode }) { Icon(if (gridMode) Icons.Default.ViewList else Icons.Default.GridView, contentDescription = "Toggle grid/list") }
-                        IconButton(onClick = { if (activePane == Pane.SOURCE) sourcePicker.launch(null) else requestAllFilesAccess() }) { Icon(Icons.Default.FolderOpen, contentDescription = "Choose folder") }
-                    }
+                      IconButton(onClick = { search = if (search.isBlank()) " " else "" }) { Icon(Icons.Default.Search, contentDescription = "Search") }
+                      Box {
+                        IconButton(onClick = { overflowExpanded = true }) { Icon(Icons.Default.MoreVert, contentDescription = "More") }
+                        DropdownMenu(expanded = overflowExpanded, onDismissRequest = { overflowExpanded = false }) {
+                          listOf("New", "Refresh", "View", "Windows", "File Analyzer", "History").forEach { action ->
+                            DropdownMenuItem(text = { Text(action) }, onClick = {
+                              overflowExpanded = false
+                              when (action) {
+                                "Refresh" -> { val pane = if (activePane == Pane.PHONE) phone else source; pane.stack.lastOrNull()?.let { scan(activePane, it, pane.root ?: it, pane.stack) } }
+                                "View" -> gridMode = !gridMode
+                                "History" -> selectedTab = 1
+                                "New" -> message = "New folder creation will be added in the next UI pass."
+                                "Windows" -> message = "Dual-pane mode is available in landscape."
+                                "File Analyzer" -> message = "File Analyzer is planned for a later update."
+                              }
+                            })
+                          }
+                        }
+                      }
+                    },
+                    colors = TopAppBarDefaults.topAppBarColors(containerColor = Color(0xFF2475E8), titleContentColor = Color.White, navigationIconContentColor = Color.White, actionIconContentColor = Color.White)
                 )
             },
             bottomBar = {
@@ -385,6 +446,7 @@ private fun ProFileManagerApp() {
                 }
             }
         }
+      }
     }
 
     preview?.let { item ->
@@ -526,15 +588,15 @@ private fun PaneBrowser(
             }
             if (pane.loading) LinearProgressIndicator(Modifier.fillMaxWidth())
             if (grid) {
-                LazyVerticalGrid(columns = GridCells.Adaptive(104.dp), modifier = Modifier.weight(1f), contentPadding = PaddingValues(2.dp), verticalArrangement = Arrangement.spacedBy(4.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                LazyVerticalGrid(columns = GridCells.Fixed(4), modifier = Modifier.weight(1f), contentPadding = PaddingValues(2.dp), verticalArrangement = Arrangement.spacedBy(4.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                     gridItems(visible, key = { it.doc.uri.toString() }) { item ->
                         val checked = item.doc.uri.toString() in selected
-                        Card(colors = CardDefaults.cardColors(containerColor = if (checked) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant)) {
+                        Card(colors = CardDefaults.cardColors(containerColor = if (checked) Color(0xFFDCEBFF) else Color.Transparent), elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)) {
                             Column(Modifier.fillMaxWidth().clickable {
                                 if (item.isDirectory) onOpen(item.doc) else selected = if (checked) selected - item.doc.uri.toString() else selected + item.doc.uri.toString()
                             }.padding(8.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                                Icon(if (item.isDirectory) Icons.Default.Folder else Icons.Default.InsertDriveFile, null, modifier = Modifier.size(30.dp), tint = MaterialTheme.colorScheme.primary)
-                                Text(item.name, maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelSmall)
+                                Icon(if (item.isDirectory) Icons.Default.Folder else Icons.Default.InsertDriveFile, null, modifier = Modifier.size(if (item.isDirectory) 54.dp else 38.dp), tint = Color(0xFF78AEF5))
+                                Text(item.name, maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium, color = Color(0xFF30343B))
                                 if (!item.isDirectory) {
                                     Text(formatBytes(item.size), style = MaterialTheme.typography.labelSmall)
                                     IconButton(onClick = { onPreview(item) }, modifier = Modifier.size(30.dp)) { Icon(Icons.Default.PlayArrow, "Open preview") }; IconButton(onClick = { onManage(item) }, modifier = Modifier.size(30.dp)) { Icon(Icons.Default.MoreVert, "Rename or delete") }
