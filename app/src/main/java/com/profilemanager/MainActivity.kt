@@ -146,12 +146,14 @@ private fun ProFileManagerApp() {
                 scan(Pane.SOURCE, root, root, listOf(root))
             }.onFailure { message = "Reconnect/select USB or SD folder: ${it.message}" }
         }
-        prefs.getString("phone_tree_uri", null)?.let { saved ->
-            runCatching {
+        if (!(Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && Environment.isExternalStorageManager())) {
+            prefs.getString("phone_tree_uri", null)?.let { saved ->
+                runCatching {
                 val uri = Uri.parse(saved)
                 val root = DocumentFile.fromTreeUri(context, uri) ?: error("Saved phone folder is unavailable")
                 scan(Pane.PHONE, root, root, listOf(root))
-            }.onFailure { message = "Select Phone Storage folder again: ${it.message}" }
+                }.onFailure { message = "Select Phone Storage folder again: ${it.message}" }
+            }
         }
         while (true) {
             history = TransferQueue.all(context)
