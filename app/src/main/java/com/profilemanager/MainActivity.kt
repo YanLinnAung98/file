@@ -66,6 +66,8 @@ private fun ProFileManagerApp() {
     var preview by remember { mutableStateOf<BrowserItem?>(null) }
     var history by remember { mutableStateOf<List<TransferJob>>(emptyList()) }
     var freeBytes by remember { mutableLongStateOf(runCatching { StatFs(Environment.getDataDirectory().absolutePath).availableBytes }.getOrDefault(0L)) }
+    var sourceScanToken by remember { mutableIntStateOf(0) }
+    var phoneScanToken by remember { mutableIntStateOf(0) }
     var message by remember { mutableStateOf("Choose a USB/SD folder and an Internal Storage folder.") }
     var details by remember { mutableStateOf<TransferJob?>(null) }
 
@@ -82,6 +84,8 @@ private fun ProFileManagerApp() {
                     }.sortedWith(compareBy<BrowserItem> { !it.isDirectory }.thenBy { it.name.lowercase() })
                 }
             }
+            val latestToken = if (which == Pane.SOURCE) sourceScanToken else phoneScanToken
+            if (token != latestToken) return@launch
             val current = PaneState(root, stack, result.getOrDefault(emptyList()), false)
             updatePane(which, current)
             message = result.fold({ "${folder.name ?: "Folder"} • ${it.size} items" }, { "Cannot read folder: ${it.message}" })
@@ -264,7 +268,7 @@ private fun PaneBrowser(
             Text(pane.stack.joinToString(" / ") { it.name ?: "Root" }.ifBlank { "Select storage folder" }, style = MaterialTheme.typography.labelSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text("${visible.size} items", Modifier.weight(1f), style = MaterialTheme.typography.labelSmall)
-                TextButton(onClick = { selected = visible.map { it.doc.uri.toString() }.toSet() }) { Text("All") }
+                TextButton(onClick = { selected = visible.filter { !it.isDirectory }.map { it.doc.uri.toString() }.toSet() }) { Text("All") }
                 TextButton(onClick = { selected = emptySet() }) { Text("None") }
             }
             if (pane.loading) LinearProgressIndicator(Modifier.fillMaxWidth())
@@ -306,8 +310,8 @@ private fun PaneBrowser(
                 }
             }
             Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                OutlinedButton(onClick = { onCopy(pane.items.filter { it.doc.uri.toString() in selected && !it.isDirectory }.map { it.doc.uri }) }, enabled = selected.isNotEmpty(), modifier = Modifier.weight(1f)) { Icon(Icons.Default.ContentCopy, null); Text("Copy") }
-                OutlinedButton(onClick = { onCut(pane.items.filter { it.doc.uri.toString() in selected && !it.isDirectory }.map { it.doc.uri }) }, enabled = selected.isNotEmpty(), modifier = Modifier.weight(1f)) { Icon(Icons.Default.ContentCut, null); Text("Cut") }
+                OutlinedButton(onClick = { onCopy(selectedFiles.map { it.doc.uri }) }, enabled = selectedFiles.isNotEmpty(), modifier = Modifier.weight(1f)) { Icon(Icons.Default.ContentCopy, null); Text("Copy") }
+                OutlinedButton(onClick = { onCut(selectedFiles.map { it.doc.uri }) }, enabled = selectedFiles.isNotEmpty(), modifier = Modifier.weight(1f)) { Icon(Icons.Default.ContentCut, null); Text("Cut") }
                 if (which == Pane.PHONE) Text(formatBytes(pane.items.filter { it.doc.uri.toString() in selected }.sumOf { it.size }), style = MaterialTheme.typography.labelSmall)
             }
         }
