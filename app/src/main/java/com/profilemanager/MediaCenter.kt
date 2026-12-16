@@ -2,6 +2,9 @@ package com.profilemanager
 
 import android.annotation.SuppressLint
 import android.app.Activity
+import android.app.PictureInPictureParams
+import android.os.Build
+import android.util.Rational
 import android.content.Context
 import android.content.ContextWrapper
 import android.media.AudioManager
@@ -197,6 +200,17 @@ internal fun MediaCenter(uri: android.net.Uri, fileName: String, fileSize: Long,
                     Column(Modifier.weight(1f)) {
                         Text(fileName, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         Text("${kind.name} • ${mediaFormatBytes(fileSize)}", color = Color.LightGray, style = MaterialTheme.typography.labelSmall)
+                    }
+                    if (kind == MediaKind.VIDEO && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                        TextButton(onClick = {
+                            runCatching {
+                                activity?.enterPictureInPictureMode(
+                                    PictureInPictureParams.Builder()
+                                        .setAspectRatio(Rational(16, 9))
+                                        .build()
+                                )
+                            }
+                        }) { Text("PiP", color = Color.White) }
                     }
                     if (kind == MediaKind.VIDEO || kind == MediaKind.AUDIO) {
                         Box {
