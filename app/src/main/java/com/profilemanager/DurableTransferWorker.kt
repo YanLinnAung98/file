@@ -262,7 +262,7 @@ class DurableTransferWorker(
         recoveringFinalizing: Boolean, recoveringVerifiedDestination: Boolean
     ): Result {
         val canonicalRoot = root.canonicalFile
-        if (!canonicalRoot.isDirectory || canonicalRoot.path != "/storage/emulated/0") {
+        if (!canonicalRoot.isDirectory || canonicalRoot != android.os.Environment.getExternalStorageDirectory().canonicalFile) {
             throw IllegalStateException("Internal destination must be the shared-storage root")
         }
         var destination = canonicalRoot
@@ -355,7 +355,7 @@ class DurableTransferWorker(
             if (verifiedBytes != bytesCopied || !MessageDigest.isEqual(sourceDigest.digest(), destinationDigest.digest())) throw IllegalStateException("SHA-256 verification failed")
             if (!TransferQueue.markFinalizing(applicationContext, job.id, id.toString())) throw JobCancelledException()
             if (finalFile.exists()) throw IllegalStateException("Destination name appeared during copy; refusing to overwrite")
-            if (!temp.renameTo(finalFile)) throw IllegalStateException("Could not atomically finalize internal-storage file")
+            runCatching { Files.move(temp.toPath(), finalFile.toPath()) }.getOrElse { throw IllegalStateException("Could not finalize internal-storage file without overwriting an existing name", it) }
             if (!TransferQueue.saveUnlessCancelled(applicationContext, job.copy(state="DestinationVerified", progress=99, message="Destination renamed and SHA-256 verified; finalizing"), id.toString())) throw IllegalStateException("Could not persist verified destination state")
             val removed = if (job.moveAfterCopy) deleteSourceUri(applicationContext, source) else false
             val msg = if (!job.moveAfterCopy) "Copied and SHA-256 verified" else if (removed) "Moved successfully; destination SHA-256 verified and source removed" else "Destination copied and SHA-256 verified; source could not be deleted"
