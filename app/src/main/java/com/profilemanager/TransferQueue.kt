@@ -65,39 +65,35 @@ object TransferQueue {
             (current.state in setOf("Running", "Interrupted", "Finalizing", "DestinationVerified") &&
                 (current.workerId == workerId || current.workerId.isBlank()))
         if (!canClaim) return false
-        save(context, current.copy(
+        return save(context, current.copy(
             state = "Running", progress = 0,
             message = "Preparing or recovering file", workerId = workerId
         ))
-        return true
     }
 
     @Synchronized
     fun updateProgress(context: Context, id: String, workerId: String, progress: Int, message: String): Boolean {
         val current = get(context, id) ?: return false
         if (current.state != "Running" || current.workerId != workerId) return false
-        save(context, current.copy(state = "Running", progress = progress, message = message))
-        return true
+        return save(context, current.copy(state = "Running", progress = progress, message = message))
     }
 
     @Synchronized
     fun markFinalizing(context: Context, id: String, workerId: String): Boolean {
         val current = get(context, id) ?: return false
         if (current.state != "Running" || current.workerId != workerId) return false
-        save(context, current.copy(state = "Finalizing", progress = 99, message = "Verified; finalizing file"))
-        return true
+        return save(context, current.copy(state = "Finalizing", progress = 99, message = "Verified; finalizing file"))
     }
 
     @Synchronized
     fun markInterruptedUnlessCancelled(context: Context, id: String, reason: String, workerId: String): Boolean {
         val current = get(context, id) ?: return false
         if (current.state in setOf("Cancelled", "Completed", "Failed", "Skipped", "DestinationVerified") || current.workerId != workerId) return false
-        save(context, current.copy(
+        return save(context, current.copy(
             state = "Interrupted",
             progress = 0,
             message = reason, workerId = workerId
         ))
-        return true
     }
 
     @Synchronized
@@ -106,12 +102,11 @@ object TransferQueue {
         if (current.state in setOf("Cancelled", "Completed", "Failed", "Skipped") || current.workerId != workerId) return false
         // Never write the stale workerId captured before markRunning(); retain the
         // current owner so subsequent progress/finalization updates remain valid.
-        save(context, job.copy(workerId = workerId))
-        return true
+        return save(context, job.copy(workerId = workerId))
     }
 
     @Synchronized
-    fun save(context: Context, job: TransferJob) {
+    fun save(context: Context, job: TransferJob): Boolean {
         val jobs = all(context).filterNot { it.id == job.id }.toMutableList()
         jobs.add(job)
         val activeStates = setOf("Queued", "Running", "Finalizing", "Interrupted", "DestinationVerified")
@@ -130,7 +125,7 @@ object TransferQueue {
                 put("moveAfterCopy", item.moveAfterCopy); put("workerId", item.workerId); put("destinationPath", JSONArray(item.destinationPath))
             })
         }
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString(KEY_JOBS, array.toString()).commit()
+        return context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString(KEY_JOBS, array.toString()).commit()
     }
 
     fun enqueue(context: Context, sourceUri: Uri, destinationUri: Uri, destinationPath: List<String>, fileName: String, size: Long, moveAfterCopy: Boolean = false) {
@@ -143,7 +138,7 @@ object TransferQueue {
             moveAfterCopy = moveAfterCopy,
             destinationPath = destinationPath
         )
-        save(context, job)
+        if (!save(context, job)) throw IllegalStateException("Could not save transfer job to local storage")
         schedule(context, job)
     }
 
@@ -155,7 +150,7 @@ object TransferQueue {
             state = "Queued", progress = 0, message = "Retry queued",
             attempt = current.attempt + 1, workerId = ""
         )
-        save(context, retry)
+        if (!save(context, retry)) return
         schedule(context, retry)
     }
 
@@ -177,7 +172,6 @@ object TransferQueue {
         // Finalizing is the commit boundary: once verification has passed and
         // the atomic rename begins, cancellation must not report a false cancel.
         if (current.state != "Queued" && current.state != "Running") return false
-        save(context, current.copy(state = "Cancelled", message = "Cancelled by user", workerId = ""))
-        return true
+        return save(context, current.copy(state = "Cancelled", message = "Cancelled by user", workerId = ""))
     }
 }
