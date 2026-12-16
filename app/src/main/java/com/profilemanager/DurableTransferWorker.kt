@@ -88,7 +88,8 @@ class DurableTransferWorker(
                 return@withContext Result.success()
             }
 
-            val tempName = ".${job.fileName}.profilemanager-part"
+            // Use a per-job temporary name; never delete a user file that merely shares the source filename.
+            val tempName = ".profilemanager-${job.id}.part"
             destination.findFile(tempName)?.delete()
             val temp = destination.createFile("application/octet-stream", tempName)
                 ?: throw IllegalStateException("Cannot create temporary destination file")
