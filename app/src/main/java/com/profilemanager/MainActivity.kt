@@ -62,7 +62,7 @@ private fun ProFileManagerApp() {
     val landscape = configuration.screenWidthDp > configuration.screenHeightDp
     var source by remember { mutableStateOf(PaneState()) }
     var phone by remember { mutableStateOf(PaneState()) }
-    var activePane by remember { mutableStateOf(Pane.SOURCE) }
+    var activePane by remember { mutableStateOf(Pane.PHONE) }
     var selectedTab by remember { mutableStateOf(0) }
     var gridMode by remember { mutableStateOf(true) }
     var search by remember { mutableStateOf("") }
@@ -102,6 +102,28 @@ private fun ProFileManagerApp() {
         }
     }
 
+    fun openInternalRoot() {
+        val root = DocumentFile.fromFile(Environment.getExternalStorageDirectory())
+        scan(Pane.PHONE, root, root, listOf(root))
+        activePane = Pane.PHONE
+    }
+
+    val legacyStoragePermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) { grants ->
+        val required = if (Build.VERSION.SDK_INT <= Build.VERSION_CODES.P) {
+            listOf(android.Manifest.permission.READ_EXTERNAL_STORAGE, android.Manifest.permission.WRITE_EXTERNAL_STORAGE)
+        } else {
+            listOf(android.Manifest.permission.READ_EXTERNAL_STORAGE)
+        }
+        if (required.all { grants[it] == true }) {
+            openInternalRoot()
+            message = "Internal storage access granted."
+        } else {
+            message = "Storage permission denied. Grant access or choose an accessible folder."
+        }
+    }
+
     val sourcePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
         if (uri != null) runCatching {
             context.contentResolver.takePersistableUriPermission(uri, android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION or android.content.Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
@@ -135,22 +157,42 @@ private fun ProFileManagerApp() {
     }
 
     fun requestAllFilesAccess() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            val appSettings = Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, Uri.parse("package:${context.packageName}"))
-            val settingsIntent = if (appSettings.resolveActivity(context.packageManager) != null) appSettings
-                else Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION)
-            runCatching { allFilesAccessLauncher.launch(settingsIntent) }
-                .onFailure { message = "Cannot open All files access settings. Use Choose Phone Folder to select an accessible folder." }
-        } else {
-            phonePicker.launch(null)
+        when {
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.R -> {
+                if (Environment.isExternalStorageManager()) {
+                    openInternalRoot()
+                } else {
+                    val appSettings = Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, Uri.parse("package:${context.packageName}"))
+                    val settingsIntent = if (appSettings.resolveActivity(context.packageManager) != null) appSettings
+                        else Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION)
+                    runCatching { allFilesAccessLauncher.launch(settingsIntent) }
+                        .onFailure { message = "Cannot open All files access settings. Use Choose Folder for limited access." }
+                }
+            }
+            Build.VERSION.SDK_INT <= Build.VERSION_CODES.P -> {
+                val required = arrayOf(android.Manifest.permission.READ_EXTERNAL_STORAGE, android.Manifest.permission.WRITE_EXTERNAL_STORAGE)
+                if (required.all { context.checkSelfPermission(it) == android.content.pm.PackageManager.PERMISSION_GRANTED }) {
+                    openInternalRoot()
+                } else {
+                    legacyStoragePermissionLauncher.launch(required)
+                }
+            }
+            else -> {
+                message = "Android 10 uses scoped storage. Choose an accessible folder once to browse it inside this app."
+                phonePicker.launch(null)
+            }
         }
     }
 
     LaunchedEffect(Unit) {
         val prefs = context.getSharedPreferences("file_manager_settings", android.content.Context.MODE_PRIVATE)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && Environment.isExternalStorageManager()) {
-            val root = DocumentFile.fromFile(Environment.getExternalStorageDirectory())
-            scan(Pane.PHONE, root, root, listOf(root))
+        when {
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && Environment.isExternalStorageManager() -> openInternalRoot()
+            Build.VERSION.SDK_INT <= Build.VERSION_CODES.P -> {
+                val granted = context.checkSelfPermission(android.Manifest.permission.READ_EXTERNAL_STORAGE) == android.content.pm.PackageManager.PERMISSION_GRANTED &&
+                    context.checkSelfPermission(android.Manifest.permission.WRITE_EXTERNAL_STORAGE) == android.content.pm.PackageManager.PERMISSION_GRANTED
+                if (granted) openInternalRoot()
+            }
         }
         prefs.getString("source_tree_uri", null)?.let { saved ->
             runCatching {
@@ -159,7 +201,7 @@ private fun ProFileManagerApp() {
                 scan(Pane.SOURCE, root, root, listOf(root))
             }.onFailure { message = "Reconnect/select USB or SD folder: ${it.message}" }
         }
-        if (!(Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && Environment.isExternalStorageManager())) {
+        if (phone.root == null) {
             prefs.getString("phone_tree_uri", null)?.let { saved ->
                 runCatching {
                 val uri = Uri.parse(saved)
@@ -286,7 +328,24 @@ private fun ProFileManagerApp() {
                 Column(Modifier.fillMaxSize().padding(padding).padding(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                         OutlinedButton(onClick = { sourcePicker.launch(null) }, modifier = Modifier.weight(1f)) { Icon(Icons.Default.Usb, null); Spacer(Modifier.width(4.dp)); Text("USB / SD", maxLines = 1) }
-                        OutlinedButton(onClick = { if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && Environment.isExternalStorageManager()) { val root = DocumentFile.fromFile(Environment.getExternalStorageDirectory()); scan(Pane.PHONE, root, root, listOf(root)); activePane = Pane.PHONE } else phonePicker.launch(null) }, modifier = Modifier.weight(1f)) { Icon(Icons.Default.Smartphone, null); Spacer(Modifier.width(4.dp)); Text(if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && Environment.isExternalStorageManager()) "Internal Root" else "Choose Phone Folder", maxLines = 1) }
+                        OutlinedButton(onClick = { requestAllFilesAccess() }, modifier = Modifier.weight(1f)) { Icon(Icons.Default.Smartphone, null); Spacer(Modifier.width(4.dp)); Text(if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && Environment.isExternalStorageManager()) "Refresh Internal" else "Internal Storage", maxLines = 1) }
+                    }
+                    if (activePane == Pane.PHONE && phone.root == null) {
+                        Card(Modifier.fillMaxWidth()) {
+                            Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text("Show phone files inside Pro File Manager", style = MaterialTheme.typography.titleSmall)
+                                Text(
+                                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) "Grant All files access in Android Settings. After returning, Internal Storage folders will appear here."
+                                    else if (Build.VERSION.SDK_INT <= Build.VERSION_CODES.P) "Grant Read and Write storage permission so this app can list your internal files."
+                                    else "Android 10 restricts full-storage access. Choose a folder once; its contents will then appear inside this app.",
+                                    style = MaterialTheme.typography.bodySmall
+                                )
+                                Button(onClick = { requestAllFilesAccess() }, modifier = Modifier.fillMaxWidth()) { Text("Grant / Open Internal Storage") }
+                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                                    TextButton(onClick = { phonePicker.launch(null) }) { Text("Choose a folder instead (limited access)") }
+                                }
+                            }
+                        }
                     }
                     OutlinedTextField(value = search, onValueChange = { search = it }, modifier = Modifier.fillMaxWidth(), singleLine = true, placeholder = { Text("Search this folder") }, leadingIcon = { Icon(Icons.Default.Search, null) })
                     Row(verticalAlignment = Alignment.CenterVertically) {
