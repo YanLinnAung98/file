@@ -75,6 +75,8 @@ private fun ProFileManagerApp() {
     var phoneScanToken by remember { mutableIntStateOf(0) }
     var message by remember { mutableStateOf("Choose a USB/SD folder and an Internal Storage folder.") }
     var details by remember { mutableStateOf<TransferJob?>(null) }
+    var manageItem by remember { mutableStateOf<BrowserItem?>(null) }
+    var renameText by remember { mutableStateOf("") }
 
     fun updatePane(which: Pane, value: PaneState) {
         if (which == Pane.SOURCE) source = value else phone = value
@@ -280,7 +282,7 @@ private fun ProFileManagerApp() {
                                 onUp = { if (source.stack.size > 1) scan(Pane.SOURCE, source.stack[source.stack.lastIndex - 1], source.root!!, source.stack.dropLast(1)) },
                                 onCopy = { clipboard = it; cutMode = false; message = "${it.size} item(s) copied" },
                                 onCut = { clipboard = it; cutMode = true; message = "Cut selection staged for verified move." },
-                                onPreview = { preview = it },
+                                onPreview = { preview = it }, onManage = { manageItem = it; renameText = it.name },
                                 modifier = Modifier.weight(1f))
                             PaneBrowser("PHONE STORAGE", phone, Pane.PHONE, activePane == Pane.PHONE, gridMode, search,
                                 onActivate = { activePane = Pane.PHONE }, onOpen = { scan(Pane.PHONE, it, phone.root ?: it, phone.stack + it) },
@@ -322,6 +324,53 @@ private fun ProFileManagerApp() {
                 }
             }, confirmButton = { TextButton(onClick = { preview = null }) { Text("Close") } })
     }
+
+    manageItem?.let { item ->
+        AlertDialog(
+            onDismissRequest = { manageItem = null },
+            title = { Text(item.name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+            text = {
+                OutlinedTextField(value = renameText, onValueChange = { renameText = it }, singleLine = true, label = { Text("New name") })
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    val nextName = renameText.trim()
+                    if (nextName.isBlank() || nextName == item.name || nextName.contains("/") || nextName.contains(92.toChar()) || isProtectedInternalUri(item.doc.uri)) {
+                        message = "Invalid name or restricted Android/data / Android/obb item."
+                    } else {
+                        scope.launch {
+                            val ok = withContext(Dispatchers.IO) { runCatching { item.doc.renameTo(nextName) }.getOrDefault(false) }
+                            message = if (ok) "Renamed to $nextName" else "Rename failed; storage provider refused the operation."
+                            val paneState = if (activePane == Pane.SOURCE) source else phone
+                            paneState.stack.lastOrNull()?.let { scan(activePane, it, paneState.root ?: it, paneState.stack) }
+                            manageItem = null
+                        }
+                    }
+                }) { Text("Rename") }
+            },
+            dismissButton = {
+                Row {
+                    TextButton(onClick = {
+                        val target = item
+                        if (isProtectedInternalUri(target.doc.uri)) {
+                            message = "Android/data and Android/obb are restricted."
+                            manageItem = null
+                        } else {
+                            scope.launch {
+                                val ok = withContext(Dispatchers.IO) { runCatching { target.doc.delete() }.getOrDefault(false) }
+                                message = if (ok) "Deleted ${target.name}" else "Delete failed; item may be protected or in use."
+                                val paneState = if (activePane == Pane.SOURCE) source else phone
+                                paneState.stack.lastOrNull()?.let { scan(activePane, it, paneState.root ?: it, paneState.stack) }
+                                manageItem = null
+                            }
+                        }
+                    }) { Text("Delete", color = MaterialTheme.colorScheme.error) }
+                    TextButton(onClick = { manageItem = null }) { Text("Close") }
+                }
+            }
+        )
+    }
+
     details?.let { job ->
         AlertDialog(onDismissRequest = { details = null }, title = { Text("Transfer details") }, text = {
             Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
@@ -336,7 +385,7 @@ private fun ProFileManagerApp() {
 private fun PaneBrowser(
     title: String, pane: PaneState, which: Pane, active: Boolean, grid: Boolean, search: String,
     onActivate: () -> Unit, onOpen: (DocumentFile) -> Unit, onUp: () -> Unit,
-    onCopy: (List<Uri>) -> Unit, onCut: (List<Uri>) -> Unit, onPreview: (BrowserItem) -> Unit, modifier: Modifier = Modifier
+    onCopy: (List<Uri>) -> Unit, onCut: (List<Uri>) -> Unit, onPreview: (BrowserItem) -> Unit, onManage: (BrowserItem) -> Unit = {}, modifier: Modifier = Modifier
 ) {
     var selected by remember(which, pane.stack.lastOrNull()?.uri?.toString()) { mutableStateOf(setOf<String>()) }
     val selectedFiles = pane.items.filter { it.doc.uri.toString() in selected && !it.isDirectory }
@@ -366,7 +415,7 @@ private fun PaneBrowser(
                                 Text(item.name, maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelSmall)
                                 if (!item.isDirectory) {
                                     Text(formatBytes(item.size), style = MaterialTheme.typography.labelSmall)
-                                    IconButton(onClick = { onPreview(item) }, modifier = Modifier.size(30.dp)) { Icon(Icons.Default.PlayArrow, "Open preview") }
+                                    IconButton(onClick = { onPreview(item) }, modifier = Modifier.size(30.dp)) { Icon(Icons.Default.PlayArrow, "Open preview") }; IconButton(onClick = { onManage(item) }, modifier = Modifier.size(30.dp)) { Icon(Icons.Default.MoreVert, "Rename or delete") }
                                 }
                             }
                         }
@@ -383,7 +432,7 @@ private fun PaneBrowser(
                             Spacer(Modifier.width(8.dp))
                             Column(Modifier.weight(1f)) { Text(item.name, maxLines = 1, overflow = TextOverflow.Ellipsis); if (!item.isDirectory) Text(formatBytes(item.size), style = MaterialTheme.typography.labelSmall) }
                             if (!item.isDirectory) {
-                                IconButton(onClick = { onPreview(item) }) { Icon(Icons.Default.PlayCircle, "Open inside app") }
+                                IconButton(onClick = { onPreview(item) }) { Icon(Icons.Default.PlayCircle, "Open inside app") }; IconButton(onClick = { onManage(item) }) { Icon(Icons.Default.MoreVert, "Rename or delete") }
                                 Checkbox(checked, { selected = if (it) selected + item.doc.uri.toString() else selected - item.doc.uri.toString() })
                             }
                         }
