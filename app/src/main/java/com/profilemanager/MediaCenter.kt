@@ -142,9 +142,14 @@ internal fun MediaCenter(uri: android.net.Uri, fileName: String, fileSize: Long,
             controller.playWhenReady = kind == MediaKind.VIDEO
         }
     }
-    DisposableEffect(player, uri) { onDispose {
-        if (player != null && player.currentPosition > 0L) prefs.edit().putLong(resumeKey, player.currentPosition).apply()
-    } }
+    DisposableEffect(player, uri) {
+        val controller = player
+        onDispose {
+            if (controller != null && controller.currentPosition > 0L) {
+                prefs.edit().putLong(resumeKey, controller.currentPosition).apply()
+            }
+        }
+    }
     LaunchedEffect(player, uri) {
         val controller = player ?: return@LaunchedEffect
         if (kind == MediaKind.VIDEO) {
