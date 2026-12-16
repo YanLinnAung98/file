@@ -301,7 +301,7 @@ private fun ProFileManagerApp() {
                             onUp = { val p = if (activePane == Pane.SOURCE) source else phone; if (p.stack.size > 1) scan(activePane, p.stack[p.stack.lastIndex - 1], p.root!!, p.stack.dropLast(1)) },
                             onCopy = { clipboard = it; cutMode = false; message = "${it.size} item(s) copied" },
                             onCut = { clipboard = it; cutMode = true; message = "Cut selection staged for verified move." },
-                            onPreview = { preview = it }, modifier = Modifier.weight(1f))
+                            onPreview = { preview = it }, onManage = { manageItem = it; renameText = it.name }, modifier = Modifier.weight(1f))
                     }
                     Text("Internal free: ${formatBytes(freeBytes)} • ${message}", style = MaterialTheme.typography.labelSmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 }
@@ -432,9 +432,10 @@ private fun PaneBrowser(
                             Spacer(Modifier.width(8.dp))
                             Column(Modifier.weight(1f)) { Text(item.name, maxLines = 1, overflow = TextOverflow.Ellipsis); if (!item.isDirectory) Text(formatBytes(item.size), style = MaterialTheme.typography.labelSmall) }
                             if (!item.isDirectory) {
-                                IconButton(onClick = { onPreview(item) }) { Icon(Icons.Default.PlayCircle, "Open inside app") }; IconButton(onClick = { onManage(item) }) { Icon(Icons.Default.MoreVert, "Rename or delete") }
+                                IconButton(onClick = { onPreview(item) }) { Icon(Icons.Default.PlayCircle, "Open inside app") }
                                 Checkbox(checked, { selected = if (it) selected + item.doc.uri.toString() else selected - item.doc.uri.toString() })
                             }
+                            IconButton(onClick = { onManage(item) }) { Icon(Icons.Default.MoreVert, "Rename or delete") }
                         }
                         HorizontalDivider()
                     }
