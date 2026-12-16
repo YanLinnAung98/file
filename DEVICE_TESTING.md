@@ -260,6 +260,8 @@ The following regressions are specifically required for the queue/browser harden
 
 | REG-10 | Interrupt Cut after destination verification, then disconnect the USB/SD before recovery. | App must not claim source removal unless the provider confirms deletion; it must say removal could not be confirmed and leave the destination verified. | NOT RUN |
 
+| REG-11 | Before transfer, create a harmless file whose name matches the old predictable partial-file pattern, then copy a different file with the same source base name. | Existing user files must remain untouched; only the current job's unique partial may be cleaned up. | NOT RUN |
+
 ## 17. Source-audit notes
 
 - Queue worker ownership is persisted per WorkManager request ID. State updates are accepted only from the current owner; duplicate/stale workers cannot update progress or overwrite terminal states.
