@@ -150,6 +150,18 @@ internal fun MediaCenter(uri: android.net.Uri, fileName: String, fileSize: Long,
             }
         }
     }
+
+    // Persist playback progress periodically so process death does not lose the last resume point.
+    LaunchedEffect(player, resumeKey) {
+        val controller = player ?: return@LaunchedEffect
+        while (true) {
+            kotlinx.coroutines.delay(5_000)
+            val position = controller.currentPosition
+            if (position > 0L) {
+                prefs.edit().putLong(resumeKey, position).apply()
+            }
+        }
+    }
     LaunchedEffect(player, uri) {
         val controller = player ?: return@LaunchedEffect
         if (kind == MediaKind.VIDEO) {
