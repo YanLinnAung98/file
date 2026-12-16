@@ -52,11 +52,11 @@ class DurableTransferWorker(
                 if (existingFinal == null) throw IllegalStateException("Previously verified destination is missing; source was kept safe")
                 val removed = if (job.moveAfterCopy) {
                     val sourceDocument = DocumentFile.fromSingleUri(applicationContext, source)
-                    sourceDocument?.let { !it.exists() || runCatching { it.delete() }.getOrDefault(false) } ?: false
+                    sourceDocument?.let { runCatching { it.exists() && it.delete() }.getOrDefault(false) } ?: false
                 } else false
                 val message = if (!job.moveAfterCopy) "Copied and SHA-256 verified (recovered)" else if (removed) {
                     "Moved successfully; destination was verified before recovery and source is removed"
-                } else "Destination was verified; source could not be deleted"
+                } else "Destination was verified; source removal could not be confirmed (check the source drive)"
                 TransferQueue.saveUnlessCancelled(applicationContext, job.copy(state = "Completed", progress = 100, message = message), id.toString())
                 return@withContext Result.success()
             }
@@ -72,7 +72,7 @@ class DurableTransferWorker(
                     } else false
                     val message = if (!job.moveAfterCopy) "Copied and SHA-256 verified (recovered)" else if (removed) {
                         "Moved successfully; destination SHA-256 verified and source removed"
-                    } else "Destination copied and SHA-256 verified; source could not be deleted"
+                    } else "Destination copied and SHA-256 verified; source removal could not be confirmed (check the source drive)"
                     TransferQueue.saveUnlessCancelled(applicationContext, job.copy(state = "Completed", progress = 100, message = message), id.toString())
                 } else {
                     TransferQueue.saveUnlessCancelled(applicationContext, job.copy(state = "Skipped", message = "A file with this name already exists"), id.toString())
