@@ -21,6 +21,23 @@ class InternalStoragePolicyTest {
         assertFalse(InternalStoragePolicy.isProtectedPath("/storage/emulated/0/Android/media"))
     }
 
+    @Test fun blocksProtectedSafDocumentIds() {
+        assertTrue(InternalStoragePolicy.isProtectedDocumentId("primary:Android/data/com.example"))
+        assertTrue(InternalStoragePolicy.isProtectedDocumentId("primary:Android/obb/com.example"))
+        assertFalse(InternalStoragePolicy.isProtectedDocumentId("primary:Android/media/com.example"))
+        assertFalse(InternalStoragePolicy.isProtectedDocumentId("ABCD-1234:Android/data/com.example"))
+    }
+
+    @Test fun validatesRenameNames() {
+        assertTrue(validateRenameName("", "old.txt", emptyList()) != null)
+        assertTrue(validateRenameName("   ", "old.txt", emptyList()) != null)
+        assertTrue(validateRenameName("../escape", "old.txt", emptyList()) != null)
+        assertTrue(validateRenameName("new\\name", "old.txt", emptyList()) != null)
+        assertTrue(validateRenameName("report.txt", "old.txt", listOf("REPORT.TXT")) != null)
+        assertTrue(validateRenameName("old.txt", "old.txt", emptyList()) != null)
+        assertTrue(validateRenameName("new.txt", "old.txt", listOf("other.txt")) == null)
+    }
+
     @Test fun rejectsPathTraversalOutsideRoot() {
         val root = File("/storage/emulated/0")
         val escape = File(root, "../data/local/tmp")
