@@ -55,10 +55,15 @@ object TransferQueue {
     fun get(context: Context, id: String): TransferJob? = all(context).firstOrNull { it.id == id }
 
     @Synchronized
-    fun markRunning(context: Context, job: TransferJob): Boolean {
+    fun markRunning(context: Context, job: TransferJob, workerId: String): Boolean {
         val current = get(context, job.id) ?: return false
-        if (current.state !in setOf("Queued", "Running", "Interrupted", "Finalizing")) return false
-        save(context, current.copy(state = "Running", progress = 0, message = "Preparing or recovering file"))
+        val canClaim = current.state in setOf("Queued", "Interrupted", "Finalizing") ||
+            (current.state == "Running" && current.workerId == workerId)
+        if (!canClaim) return false
+        save(context, current.copy(
+            state = "Running", progress = 0,
+            message = "Preparing or recovering file", workerId = workerId
+        ))
         return true
     }
 
@@ -93,7 +98,7 @@ object TransferQueue {
     @Synchronized
     fun saveUnlessCancelled(context: Context, job: TransferJob): Boolean {
         val current = get(context, job.id) ?: return false
-        if (current.state == "Cancelled") return false
+        if (current.state in setOf("Cancelled", "Completed", "Failed", "Skipped")) return false
         save(context, job)
         return true
     }
