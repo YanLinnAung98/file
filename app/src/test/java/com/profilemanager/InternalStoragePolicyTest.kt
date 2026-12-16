@@ -19,13 +19,16 @@ class InternalStoragePolicyTest {
     @Test fun permitsOrdinarySharedStorageFolders() {
         assertFalse(InternalStoragePolicy.isProtectedPath("/storage/emulated/0/Download"))
         assertFalse(InternalStoragePolicy.isProtectedPath("/storage/emulated/0/Android/media"))
+        assertTrue(InternalStoragePolicy.isProtectedPath("/storage/ABCD-1234/Android/data/com.example"))
+        assertTrue(InternalStoragePolicy.isProtectedPath("/storage/ABCD-1234/Android/obb/com.example"))
     }
 
     @Test fun blocksProtectedSafDocumentIds() {
         assertTrue(InternalStoragePolicy.isProtectedDocumentId("primary:Android/data/com.example"))
         assertTrue(InternalStoragePolicy.isProtectedDocumentId("primary:Android/obb/com.example"))
         assertFalse(InternalStoragePolicy.isProtectedDocumentId("primary:Android/media/com.example"))
-        assertFalse(InternalStoragePolicy.isProtectedDocumentId("ABCD-1234:Android/data/com.example"))
+        assertTrue(InternalStoragePolicy.isProtectedDocumentId("ABCD-1234:Android/data/com.example"))
+        assertTrue(InternalStoragePolicy.isProtectedDocumentId("ABCD-1234:Android/obb/com.example"))
     }
 
     @Test fun validatesRenameNames() {
