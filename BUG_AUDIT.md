@@ -29,6 +29,8 @@ This audit found multiple reliability and workflow defects in the Phase 5 source
 
 | AUD-12 | Critical | `saveUnlessCancelled` checked the current WorkManager owner but wrote a stale `workerId` from the job snapshot taken before `markRunning`. This could clear ownership during finalization, preventing the final Completed state from being committed and leaving Cut recovery stuck. | Preserve the current worker ID when writing every worker-owned state update. | Fix committed as `0e1f4f84dc26c03773e78fa2a41912137df77d79`; fresh CI and physical Cut/copy tests pending. |
 
+| AUD-13 | Critical | The temporary file name was derived from the source filename and the worker deleted any existing file with that name before copying. A legitimate user file could be deleted if it matched the predictable temporary name. | Use a unique per-job temporary filename and refuse to proceed if that job's stale partial cannot be deleted. | Fix committed as `c2e39cfc2629e29e5cc7353de243e9e737463bef`; fresh CI and no-data-loss device test pending. |
+
 ## Remaining product limitations / risks
 
 1. **Physical hardware validation is outstanding.** No USB OTG, SD card, Android OEM, codec, long transfer, low-storage, or reboot test can be honestly marked PASS from this environment.
