@@ -36,8 +36,12 @@ class DurableTransferWorker(
             setForeground(foregroundInfo("Preparing ${job.fileName}", 0))
 
             val source = Uri.parse(job.sourceUri)
-            val destination = DocumentFile.fromTreeUri(applicationContext, Uri.parse(job.destinationUri))
+            var destination = DocumentFile.fromTreeUri(applicationContext, Uri.parse(job.destinationUri))
                 ?: throw IllegalStateException("Destination folder is no longer accessible")
+            for (folderName in job.destinationPath) {
+                destination = destination.findFile(folderName)?.takeIf { it.isDirectory }
+                    ?: throw IllegalStateException("Destination subfolder is no longer accessible: $folderName")
+            }
             if (TransferQueue.get(applicationContext, jobId)?.state == "Cancelled") {
                 return@withContext Result.success()
             }
