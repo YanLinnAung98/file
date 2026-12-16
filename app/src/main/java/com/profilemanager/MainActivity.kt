@@ -9,14 +9,6 @@ import android.os.StatFs
 import android.content.Intent
 import android.provider.Settings
 import android.widget.MediaController
-import android.widget.ImageView
-import androidx.media3.common.MediaItem
-import androidx.media3.common.util.UnstableApi
-import androidx.media3.exoplayer.ExoPlayer
-import androidx.media3.ui.PlayerView
-import androidx.media3.ui.AspectRatioFrameLayout
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -61,7 +53,7 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class, UnstableApi::class)
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun ProFileManagerApp() {
     val context = LocalContext.current
@@ -457,81 +449,7 @@ private fun ProFileManagerApp() {
     }
 
     preview?.let { item ->
-        val extension = item.name.substringAfterLast('.', "").lowercase()
-        val isVideo = item.doc.type?.startsWith("video/") == true || extension in setOf("mp4","m4v","mov","3gp","webm","mkv","ts","mpeg","mpg")
-        val isImage = item.doc.type?.startsWith("image/") == true || extension in setOf("jpg","jpeg","png","webp","gif","bmp","heic","heif")
-        var speed by remember(item.doc.uri) { mutableFloatStateOf(1f) }
-        var speedMenu by remember(item.doc.uri) { mutableStateOf(false) }
-        var volume by remember(item.doc.uri) { mutableFloatStateOf(1f) }
-        val player = remember(item.doc.uri, isVideo) {
-            if (isVideo) ExoPlayer.Builder(context).build().apply {
-                setMediaItem(MediaItem.fromUri(item.doc.uri))
-                seekBackIncrementMs = 10_000
-                seekForwardIncrementMs = 10_000
-                prepare()
-                playWhenReady = true
-            } else null
-        }
-        DisposableEffect(player) { onDispose { player?.release() } }
-        Dialog(onDismissRequest = { preview = null }, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
-            Surface(Modifier.fillMaxSize(), color = Color.Black) {
-                Column(Modifier.fillMaxSize()) {
-                    Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-                        IconButton(onClick = { preview = null }) { Icon(Icons.Default.Close, "Close viewer", tint = Color.White) }
-                        Column(Modifier.weight(1f)) {
-                            Text(item.name, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            Text(if (isVideo) "VIDEO PLAYER • ${formatBytes(item.size)}" else "PHOTO VIEWER • ${formatBytes(item.size)}", color = Color.LightGray, style = MaterialTheme.typography.labelSmall)
-                        }
-                        if (isVideo) {
-                            Box {
-                                TextButton(onClick = { speedMenu = true }) { Text("${speed}x", color = Color.White) }
-                                DropdownMenu(expanded = speedMenu, onDismissRequest = { speedMenu = false }) {
-                                    listOf(0.5f, 0.75f, 1f, 1.25f, 1.5f, 2f).forEach { value ->
-                                        DropdownMenuItem(text = { Text("${value}x") }, onClick = {
-                                            speed = value; player?.setPlaybackSpeed(value); speedMenu = false
-                                        })
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    if (isVideo && player != null) {
-                        AndroidView(factory = { viewContext ->
-                            PlayerView(viewContext).apply {
-                                this.player = player
-                                useController = true
-                                controllerShowTimeoutMs = 3500
-                                setShowSubtitleButton(true)
-                                setShowBuffering(PlayerView.SHOW_BUFFERING_WHEN_PLAYING)
-                                resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
-                            }
-                        }, update = { it.player = player }, modifier = Modifier.fillMaxWidth().weight(1f))
-                        Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Icon(Icons.Default.VolumeUp, null, tint = Color.White)
-                            Slider(value = volume, onValueChange = { volume = it; player.volume = it }, valueRange = 0f..1f, modifier = Modifier.weight(1f))
-                            Text("${(volume * 100).toInt()}%", color = Color.White, style = MaterialTheme.typography.labelSmall)
-                        }
-                        Text("10s skip • Playback speed • Subtitle tracks (when available) • Fit to screen", color = Color.LightGray, style = MaterialTheme.typography.labelSmall, modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp))
-                    } else if (isImage) {
-                        AndroidView(factory = { viewContext ->
-                            ImageView(viewContext).apply {
-                                scaleType = ImageView.ScaleType.FIT_CENTER
-                                setBackgroundColor(android.graphics.Color.BLACK)
-                                setImageURI(item.doc.uri)
-                                contentDescription = item.name
-                            }
-                        }, update = { it.setImageURI(item.doc.uri) }, modifier = Modifier.fillMaxSize().weight(1f))
-                        Text("Photo preview • ${item.name}", color = Color.LightGray, modifier = Modifier.padding(12.dp), style = MaterialTheme.typography.labelSmall)
-                    } else {
-                        Column(Modifier.fillMaxSize().padding(24.dp), verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
-                            Icon(Icons.Default.InsertDriveFile, null, tint = Color.White, modifier = Modifier.size(56.dp))
-                            Text("Preview is not available for this file type.", color = Color.White)
-                            Text(formatBytes(item.size), color = Color.LightGray)
-                        }
-                    }
-                }
-            }
-        }
+        MediaCenter(uri = item.doc.uri, fileName = item.name, fileSize = item.size, onClose = { preview = null })
     }
 
     manageItem?.let { item ->
