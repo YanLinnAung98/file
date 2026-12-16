@@ -195,9 +195,11 @@ class DurableTransferWorker(
         } catch (error: Exception) {
             val message = error.message ?: "Transfer failed"
             if (runAttemptCount < 2 && !message.contains("not enough internal storage", true)) {
+                val currentState = TransferQueue.get(applicationContext, jobId)?.state
+                val retryState = if (currentState == "Finalizing" || currentState == "DestinationVerified") currentState else "Queued"
                 val saved = TransferQueue.saveUnlessCancelled(
                     applicationContext,
-                    job.copy(state = "Queued", message = "Temporary error; automatic retry scheduled: " + message, workerId = id.toString()),
+                    job.copy(state = retryState ?: "Queued", message = "Temporary error; automatic retry scheduled: " + message, workerId = id.toString()),
                     id.toString()
                 )
                 if (saved) Result.retry() else Result.success()
