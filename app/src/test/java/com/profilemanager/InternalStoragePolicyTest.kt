@@ -29,6 +29,7 @@ class InternalStoragePolicyTest {
         assertFalse(InternalStoragePolicy.isProtectedDocumentId("primary:Android/media/com.example"))
         assertTrue(InternalStoragePolicy.isProtectedDocumentId("ABCD-1234:Android/data/com.example"))
         assertTrue(InternalStoragePolicy.isProtectedDocumentId("ABCD-1234:Android/obb/com.example"))
+        assertFalse(InternalStoragePolicy.isProtectedDocumentId("ABCD-1234:Android/media/com.example"))
     }
 
     @Test fun validatesRenameNames() {
