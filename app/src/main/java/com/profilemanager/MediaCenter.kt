@@ -67,7 +67,6 @@ private fun mediaKind(name: String, mime: String?): MediaKind {
 
 @androidx.annotation.OptIn(UnstableApi::class)
 @OptIn(ExperimentalMaterial3Api::class)
-@SuppressLint("ProduceStateDoesNotAssignValue")
 private tailrec fun Context.findActivity(): Activity? = when (this) {
     is Activity -> this
     is ContextWrapper -> baseContext.findActivity()
@@ -75,6 +74,7 @@ private tailrec fun Context.findActivity(): Activity? = when (this) {
 }
 
 @androidx.media3.common.util.UnstableApi
+@SuppressLint("ProduceStateDoesNotAssignValue")
 @Composable
 internal fun MediaCenter(uri: android.net.Uri, fileName: String, fileSize: Long, onClose: () -> Unit) {
     val context = androidx.compose.ui.platform.LocalContext.current
