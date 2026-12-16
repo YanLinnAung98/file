@@ -319,7 +319,8 @@ class DurableTransferWorker(
                     val buffer = ByteArray(1024 * 1024)
                     var lastPercent = -1
                     while (true) {
-                        if (isStopped || TransferQueue.get(applicationContext, job.id)?.state == "Cancelled") throw JobCancelledException()
+                        if (isStopped) throw CancellationException("Worker stopped")
+                        if (TransferQueue.get(applicationContext, job.id)?.state == "Cancelled") throw JobCancelledException()
                         val n = input.read(buffer)
                         if (n < 0) break
                         output.write(buffer, 0, n)
@@ -338,13 +339,15 @@ class DurableTransferWorker(
                 }
             }
             if (bytesCopied != job.size) throw IllegalStateException("File size changed during transfer")
-            if (isStopped || TransferQueue.get(applicationContext, job.id)?.state == "Cancelled") throw JobCancelledException()
+            if (isStopped) throw CancellationException("Worker stopped")
+            if (TransferQueue.get(applicationContext, job.id)?.state == "Cancelled") throw JobCancelledException()
             val destinationDigest = MessageDigest.getInstance("SHA-256")
             var verifiedBytes = 0L
             FileInputStream(temp).use { input ->
                 val buffer = ByteArray(1024 * 1024)
                 while (true) {
-                    if (isStopped || TransferQueue.get(applicationContext, job.id)?.state == "Cancelled") throw JobCancelledException()
+                    if (isStopped) throw CancellationException("Worker stopped")
+                    if (TransferQueue.get(applicationContext, job.id)?.state == "Cancelled") throw JobCancelledException()
                     val n = input.read(buffer)
                     if (n < 0) break
                     destinationDigest.update(buffer, 0, n)
@@ -352,7 +355,11 @@ class DurableTransferWorker(
                 }
             }
             if (verifiedBytes != bytesCopied || !MessageDigest.isEqual(sourceDigest.digest(), destinationDigest.digest())) throw IllegalStateException("SHA-256 verification failed")
-            if (!TransferQueue.markFinalizing(applicationContext, job.id, id.toString())) throw JobCancelledException()
+            if (!TransferQueue.markFinalizing(applicationContext, job.id, id.toString())) {
+                val latest = TransferQueue.get(applicationContext, job.id)
+                if (latest?.state == "Cancelled" || latest?.workerId != id.toString()) throw JobCancelledException()
+                throw IllegalStateException("Could not persist internal transfer finalizing state")
+            }
             if (finalFile.exists()) throw IllegalStateException("Destination name appeared during copy; refusing to overwrite")
             runCatching { Files.move(temp.toPath(), finalFile.toPath()) }.getOrElse { throw IllegalStateException("Could not finalize internal-storage file without overwriting an existing name", it) }
             if (!TransferQueue.saveUnlessCancelled(applicationContext, job.copy(state="DestinationVerified", progress=99, message="Destination renamed and SHA-256 verified; finalizing"), id.toString())) throw IllegalStateException("Could not persist verified destination state")
