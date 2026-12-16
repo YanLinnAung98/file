@@ -42,14 +42,14 @@ class DurableTransferWorker(
                 return@withContext Result.success()
             }
             if (destination.findFile(job.fileName) != null) {
-                TransferQueue.saveUnlessCancelled(applicationContext, job.copy(state = "Skipped", message = "A file with this name already exists"))
+                TransferQueue.saveUnlessCancelled(applicationContext, job.copy(state = "Skipped", message = "A file with this name already exists"), id.toString())
                 return@withContext Result.success()
             }
 
             val available = StatFs(android.os.Environment.getDataDirectory().absolutePath).availableBytes
             val reserve = 128L * 1024L * 1024L
             if (available < job.size + reserve) {
-                TransferQueue.saveUnlessCancelled(applicationContext, job.copy(state = "Failed", message = "Not enough internal storage. Need about ${formatBytes(job.size + reserve)}; available ${formatBytes(available)}"))
+                TransferQueue.saveUnlessCancelled(applicationContext, job.copy(state = "Failed", message = "Not enough internal storage. Need about ${formatBytes(job.size + reserve)}; available ${formatBytes(available)}"), id.toString())
                 return@withContext Result.success()
             }
 
