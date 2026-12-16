@@ -36,7 +36,8 @@ class DurableTransferWorker(
             if (!TransferQueue.markRunning(applicationContext, job, id.toString())) {
                 val latest = TransferQueue.get(applicationContext, jobId)
                 val canRetryClaim = latest?.state == "Queued" ||
-                    (latest?.workerId == id.toString() && latest.state in setOf("Running", "Interrupted", "Finalizing", "DestinationVerified"))
+                    (latest != null && latest.workerId == id.toString() &&
+                        latest.state in setOf("Running", "Interrupted", "Finalizing", "DestinationVerified"))
                 return@withContext if (canRetryClaim) Result.retry() else Result.success()
             }
             ensureChannel()
@@ -216,19 +217,32 @@ class DurableTransferWorker(
             val message = error.message ?: "Transfer failed"
             if (runAttemptCount < 2 && !message.contains("not enough internal storage", true)) {
                 val currentState = TransferQueue.get(applicationContext, jobId)?.state
-                val retryState = if (currentState == "Finalizing" || currentState == "DestinationVerified") currentState else "Queued"
+                val retryState = when {
+                    recoveringVerifiedDestination -> "DestinationVerified"
+                    recoveringFinalizing -> "Finalizing"
+                    currentState == "DestinationVerified" || currentState == "Finalizing" -> currentState
+                    else -> "Queued"
+                }
                 val saved = TransferQueue.saveUnlessCancelled(
                     applicationContext,
                     job.copy(state = retryState ?: "Queued", message = "Temporary error; automatic retry scheduled: " + message, workerId = id.toString()),
                     id.toString()
                 )
-                if (saved) Result.retry() else Result.success()
+                if (saved) Result.retry() else {
+                    val latest = TransferQueue.get(applicationContext, jobId)
+                    if (latest == null || latest.state in setOf("Cancelled", "Completed", "Failed", "Skipped")) Result.success()
+                    else Result.retry()
+                }
             } else {
-                TransferQueue.saveUnlessCancelled(
+                val saved = TransferQueue.saveUnlessCancelled(
                     applicationContext,
                     job.copy(state = "Failed", message = message), id.toString()
                 )
-                Result.success()
+                if (saved) Result.success() else {
+                    val latest = TransferQueue.get(applicationContext, jobId)
+                    if (latest == null || latest.state in setOf("Cancelled", "Completed", "Failed", "Skipped")) Result.success()
+                    else Result.retry()
+                }
             }
         }
     }
