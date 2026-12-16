@@ -107,7 +107,7 @@ internal fun MediaCenter(uri: android.net.Uri, fileName: String, fileSize: Long,
                     IconButton(onClick = onClose) { Icon(Icons.Default.Close, "Close", tint = Color.White) }
                     Column(Modifier.weight(1f)) {
                         Text(fileName, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Text("${kind.name} • ${formatBytes(fileSize)}", color = Color.LightGray, style = MaterialTheme.typography.labelSmall)
+                        Text("${kind.name} • ${mediaFormatBytes(fileSize)}", color = Color.LightGray, style = MaterialTheme.typography.labelSmall)
                     }
                     if (kind == MediaKind.VIDEO || kind == MediaKind.AUDIO) {
                         Box {
@@ -254,4 +254,13 @@ internal fun MediaCenter(uri: android.net.Uri, fileName: String, fileSize: Long,
             }
         }
     }
+}
+
+private fun mediaFormatBytes(bytes: Long): String {
+    if (bytes < 1024L) return "$bytes B"
+    val units = listOf("KB", "MB", "GB", "TB")
+    var value = bytes.toDouble()
+    var index = -1
+    do { value /= 1024.0; index++ } while (value >= 1024.0 && index < units.lastIndex)
+    return java.text.DecimalFormat("#,##0.##").format(value) + " " + units[index]
 }
