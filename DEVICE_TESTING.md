@@ -255,6 +255,9 @@ The following regressions are specifically required for the queue/browser harden
 | REG-07 | Navigate quickly through several folders while list loading is delayed. | Only the latest folder scan result is displayed. | NOT RUN |
 | REG-08 | Open video preview, then close the dialog repeatedly. | VideoView playback is stopped/released; no audio continues after close. | NOT RUN |
 
+
+| REG-09 | Complete a normal Copy and a Cut operation; inspect queue state after each, then force a restart during the verified-finalization window if reproducible. | Worker ownership remains attached through DestinationVerified and Completed updates; normal jobs finish as Completed, and Cut never reports source removal unless deletion is confirmed. | NOT RUN |
+
 ## 17. Source-audit notes
 
 - Queue worker ownership is persisted per WorkManager request ID. State updates are accepted only from the current owner; duplicate/stale workers cannot update progress or overwrite terminal states.
