@@ -98,6 +98,12 @@ internal fun MediaCenter(uri: android.net.Uri, fileName: String, fileSize: Long,
     val audioManager = remember(context) { context.getSystemService(Context.AUDIO_SERVICE) as AudioManager }
     val activity = remember(context) { context.findActivity() }
     var brightness by remember(uri) { mutableFloatStateOf(activity?.window?.attributes?.screenBrightness?.takeIf { it >= 0f } ?: 0.5f) }
+    DisposableEffect(activity) {
+        val originalBrightness = activity?.window?.attributes?.screenBrightness ?: -1f
+        onDispose {
+            activity?.window?.attributes = activity.window.attributes.apply { screenBrightness = originalBrightness }
+        }
+    }
     val prefs = remember(context) { context.getSharedPreferences("media_resume", android.content.Context.MODE_PRIVATE) }
     val resumeKey = remember(uri) { "position:" + uri.toString() }
     val playlist = remember(uri, kind) {
