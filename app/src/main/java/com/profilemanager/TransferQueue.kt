@@ -61,8 +61,9 @@ object TransferQueue {
     @Synchronized
     fun markRunning(context: Context, job: TransferJob, workerId: String): Boolean {
         val current = get(context, job.id) ?: return false
-        val canClaim = current.state in setOf("Queued", "Interrupted", "Finalizing") ||
-            (current.state == "Running" && current.workerId == workerId)
+        val canClaim = current.state == "Queued" ||
+            (current.state in setOf("Running", "Interrupted", "Finalizing") &&
+                (current.workerId == workerId || current.workerId.isBlank()))
         if (!canClaim) return false
         save(context, current.copy(
             state = "Running", progress = 0,
@@ -150,7 +151,7 @@ object TransferQueue {
         if (current.state !in setOf("Failed", "Interrupted", "Cancelled")) return
         val retry = current.copy(
             state = "Queued", progress = 0, message = "Retry queued",
-            attempt = old.attempt + 1, workerId = ""
+            attempt = current.attempt + 1, workerId = ""
         )
         save(context, retry)
         schedule(context, retry)
