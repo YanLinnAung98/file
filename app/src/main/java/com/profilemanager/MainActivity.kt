@@ -7,6 +7,8 @@ import android.util.Size
 import androidx.compose.foundation.Image
 import androidx.compose.ui.graphics.asImageBitmap
 import android.provider.DocumentsContract
+import android.provider.MediaStore
+import android.content.ContentUris
 import android.os.Bundle
 import android.os.Build
 import android.os.Environment
@@ -130,6 +132,74 @@ private fun ProFileManagerApp() {
         }
     }
 
+    fun scanCategory(category: String) {
+        if (category == "All") { openInternalRoot(); return }
+        val token = ++phoneScanToken
+        phone = phone.copy(loading = true)
+        scope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    val collection = MediaStore.Files.getContentUri("external")
+                    val columns = arrayOf(
+                        MediaStore.Files.FileColumns._ID,
+                        MediaStore.Files.FileColumns.DISPLAY_NAME,
+                        MediaStore.Files.FileColumns.MIME_TYPE,
+                        MediaStore.Files.FileColumns.SIZE,
+                        MediaStore.Files.FileColumns.DATE_MODIFIED
+                    )
+                    val selection: String
+                    val args: Array<String>
+                    when (category) {
+                        "Video" -> { selection = "\${MediaStore.Files.FileColumns.MEDIA_TYPE}=?"; args = arrayOf(MediaStore.Files.FileColumns.MEDIA_TYPE_VIDEO.toString()) }
+                        "Images" -> { selection = "\${MediaStore.Files.FileColumns.MEDIA_TYPE}=?"; args = arrayOf(MediaStore.Files.FileColumns.MEDIA_TYPE_IMAGE.toString()) }
+                        "Documents" -> {
+                            selection = "(\${MediaStore.Files.FileColumns.MIME_TYPE} LIKE ? OR \${MediaStore.Files.FileColumns.MIME_TYPE} LIKE ? OR \${MediaStore.Files.FileColumns.MIME_TYPE} IN (?,?,?,?))"
+                            args = arrayOf("application/%", "text/%", "application/pdf", "application/msword", "application/rtf", "application/vnd.oasis.opendocument.text")
+                        }
+                        "Downloads" -> {
+                            selection = "\${MediaStore.Files.FileColumns.RELATIVE_PATH} LIKE ?"
+                            args = arrayOf("Download/%")
+                        }
+                        else -> { selection = "1"; args = emptyArray() }
+                    }
+                    val found = mutableListOf<BrowserItem>()
+                    context.contentResolver.query(collection, columns, selection, args, "\${MediaStore.Files.FileColumns.DISPLAY_NAME} COLLATE NOCASE ASC")?.use { cursor ->
+                        val idCol = cursor.getColumnIndexOrThrow(MediaStore.Files.FileColumns._ID)
+                        val nameCol = cursor.getColumnIndexOrThrow(MediaStore.Files.FileColumns.DISPLAY_NAME)
+                        val sizeCol = cursor.getColumnIndexOrThrow(MediaStore.Files.FileColumns.SIZE)
+                        val modifiedCol = cursor.getColumnIndexOrThrow(MediaStore.Files.FileColumns.DATE_MODIFIED)
+                        while (cursor.moveToNext()) {
+                            if (cursor.isNull(nameCol)) continue
+                            val uri = ContentUris.withAppendedId(collection, cursor.getLong(idCol))
+                            val doc = DocumentFile.fromSingleUri(context, uri) ?: continue
+                            found += BrowserItem(doc, false, cursor.getLong(sizeCol).coerceAtLeast(0L), cursor.getLong(modifiedCol) * 1000L)
+                        }
+                    }
+                    found
+                }
+            }
+            if (token != phoneScanToken) return@launch
+            val root = phone.root ?: DocumentFile.fromFile(Environment.getExternalStorageDirectory())
+            phone = PaneState(root, listOf(root), result.getOrDefault(emptyList()), false)
+            activePane = Pane.PHONE
+            message = result.fold({ "\$category: \${it.size} files found" }, { "Cannot load \$category: \${it.message}" })
+        }
+    }
+
+    fun openHomeCategory(category: String) {
+        homeScreen = false
+        categoryFilter = category
+        activePane = Pane.PHONE
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && !Environment.isExternalStorageManager()) {
+            requestAllFilesAccess()
+        } else if (Build.VERSION.SDK_INT <= Build.VERSION_CODES.P &&
+            context.checkSelfPermission(android.Manifest.permission.READ_EXTERNAL_STORAGE) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+            requestAllFilesAccess()
+        } else {
+            scanCategory(category)
+        }
+    }
+
     fun openInternalRoot() {
         val root = DocumentFile.fromFile(Environment.getExternalStorageDirectory())
         scan(Pane.PHONE, root, root, listOf(root))
@@ -165,7 +235,7 @@ private fun ProFileManagerApp() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && Environment.isExternalStorageManager()) {
             val rootFile = Environment.getExternalStorageDirectory()
             val root = DocumentFile.fromFile(rootFile)
-            scan(Pane.PHONE, root, root, listOf(root))
+            if (categoryFilter != "All") scanCategory(categoryFilter) else scan(Pane.PHONE, root, root, listOf(root))
             activePane = Pane.PHONE
             message = "Internal Shared Storage access granted."
         } else {
@@ -495,8 +565,7 @@ private fun ProFileManagerApp() {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         listOf(Triple("Documents", Icons.Default.Description, Color(0xFFEAF7EF)), Triple("Downloads", Icons.Default.Download, Color(0xFFFFF7DF))).forEach { (label, icon, tint) ->
                             Card(Modifier.weight(1f).clickable {
-                                homeScreen = false; categoryFilter = label; activePane = Pane.PHONE
-                                if (phone.root == null) requestAllFilesAccess() else phone.root?.let { scan(Pane.PHONE, it, it, listOf(it)) }
+                                openHomeCategory(label)
                             }, colors = CardDefaults.cardColors(containerColor = tint)) {
                                 Column(Modifier.fillMaxWidth().padding(vertical = 20.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                                     Icon(icon, null, tint = Color(0xFF2475E8), modifier = Modifier.size(32.dp))
@@ -681,8 +750,8 @@ private fun PaneBrowser(
     onManage: (BrowserItem) -> Unit = {}, modifier: Modifier = Modifier
 ) {
     var selected by remember(which, pane.stack.lastOrNull()?.uri?.toString()) { mutableStateOf(setOf<String>()) }
-    BackHandler(enabled = active && selected.isNotEmpty()) { selected = emptySet(); anchorIndex = -1 }
     var anchorIndex by remember(which, pane.stack.lastOrNull()?.uri?.toString()) { mutableIntStateOf(-1) }
+    BackHandler(enabled = active && selected.isNotEmpty()) { selected = emptySet(); anchorIndex = -1 }
     val filtered = pane.items.filter { item ->
         val mime = item.doc.type.orEmpty().lowercase()
         val matchesCategory = when (categoryFilter) {
@@ -762,7 +831,7 @@ private fun PaneBrowser(
                 }
             }
         } else {
-            LazyColumn(Modifier.weight(1f).fillMaxWidth(), contentPadding = PaddingValues(vertical = 4.dp)) {
+            LazyColumn(Modifier.weight(1f).fillMaxWidth().onGloballyPositioned { gridBounds = it.boundsInRoot() }.pointerInput(visible, selected, gridBounds) {\n                detectDragGesturesAfterLongPress(onDragStart = { point -> selectAt(point) }, onDrag = { change, _ -> selectAt(change.position); change.consume() })\n            }, contentPadding = PaddingValues(vertical = 4.dp)) {
                 items(visible, key = { it.doc.uri.toString() }) { item ->
                     val index = visible.indexOf(item)
                     val checked = item.doc.uri.toString() in selected
