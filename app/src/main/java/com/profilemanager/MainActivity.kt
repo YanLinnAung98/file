@@ -65,6 +65,8 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.text.DecimalFormat
 import java.io.File
+import org.json.JSONArray
+import org.json.JSONObject
 
 
 @Composable
@@ -134,6 +136,7 @@ private fun ProFileManagerApp() {
     var phoneScanToken by remember { mutableIntStateOf(0) }
     var layerShortcuts by remember { mutableStateOf<List<LayerShortcut>>(emptyList()) }
     var activeLayerLabel by remember { mutableStateOf("") }
+    var pagesRestored by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf("Choose a USB/SD folder and an Internal Storage folder.") }
     var details by remember { mutableStateOf<TransferJob?>(null) }
     var manageItem by remember { mutableStateOf<BrowserItem?>(null) }
@@ -414,6 +417,54 @@ private fun ProFileManagerApp() {
         sortAscending = prefs.getBoolean("sort_ascending", true)
         showThumbnails = prefs.getBoolean("show_video_thumbnails", true)
         favoriteUris = prefs.getStringSet("favorite_uris", emptySet())?.toSet() ?: emptySet()
+
+        // Restore open pages and their independent folder/back/forward stacks.
+        runCatching {
+            val saved = prefs.getString("open_pages_v1", null)
+            if (!saved.isNullOrBlank()) {
+                val array = JSONArray(saved)
+                fun stringArray(value: JSONArray): List<String> = (0 until value.length()).mapNotNull { value.optString(it).takeIf(String::isNotBlank) }
+                fun resolveStack(root: DocumentFile, names: List<String>): List<DocumentFile>? {
+                    if (names.isEmpty()) return listOf(root)
+                    val result = mutableListOf(root)
+                    var current = root
+                    for (name in names.drop(1)) {
+                        current = current.findFile(name) ?: return null
+                        result.add(current)
+                    }
+                    return result
+                }
+                val restored = mutableListOf<LayerShortcut>()
+                for (index in 0 until array.length()) {
+                    val item = array.optJSONObject(index) ?: continue
+                    val rootUri = Uri.parse(item.optString("rootUri"))
+                    val root = if (rootUri.scheme == "file") DocumentFile.fromFile(File(rootUri.path ?: continue))
+                        else DocumentFile.fromTreeUri(context, rootUri)
+                    if (root == null || !root.exists()) continue
+                    val stack = resolveStack(root, stringArray(item.optJSONArray("stack") ?: JSONArray())) ?: continue
+                    fun historyStacks(key: String): List<List<DocumentFile>> {
+                        val histories = item.optJSONArray(key) ?: JSONArray()
+                        return (0 until histories.length()).mapNotNull { h ->
+                            val names = stringArray(histories.optJSONArray(h) ?: JSONArray())
+                            resolveStack(root, names)
+                        }
+                    }
+                    val pane = if (item.optString("pane") == "SOURCE") Pane.SOURCE else Pane.PHONE
+                    restored.add(LayerShortcut(pane, stack.last(), root, stack, item.optString("label"), historyStacks("back"), historyStacks("forward")))
+                }
+                if (restored.isNotEmpty()) {
+                    layerShortcuts = restored.take(8)
+                    activeLayerLabel = prefs.getString("active_page_label", restored.first().label) ?: restored.first().label
+                    activePane = if (prefs.getString("active_page_pane", "PHONE") == "SOURCE") Pane.SOURCE else Pane.PHONE
+                    val page = layerShortcuts.firstOrNull { it.label == activeLayerLabel && it.pane == activePane } ?: layerShortcuts.first()
+                    activeLayerLabel = page.label
+                    activePane = page.pane
+                    homeScreen = false
+                    scan(page.pane, page.folder, page.root, page.stack, page.label)
+                }
+            }
+        }
+        pagesRestored = true
         when {
             Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && Environment.isExternalStorageManager() -> openInternalRoot()
             Build.VERSION.SDK_INT <= Build.VERSION_CODES.P -> {
@@ -442,6 +493,28 @@ private fun ProFileManagerApp() {
             history = TransferQueue.all(context)
             freeBytes = runCatching { StatFs(Environment.getDataDirectory().absolutePath).availableBytes }.getOrDefault(0L)
             delay(1200)
+        }
+    }
+
+    LaunchedEffect(layerShortcuts, activePane, activeLayerLabel, pagesRestored) {
+        if (pagesRestored) runCatching {
+            fun encodeStack(stack: List<DocumentFile>) = JSONArray().apply { stack.forEach { put(it.name ?: "") } }
+            val pages = JSONArray()
+            layerShortcuts.forEach { page ->
+                pages.put(JSONObject().apply {
+                    put("pane", page.pane.name)
+                    put("label", page.label)
+                    put("rootUri", page.root.uri.toString())
+                    put("stack", encodeStack(page.stack))
+                    put("back", JSONArray().apply { page.backStack.forEach { put(encodeStack(it)) } })
+                    put("forward", JSONArray().apply { page.forwardStack.forEach { put(encodeStack(it)) } })
+                })
+            }
+            context.getSharedPreferences("file_manager_settings", android.content.Context.MODE_PRIVATE).edit()
+                .putString("open_pages_v1", pages.toString())
+                .putString("active_page_label", activeLayerLabel)
+                .putString("active_page_pane", activePane.name)
+                .apply()
         }
     }
 
