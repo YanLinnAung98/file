@@ -29,6 +29,7 @@ import androidx.media3.transformer.Composition
 import androidx.media3.transformer.ExportResult
 import androidx.media3.transformer.ExportException
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -309,20 +310,53 @@ internal fun ConverterCenter(modifier: Modifier = Modifier, initialCategory: Str
         modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Icon(Icons.Default.Transform, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(30.dp))
-            Spacer(Modifier.width(10.dp))
-            Column {
-                Text("Converter Center", style = MaterialTheme.typography.headlineSmall)
-                Text("Convert and export files inside Pro File Manager.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Surface(
+            modifier = Modifier.fillMaxWidth(),
+            shape = MaterialTheme.shapes.extraLarge,
+            color = MaterialTheme.colorScheme.primaryContainer,
+            tonalElevation = 2.dp
+        ) {
+            Row(Modifier.fillMaxWidth().padding(18.dp), verticalAlignment = Alignment.CenterVertically) {
+                Surface(shape = MaterialTheme.shapes.large, color = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)) {
+                    Icon(Icons.Default.Transform, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(12.dp).size(34.dp))
+                }
+                Spacer(Modifier.width(14.dp))
+                Column(Modifier.weight(1f)) {
+                    Text("Professional Converter", style = MaterialTheme.typography.titleLarge)
+                    Text("Image • PDF • Audio • Video", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text("${exports.size} saved exports", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+                }
             }
         }
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        Row(
+            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
             listOf("All", "Image", "PDF", "Audio", "Video").forEach { category ->
                 FilterChip(selected = selectedCategory == category, onClick = { selectedCategory = category }, label = { Text(category) }, enabled = !working)
             }
         }
-        if (selectedCategory == "All" || selectedCategory == "Image") Card(Modifier.fillMaxWidth()) {
+        ElevatedCard(Modifier.fillMaxWidth()) {
+            Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(if (working) Icons.Default.Transform else Icons.Default.CheckCircle, null,
+                        tint = if (status.startsWith("Conversion failed") || status.startsWith("Media conversion failed")) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary)
+                    Spacer(Modifier.width(8.dp))
+                    Text(if (working) "Processing" else "Conversion status", style = MaterialTheme.typography.titleSmall)
+                }
+                Text(status, style = MaterialTheme.typography.bodySmall,
+                    color = if (status.startsWith("Conversion failed") || status.startsWith("Media conversion failed")) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant)
+                if (working) {
+                    LinearProgressIndicator(Modifier.fillMaxWidth())
+                    if (activeTransformer != null) {
+                        TextButton(onClick = { activeTransformer?.cancel(); status = "Conversion cancelled."; working = false; activeTransformer = null }) {
+                            Text("Cancel conversion")
+                        }
+                    }
+                }
+            }
+        }
+        if (selectedCategory == "All" || selectedCategory == "Image") ElevatedCard(Modifier.fillMaxWidth()) {
             Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Icon(Icons.Default.Image, null, tint = MaterialTheme.colorScheme.primary)
@@ -366,7 +400,7 @@ internal fun ConverterCenter(modifier: Modifier = Modifier, initialCategory: Str
                 Button(onClick = { exportBatchPdfInternally() }, enabled = batchImages.isNotEmpty() && !working, modifier = Modifier.fillMaxWidth()) { Text("Combine Images into PDF") }
             }
         }
-        if (selectedCategory == "All" || selectedCategory == "PDF") Card(Modifier.fillMaxWidth()) {
+        if (selectedCategory == "All" || selectedCategory == "PDF") ElevatedCard(Modifier.fillMaxWidth()) {
             Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Icon(Icons.Default.PictureAsPdf, null, tint = MaterialTheme.colorScheme.primary)
@@ -406,7 +440,7 @@ internal fun ConverterCenter(modifier: Modifier = Modifier, initialCategory: Str
                 Button(onClick = { runConversion("Merge PDFs") { mergePdfDocuments(context, batchPdfUris) } }, enabled = batchPdfUris.size >= 2 && !working, modifier = Modifier.fillMaxWidth()) { Text("Merge & Export PDFs") }
             }
         }
-        if (selectedCategory == "All" || selectedCategory == "Audio") Card(Modifier.fillMaxWidth()) {
+        if (selectedCategory == "All" || selectedCategory == "Audio") ElevatedCard(Modifier.fillMaxWidth()) {
             Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Icon(Icons.Default.AudioFile, null, tint = MaterialTheme.colorScheme.primary)
@@ -422,7 +456,7 @@ internal fun ConverterCenter(modifier: Modifier = Modifier, initialCategory: Str
                 Button(onClick = { audioUri?.let { startMediaConversion(context, scope, it, "audio", 1080, { working = it }, { status = it }, { exports = loadConverterExports(context) }, { activeTransformer = it }) } }, enabled = audioUri != null && !working, modifier = Modifier.fillMaxWidth()) { Text("Convert to AAC / M4A") }
             }
         }
-        if (selectedCategory == "All" || selectedCategory == "Video") Card(Modifier.fillMaxWidth()) {
+        if (selectedCategory == "All" || selectedCategory == "Video") ElevatedCard(Modifier.fillMaxWidth()) {
             Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Icon(Icons.Default.Movie, null, tint = MaterialTheme.colorScheme.primary)
@@ -471,16 +505,7 @@ internal fun ConverterCenter(modifier: Modifier = Modifier, initialCategory: Str
                 }
             }
         }
-        if (working) {
-            LinearProgressIndicator(Modifier.fillMaxWidth())
-            if (activeTransformer != null) {
-                TextButton(onClick = { activeTransformer?.cancel(); status = "Conversion cancelled."; working = false; activeTransformer = null }) {
-                    Text("Cancel conversion")
-                }
-            }
-        }
-        Text(status, style = MaterialTheme.typography.bodyMedium, color = if (status.startsWith("Conversion failed")) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant)
-        Text("Original files are never overwritten. Exports are saved separately in the app's Converted folder.", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text("Original files are never overwritten. Exports are saved separately in Downloads/Pro File Manager/Converted.", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }
 
