@@ -261,7 +261,7 @@ internal fun MediaCenter(uri: android.net.Uri, fileName: String, fileSize: Long,
                 when (kind) {
                     MediaKind.VIDEO, MediaKind.AUDIO -> {
                         if (kind == MediaKind.VIDEO) {
-                            Box(Modifier.fillMaxWidth().weight(1f)) {
+                            Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
                             AndroidView(factory = { viewContext ->
                                 PlayerView(viewContext).apply {
                                     this.player = player
@@ -272,7 +272,7 @@ internal fun MediaCenter(uri: android.net.Uri, fileName: String, fileSize: Long,
                                     resizeMode = fitMode
                                     keepScreenOn = true
                                 }
-                            }, update = { it.player = player; it.resizeMode = fitMode; it.useController = !controlsLocked; it.setShowSubtitleButton(false) }, modifier = Modifier.fillMaxSize().graphicsLayer { rotationZ = rotationDegrees.toFloat() })
+                            }, update = { it.player = player; it.resizeMode = fitMode; it.useController = !controlsLocked; it.setShowSubtitleButton(false) }, modifier = (if (isLandscape) Modifier.fillMaxSize() else Modifier.fillMaxWidth().aspectRatio(16f / 9f)).graphicsLayer { rotationZ = rotationDegrees.toFloat() })
                             if (isLandscape) {
                                 IconButton(onClick = onClose, modifier = Modifier.align(Alignment.TopStart).padding(8.dp).background(Color.Black.copy(alpha = 0.45f), MaterialTheme.shapes.extraLarge)) {
                                     Icon(Icons.Default.Close, "Close player", tint = Color.White)
