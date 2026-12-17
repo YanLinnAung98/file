@@ -80,42 +80,34 @@ private fun converterFileSize(context: Context, uri: Uri): String {
     return String.format(java.util.Locale.US, "%.1f %s", value, units[unit])
 }
 
-private fun mergePdfDocuments(context: Context, sources: List<Uri>, onFinished: (String) -> Unit) {
-    if (sources.size < 2) return
-    kotlinx.coroutines.MainScope().launch {
-        onFinished("Merging ${sources.size} PDF files…")
-        val result = runCatching {
-            withContext(Dispatchers.IO) {
-                val document = PdfDocument()
-                try {
-                    var pageNumber = 0
-                    sources.forEach { uri ->
-                        withOpenPdf(context, uri) { renderer ->
-                            if (pageNumber + renderer.pageCount > 200) throw IOException("Merged PDF exceeds the 200-page safety limit.")
-                            for (index in 0 until renderer.pageCount) {
-                                renderer.openPage(index).use { page ->
-                                    val scale = minOf(1.5f, 1800f / page.width.coerceAtLeast(1), 1800f / page.height.coerceAtLeast(1))
-                                    val bitmap = Bitmap.createBitmap((page.width * scale).toInt().coerceAtLeast(1), (page.height * scale).toInt().coerceAtLeast(1), Bitmap.Config.ARGB_8888)
-                                    try {
-                                        Canvas(bitmap).drawColor(android.graphics.Color.WHITE)
-                                        page.render(bitmap, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
-                                        pageNumber++
-                                        val outPage = document.startPage(PdfDocument.PageInfo.Builder(bitmap.width, bitmap.height, pageNumber).create())
-                                        outPage.canvas.drawBitmap(bitmap, 0f, 0f, null)
-                                        document.finishPage(outPage)
-                                    } finally { bitmap.recycle() }
-                                }
-                            }
-                        }
+private suspend fun mergePdfDocuments(context: Context, sources: List<Uri>): String = withContext(Dispatchers.IO) {
+    if (sources.size < 2) throw IOException("Select at least two PDF files.")
+    val document = PdfDocument()
+    try {
+        var pageNumber = 0
+        sources.forEach { uri ->
+            withOpenPdf(context, uri) { renderer ->
+                if (pageNumber + renderer.pageCount > 200) throw IOException("Merged PDF exceeds the 200-page safety limit.")
+                for (index in 0 until renderer.pageCount) {
+                    renderer.openPage(index).use { page ->
+                        val scale = minOf(1.5f, 1800f / page.width.coerceAtLeast(1), 1800f / page.height.coerceAtLeast(1))
+                        val bitmap = Bitmap.createBitmap((page.width * scale).toInt().coerceAtLeast(1), (page.height * scale).toInt().coerceAtLeast(1), Bitmap.Config.ARGB_8888)
+                        try {
+                            Canvas(bitmap).drawColor(android.graphics.Color.WHITE)
+                            page.render(bitmap, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                            pageNumber++
+                            val outPage = document.startPage(PdfDocument.PageInfo.Builder(bitmap.width, bitmap.height, pageNumber).create())
+                            outPage.canvas.drawBitmap(bitmap, 0f, 0f, null)
+                            document.finishPage(outPage)
+                        } finally { bitmap.recycle() }
                     }
-                    val name = "merged_${System.currentTimeMillis()}.pdf"
-                    saveToConverterFolder(context, name, "application/pdf") { document.writeTo(it) }
-                    "Merged ${sources.size} PDFs (${pageNumber} pages) into ${name}."
-                } finally { document.close() }
+                }
             }
         }
-        onFinished(result.fold({ "✓ $it" }, { "Conversion failed: ${it.message ?: "Unable to merge PDFs"}" }))
-    }
+        val name = "merged_${System.currentTimeMillis()}.pdf"
+        saveToConverterFolder(context, name, "application/pdf") { document.writeTo(it) }
+        "Merged ${sources.size} PDFs (${pageNumber} pages) into ${name}."
+    } finally { document.close() }
 }
 
 private data class ConverterExport(val name: String, val uri: String)
@@ -146,8 +138,14 @@ internal fun ConverterCenter(modifier: Modifier = Modifier, initialCategory: Str
         scope.launch {
             working = true
             status = "$label in progress…"
-            status = runCatching { withContext(Dispatchers.IO) { block() } }
-                .getOrElse { "Conversion failed: ${it.message ?: "Unsupported or damaged file"}" }
+            val result = runCatching { withContext(Dispatchers.IO) { block() } }
+            status = result.fold(
+                onSuccess = { "✓ $it" },
+                onFailure = { error ->
+                    val rootCause = generateSequence(error) { it.cause }.last()
+                    "Conversion failed: ${rootCause.message ?: error.message ?: rootCause.javaClass.simpleName}"
+                }
+            )
             exports = loadConverterExports(context)
             working = false
         }
@@ -164,7 +162,7 @@ internal fun ConverterCenter(modifier: Modifier = Modifier, initialCategory: Str
                 saveToConverterFolder(context, name, mime) { output ->
                     val compression = when (format) { "JPEG" -> Bitmap.CompressFormat.JPEG; "PNG" -> Bitmap.CompressFormat.PNG; else -> Bitmap.CompressFormat.WEBP }
                     @Suppress("DEPRECATION")
-                    if (!bitmap.compress(compression, if (format == "JPEG") jpegQuality.toInt() else 100, output)) throw IOException("$format encoder failed")
+                    if (!bitmap.compress(compression, if (format == "JPEG" || format == "WEBP") jpegQuality.toInt() else 100, output)) throw IOException("$format encoder failed")
                 }
                 "Exported $name to Downloads/Pro File Manager/Converted."
             } finally { bitmap.recycle() }
@@ -174,7 +172,7 @@ internal fun ConverterCenter(modifier: Modifier = Modifier, initialCategory: Str
     fun exportImagePdfInternally() {
         val source = imageUri ?: return
         runConversion("Image to PDF") {
-            val bitmap = decodeScaledBitmap(context, source)
+            val bitmap = decodeScaledBitmap(context, source, maxImageDimension)
             val document = PdfDocument()
             try {
                 document.startPage(PdfDocument.PageInfo.Builder(bitmap.width, bitmap.height, 1).create()).also { page ->
@@ -346,7 +344,7 @@ internal fun ConverterCenter(modifier: Modifier = Modifier, initialCategory: Str
                 Text("Merge PDF documents", style = MaterialTheme.typography.titleSmall)
                 Text(if (batchPdfUris.isEmpty()) "Select 2 or more PDF files to combine them in order." else "${batchPdfUris.size} PDFs ready: ${batchPdfNames.take(2).joinToString(", ")}${if (batchPdfUris.size > 2) " +${batchPdfUris.size - 2} more" else ""}", style = MaterialTheme.typography.bodySmall)
                 OutlinedButton(onClick = { batchPdfPicker.launch(arrayOf("application/pdf")) }, enabled = !working, modifier = Modifier.fillMaxWidth()) { Text("＋ Select PDFs to Merge") }
-                Button(onClick = { mergePdfDocuments(context, batchPdfUris) { status = it; exports = loadConverterExports(context) } }, enabled = batchPdfUris.size >= 2 && !working, modifier = Modifier.fillMaxWidth()) { Text("Merge & Export PDFs") }
+                Button(onClick = { runConversion("Merge PDFs") { mergePdfDocuments(context, batchPdfUris) } }, enabled = batchPdfUris.size >= 2 && !working, modifier = Modifier.fillMaxWidth()) { Text("Merge & Export PDFs") }
             }
         }
         if (selectedCategory == "All" || selectedCategory == "Audio" || selectedCategory == "Video") Card(Modifier.fillMaxWidth()) {
