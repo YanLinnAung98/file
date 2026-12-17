@@ -509,7 +509,7 @@ internal fun ConverterCenter(modifier: Modifier = Modifier, initialCategory: Str
                         SegmentedButton(selected = videoResolution == size, onClick = { videoResolution = size; converterSettings.edit().putInt("video_resolution", size).apply() }, shape = SegmentedButtonDefaults.itemShape(index, 3), enabled = !working) { Text(size.toString() + "p") }
                     }
                 }
-                Button(onClick = { videoUri?.let { startMediaConversion(context, scope, it, "video", videoResolution, { working = it }, { status = it }, { exports = loadConverterExports(context) }, { activeTransformer = it }, { mediaProgress = it }) } }, enabled = videoUri != null && !working, modifier = Modifier.fillMaxWidth()) { Text("Convert to H.264 MP4") }
+                Button(onClick = { videoUri?.let { startMediaConversion(context, scope, it, "video", videoResolution, { working = it }, { status = it }, { exports = loadConverterExports(context) }, { activeTransformer = it }, { mediaProgress = it }, { activeMediaCancel = it }) } }, enabled = videoUri != null && !working, modifier = Modifier.fillMaxWidth()) { Text("Convert to H.264 MP4") }
             }
         }
         Card(Modifier.fillMaxWidth()) {
