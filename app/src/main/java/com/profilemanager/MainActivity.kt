@@ -742,8 +742,9 @@ private fun PaneBrowser(
 @Composable
 private fun VideoFileThumbnail(uri: Uri, modifier: Modifier = Modifier) {
     val context = LocalContext.current
-    val bitmap by produceState<Bitmap?>(initialValue = null, uri) {
-        value = withContext(Dispatchers.IO) {
+    var bitmap by remember(uri) { mutableStateOf<Bitmap?>(null) }
+    LaunchedEffect(uri) {
+        bitmap = withContext(Dispatchers.IO) {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && uri.scheme == "content") {
                 runCatching { context.contentResolver.loadThumbnail(uri, Size(320, 240), CancellationSignal()) }.getOrNull()
             } else null
