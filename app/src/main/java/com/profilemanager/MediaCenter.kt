@@ -13,14 +13,14 @@ import android.graphics.Bitmap
 import android.graphics.pdf.PdfRenderer
 import android.content.Intent
 import android.content.pm.ActivityInfo
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
+import android.content.res.Configuration
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
@@ -35,6 +35,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -42,9 +43,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.documentfile.provider.DocumentFile
-import androidx.media3.common.C
 import androidx.media3.common.MediaItem
-import androidx.media3.common.MimeTypes
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
@@ -85,6 +84,7 @@ private tailrec fun Context.findActivity(): Activity? = when (this) {
 @Composable
 internal fun MediaCenter(uri: android.net.Uri, fileName: String, fileSize: Long, onClose: () -> Unit) {
     val context = androidx.compose.ui.platform.LocalContext.current
+    val isLandscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
     val mime = remember(uri, fileName) {
         DocumentFile.fromSingleUri(context, uri)?.type
             ?: android.webkit.MimeTypeMap.getSingleton().getMimeTypeFromExtension(fileName.substringAfterLast('.', "").lowercase())
@@ -101,7 +101,6 @@ internal fun MediaCenter(uri: android.net.Uri, fileName: String, fileSize: Long,
     var draggingSeek by remember(uri) { mutableStateOf(false) }
     var seekPreviewPosition by remember(uri) { mutableLongStateOf(0L) }
     var seekDragOffset by remember(uri) { mutableFloatStateOf(0f) }
-    var subtitleMessage by remember(uri) { mutableStateOf("Checking subtitles…") }
     var sleepMinutes by remember(uri) { mutableIntStateOf(0) }
     var sleepRemaining by remember(uri) { mutableIntStateOf(0) }
     var sleepMenu by remember(uri) { mutableStateOf(false) }
@@ -184,37 +183,6 @@ internal fun MediaCenter(uri: android.net.Uri, fileName: String, fileSize: Long,
             savePlaybackState(controller)
         }
     }
-    LaunchedEffect(player, uri) {
-        val controller = player ?: return@LaunchedEffect
-        if (kind == MediaKind.VIDEO) {
-            val stem = fileName.substringBeforeLast('.', fileName)
-            val sub = DocumentFile.fromSingleUri(context, uri)?.parentFile?.listFiles()?.firstOrNull {
-                val n = it.name ?: ""
-                n.substringBeforeLast('.', n).equals(stem, true) && n.substringAfterLast('.', "").lowercase() in setOf("srt", "vtt")
-            }
-            if (sub != null) runCatching {
-                val ext = sub.name?.substringAfterLast('.', "")?.lowercase()
-                val cfg = MediaItem.SubtitleConfiguration.Builder(sub.uri)
-                    .setMimeType(if (ext == "vtt") MimeTypes.TEXT_VTT else MimeTypes.APPLICATION_SUBRIP)
-                    .setLanguage("und").setSelectionFlags(C.SELECTION_FLAG_DEFAULT).build()
-                val activeUri = controller.currentMediaItem?.localConfiguration?.uri ?: uri
-                val activeIndex = playlist.indexOf(activeUri).takeIf { it >= 0 } ?: startIndex
-                val activePosition = controller.currentPosition
-                val items = playlist.map { itemUri ->
-                    val builder = MediaItem.Builder().setUri(itemUri)
-                    if (itemUri == activeUri) builder.setSubtitleConfigurations(listOf(cfg))
-                    builder.setMediaMetadata(androidx.media3.common.MediaMetadata.Builder()
-                        .setTitle(if (itemUri == uri) fileName else itemUri.lastPathSegment ?: "Media")
-                        .build()).build()
-                }
-                controller.setMediaItems(items, activeIndex, activePosition)
-                controller.prepare()
-                controller.playWhenReady = true
-                subtitleMessage = "Auto subtitle: " + (sub.name ?: "loaded")
-            }.onFailure { subtitleMessage = "Subtitle auto-load failed" }
-            else subtitleMessage = "No matching SRT/VTT subtitle found"
-        }
-    }
     LaunchedEffect(sleepMinutes) {
         if (sleepMinutes > 0) {
             sleepRemaining = sleepMinutes
@@ -224,36 +192,10 @@ internal fun MediaCenter(uri: android.net.Uri, fileName: String, fileSize: Long,
         }
     }
 
-    val subtitlePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { subtitleUri ->
-        val controller = player
-        if (subtitleUri != null && controller != null) {
-            runCatching { context.contentResolver.takePersistableUriPermission(subtitleUri, Intent.FLAG_GRANT_READ_URI_PERMISSION) }
-            val subMime = when (subtitleUri.lastPathSegment?.substringAfterLast('.', "")?.lowercase()) {
-                "vtt" -> MimeTypes.TEXT_VTT
-                else -> MimeTypes.APPLICATION_SUBRIP
-            }
-            val subtitle = MediaItem.SubtitleConfiguration.Builder(subtitleUri)
-                .setMimeType(subMime).setLanguage("und").setSelectionFlags(C.SELECTION_FLAG_DEFAULT).build()
-            val activeUri = controller.currentMediaItem?.localConfiguration?.uri ?: uri
-            val activeIndex = playlist.indexOf(activeUri).takeIf { it >= 0 } ?: startIndex
-            val activePosition = controller.currentPosition
-            val items = playlist.map { itemUri ->
-                val builder = MediaItem.Builder().setUri(itemUri)
-                if (itemUri == activeUri) builder.setSubtitleConfigurations(listOf(subtitle))
-                builder.setMediaMetadata(androidx.media3.common.MediaMetadata.Builder()
-                    .setTitle(if (itemUri == uri) fileName else itemUri.lastPathSegment ?: "Media")
-                    .build()).build()
-            }
-            controller.setMediaItems(items, activeIndex, activePosition)
-            controller.prepare()
-            controller.playWhenReady = kind == MediaKind.VIDEO
-            subtitleMessage = "External subtitle loaded"
-        }
-    }
-
     Dialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
         Surface(Modifier.fillMaxSize(), color = Color(0xFF080B12)) {
             Column(Modifier.fillMaxSize()) {
+                if (!isLandscape || kind != MediaKind.VIDEO) {
                 Row(Modifier.fillMaxWidth().background(Color(0xFF111827)).padding(horizontal = 8.dp, vertical = 5.dp), verticalAlignment = Alignment.CenterVertically) {
                     IconButton(onClick = onClose) { Icon(Icons.Default.Close, "Close", tint = Color.White) }
                     Column(Modifier.weight(1f)) {
@@ -315,6 +257,7 @@ internal fun MediaCenter(uri: android.net.Uri, fileName: String, fileSize: Long,
                         }
                     }
                 }
+                }
                 when (kind) {
                     MediaKind.VIDEO, MediaKind.AUDIO -> {
                         if (kind == MediaKind.VIDEO) {
@@ -324,12 +267,17 @@ internal fun MediaCenter(uri: android.net.Uri, fileName: String, fileSize: Long,
                                     this.player = player
                                     useController = !controlsLocked
                                     controllerShowTimeoutMs = 4000
-                                    setShowSubtitleButton(true)
+                                    setShowSubtitleButton(false)
                                     setShowBuffering(PlayerView.SHOW_BUFFERING_WHEN_PLAYING)
                                     resizeMode = fitMode
                                     keepScreenOn = true
                                 }
-                            }, update = { it.player = player; it.resizeMode = fitMode; it.useController = !controlsLocked }, modifier = Modifier.fillMaxSize().graphicsLayer { rotationZ = rotationDegrees.toFloat() })
+                            }, update = { it.player = player; it.resizeMode = fitMode; it.useController = !controlsLocked; it.setShowSubtitleButton(false) }, modifier = Modifier.fillMaxSize().graphicsLayer { rotationZ = rotationDegrees.toFloat() })
+                            if (isLandscape) {
+                                IconButton(onClick = onClose, modifier = Modifier.align(Alignment.TopStart).padding(8.dp).background(Color.Black.copy(alpha = 0.45f), MaterialTheme.shapes.extraLarge)) {
+                                    Icon(Icons.Default.Close, "Close player", tint = Color.White)
+                                }
+                            }
                             if (!controlsLocked) {
                             Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.SpaceBetween) {
                                 Box(Modifier.fillMaxHeight().fillMaxWidth(0.22f).pointerInput(uri) {
@@ -387,7 +335,7 @@ internal fun MediaCenter(uri: android.net.Uri, fileName: String, fileSize: Long,
                                     }
                                 }
                             }
-                            Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
                                 TextButton(onClick = { player?.seekToPreviousMediaItem() }, enabled = (player?.mediaItemCount ?: 0) > 1) { Text("Prev", color = Color.White) }
                                 TextButton(onClick = { player?.seekToNextMediaItem() }, enabled = (player?.mediaItemCount ?: 0) > 1) { Text("Next", color = Color.White) }
                                 IconButton(onClick = { player?.let { it.seekTo((it.currentPosition - 10_000).coerceAtLeast(0)) } }) { Icon(Icons.Default.FastRewind, "Back 10 seconds", tint = Color.White) }
@@ -399,19 +347,8 @@ internal fun MediaCenter(uri: android.net.Uri, fileName: String, fileSize: Long,
                                         else -> AspectRatioFrameLayout.RESIZE_MODE_FIT
                                     }
                                 }) { Text(when (fitMode) { AspectRatioFrameLayout.RESIZE_MODE_ZOOM -> "Zoom"; AspectRatioFrameLayout.RESIZE_MODE_FILL -> "Fill"; else -> "Fit" }, color = Color.White) }
-                                Spacer(Modifier.weight(1f))
-                                TextButton(onClick = { subtitlePicker.launch(arrayOf("application/x-subrip", "text/vtt", "text/plain", "*/*")) }) {
-                                    Icon(Icons.Default.Subtitles, null, tint = Color.White); Text("Subtitle", color = Color.White)
-                                }
                             }
-                            Text(subtitleMessage, color = Color.LightGray, style = MaterialTheme.typography.labelSmall, modifier = Modifier.padding(horizontal = 16.dp))
                             Text(if (draggingSeek) "Seeking • " + (seekPreviewPosition / 1000L) + "s" else gestureHint, color = Color.LightGray, style = MaterialTheme.typography.labelSmall, modifier = Modifier.padding(horizontal = 16.dp))
-                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                                TextButton(onClick = { showEqualizer = !showEqualizer }) { Text("Equalizer", color = Color.White) }
-                            }
-                            if (showEqualizer) {
-                                Text("Equalizer controls are temporarily unavailable with background playback.", color = Color.LightGray, modifier = Modifier.padding(horizontal = 16.dp))
-                            }
                         } else {
                             Spacer(Modifier.weight(1f))
                             Icon(Icons.Default.MusicNote, null, tint = Color.White, modifier = Modifier.size(76.dp).align(Alignment.CenterHorizontally))
