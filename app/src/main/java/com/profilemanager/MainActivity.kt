@@ -2,6 +2,8 @@ package com.profilemanager
 
 import android.net.Uri
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.media.ThumbnailUtils
 import android.os.CancellationSignal
 import android.util.Size
 import androidx.compose.foundation.Image
@@ -819,7 +821,7 @@ private fun PaneBrowser(
                         horizontalAlignment = Alignment.CenterHorizontally
                     ) {
                         Box(Modifier.size(when (viewStyle) { "Large icons" -> 104.dp; "Small icons" -> 54.dp; else -> 80.dp }), contentAlignment = Alignment.Center) {
-                            if (!item.isDirectory && showThumbnails && item.doc.type?.startsWith("video/") == true) MediaFileThumbnail(item.doc.uri, Modifier.fillMaxSize(), item.doc.type.orEmpty())
+                            if (!item.isDirectory && showThumbnails && (item.doc.type?.startsWith("video/") == true || item.doc.type?.startsWith("image/") == true)) MediaFileThumbnail(item.doc.uri, Modifier.fillMaxSize(), item.doc.type.orEmpty())
                             else Icon(if (item.isDirectory) Icons.Default.Folder else Icons.Default.InsertDriveFile, null, modifier = Modifier.fillMaxSize(), tint = Color(0xFF78AEF5))
                             if (checked) Icon(Icons.Default.CheckCircle, "Selected", tint = Color(0xFF2475E8), modifier = Modifier.align(Alignment.BottomEnd).size(22.dp))
                         }
@@ -892,9 +894,20 @@ private fun MediaFileThumbnail(uri: Uri, modifier: Modifier = Modifier, mimeType
     var bitmap by remember(uri) { mutableStateOf<Bitmap?>(null) }
     LaunchedEffect(uri) {
         bitmap = withContext(Dispatchers.IO) {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && uri.scheme == "content") {
-                runCatching { context.contentResolver.loadThumbnail(uri, Size(320, 240), CancellationSignal()) }.getOrNull()
-            } else null
+            runCatching {
+                when {
+                    Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && uri.scheme == "content" ->
+                        context.contentResolver.loadThumbnail(uri, Size(320, 240), CancellationSignal())
+                    uri.scheme == "file" && mimeType.startsWith("image/") ->
+                        BitmapFactory.decodeFile(uri.path, BitmapFactory.Options().apply { inSampleSize = 4 })
+                    uri.scheme == "file" && mimeType.startsWith("video/") && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q ->
+                        ThumbnailUtils.createVideoThumbnail(File(uri.path ?: error("Missing path")), Size(320, 240), CancellationSignal())
+                    uri.scheme == "file" && mimeType.startsWith("video/") ->
+                        @Suppress("DEPRECATION")
+                        ThumbnailUtils.createVideoThumbnail(uri.path ?: error("Missing path"), MediaStore.Images.Thumbnails.MINI_KIND)
+                    else -> null
+                }
+            }.getOrNull()
         }
     }
     if (bitmap != null) {
