@@ -598,11 +598,17 @@ private fun ProFileManagerApp() {
         val sourceRootUri = clipboardRootUri
         val move = cutMode
         scope.launch {
-            val files = withContext(Dispatchers.IO) {
-                items.flatMap { uri -> runCatching { collectFolderTransferFiles(context, sourceRootUri, uri) }.getOrDefault(emptyList()) }
+            val collectionResults = withContext(Dispatchers.IO) {
+                items.map { uri -> runCatching { collectFolderTransferFiles(context, sourceRootUri, uri) } }
             }
+            val collectionFailure = collectionResults.firstOrNull { it.isFailure }?.exceptionOrNull()
+            if (collectionFailure != null) {
+                message = "Clipboard preserved: a source is unavailable or its SAF permission expired. Reconnect the storage and grant access again. " + (collectionFailure.message ?: "")
+                return@launch
+            }
+            val files = collectionResults.flatMap { it.getOrDefault(emptyList()) }
             if (files.isEmpty()) {
-                message = "The selected source files are no longer available. Reconnect the drive and select them again."
+                message = "The selected source folders are empty or unavailable. Clipboard is preserved."
                 return@launch
             }
             val requiredBytes = files.fold(0L) { total, file ->
@@ -647,8 +653,8 @@ private fun ProFileManagerApp() {
             selectedTab != 0 -> selectedTab = 0
             searchExpanded -> { search = ""; searchExpanded = false }
             goBackInPage() -> Unit
-            activePane == Pane.PHONE && phone.stack.size > 1 -> scan(Pane.PHONE, phone.stack[phone.stack.lastIndex - 1], phone.root ?: phone.stack.first(), phone.stack.dropLast(1))
-            activePane == Pane.SOURCE && source.stack.size > 1 -> scan(Pane.SOURCE, source.stack[source.stack.lastIndex - 1], source.root ?: source.stack.first(), source.stack.dropLast(1))
+            activePane == Pane.PHONE && phone.stack.size > 1 -> navigatePage(Pane.PHONE, phone.stack[phone.stack.lastIndex - 1], phone.root ?: phone.stack.first(), phone.stack.dropLast(1))
+            activePane == Pane.SOURCE && source.stack.size > 1 -> navigatePage(Pane.SOURCE, source.stack[source.stack.lastIndex - 1], source.root ?: source.stack.first(), source.stack.dropLast(1))
             !homeScreen -> { homeScreen = true; categoryFilter = "All" }
         }
     }
