@@ -185,12 +185,21 @@ private fun ProFileManagerApp() {
                         val mimeCol = cursor.getColumnIndexOrThrow(MediaStore.Files.FileColumns.MIME_TYPE)
                         val sizeCol = cursor.getColumnIndexOrThrow(MediaStore.Files.FileColumns.SIZE)
                         val modifiedCol = cursor.getColumnIndexOrThrow(MediaStore.Files.FileColumns.DATE_MODIFIED)
-                        while (cursor.moveToNext()) {
+                        // Bound category results so very large media libraries cannot freeze the UI.
+                        while (cursor.moveToNext() && found.size < 2000) {
                             if (cursor.isNull(nameCol)) continue
-                            val uri = ContentUris.withAppendedId(collection, cursor.getLong(idCol))
-                            val doc = DocumentFile.fromSingleUri(context, uri) ?: continue
-                            val mime = if (cursor.isNull(mimeCol)) null else cursor.getString(mimeCol)
-                            found += BrowserItem(doc, false, cursor.getLong(sizeCol).coerceAtLeast(0L), cursor.getLong(modifiedCol) * 1000L, mime)
+                            runCatching {
+                                val uri = ContentUris.withAppendedId(collection, cursor.getLong(idCol))
+                                val doc = DocumentFile.fromSingleUri(context, uri) ?: return@runCatching
+                                val mime = if (cursor.isNull(mimeCol)) null else cursor.getString(mimeCol)
+                                found.add(BrowserItem(
+                                    doc,
+                                    false,
+                                    if (cursor.isNull(sizeCol)) 0L else cursor.getLong(sizeCol).coerceAtLeast(0L),
+                                    if (cursor.isNull(modifiedCol)) 0L else cursor.getLong(modifiedCol) * 1000L,
+                                    mime
+                                ))
+                            }
                         }
                     }
                     found
@@ -198,10 +207,14 @@ private fun ProFileManagerApp() {
             }
             if (token != phoneScanToken) return@launch
             val root = DocumentFile.fromFile(Environment.getExternalStorageDirectory())
-            phone = PaneState(root, listOf(root), result.getOrDefault(emptyList()), false)
+            val files = result.getOrDefault(emptyList())
+            phone = PaneState(root, listOf(root), files, false)
             categoryFilter = "All"
             activePane = Pane.PHONE
-            message = result.fold({ "$category: ${it.size} files found" }, { "Cannot load $category: ${it.message}" })
+            message = result.fold(
+                { count -> if (count.size >= 2000) "$category: showing first 2,000 files. Use Search to narrow results." else "$category: ${count.size} files found" },
+                { "Cannot load $category: ${it.message}" }
+            )
         }
     }
 
