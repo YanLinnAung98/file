@@ -550,7 +550,7 @@ private fun ProFileManagerApp() {
                                 onCut = { clipboard = it; clipboardRootUri = source.root?.uri; cutMode = true; message = "Cut selection staged for verified move." },
                                 onPreview = { preview = it }, onManage = { activePane = Pane.SOURCE; manageItem = it; renameText = it.name },
                                 modifier = Modifier.weight(1f))
-                            PaneBrowser("PHONE STORAGE", phone, Pane.PHONE, activePane == Pane.PHONE, viewStyle, search, sortBy, sortAscending, showThumbnails,
+                            PaneBrowser("PHONE STORAGE", phone, Pane.PHONE, activePane == Pane.PHONE, viewStyle, search, sortBy, sortAscending, showThumbnails, categoryFilter,
                                 onActivate = { activePane = Pane.PHONE }, onOpen = { scan(Pane.PHONE, it, phone.root ?: it, phone.stack + it) },
                                 onUp = { if (phone.stack.size > 1) scan(Pane.PHONE, phone.stack[phone.stack.lastIndex - 1], phone.root!!, phone.stack.dropLast(1)) },
                                 onCopy = { clipboard = it; clipboardRootUri = phone.root?.uri; cutMode = false }, onCut = { clipboard = it; clipboardRootUri = phone.root?.uri; cutMode = true },
@@ -558,7 +558,7 @@ private fun ProFileManagerApp() {
                         }
                     } else {
                         val pane = if (activePane == Pane.SOURCE) source else phone
-                        PaneBrowser(if (activePane == Pane.SOURCE) "USB / SD" else "PHONE STORAGE", pane, activePane, true, viewStyle, search, sortBy, sortAscending, showThumbnails,
+                        PaneBrowser(if (activePane == Pane.SOURCE) "USB / SD" else "PHONE STORAGE", pane, activePane, true, viewStyle, search, sortBy, sortAscending, showThumbnails, categoryFilter,
                             onActivate = {}, onOpen = { doc -> val p = if (activePane == Pane.SOURCE) source else phone; scan(activePane, doc, p.root ?: doc, p.stack + doc) },
                             onUp = { val p = if (activePane == Pane.SOURCE) source else phone; if (p.stack.size > 1) scan(activePane, p.stack[p.stack.lastIndex - 1], p.root!!, p.stack.dropLast(1)) },
                             onCopy = { clipboard = it; clipboardRootUri = pane.root?.uri; cutMode = false; message = "${it.size} item(s) copied" },
