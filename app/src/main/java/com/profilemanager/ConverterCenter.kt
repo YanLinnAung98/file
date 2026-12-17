@@ -6,6 +6,7 @@ import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Canvas
+import android.graphics.Matrix
 import android.graphics.pdf.PdfDocument
 import android.graphics.pdf.PdfRenderer
 import android.net.Uri
@@ -132,6 +133,9 @@ internal fun ConverterCenter(modifier: Modifier = Modifier, initialCategory: Str
     var batchPdfUris by remember { mutableStateOf<List<Uri>>(emptyList()) }
     var batchPdfNames by remember { mutableStateOf<List<String>>(emptyList()) }
     var maxImageDimension by remember { mutableIntStateOf(3000) }
+    var rotationDegrees by remember { mutableIntStateOf(0) }
+    var flipHorizontal by remember { mutableStateOf(false) }
+    var pdfPageRange by remember { mutableStateOf("1-3") }
 
     fun runConversion(label: String, block: suspend () -> String) {
         if (working) return
@@ -156,16 +160,20 @@ internal fun ConverterCenter(modifier: Modifier = Modifier, initialCategory: Str
         val ext = format.lowercase()
         val mime = when (format) { "JPEG" -> "image/jpeg"; "PNG" -> "image/png"; else -> "image/webp" }
         runConversion("Image to $format") {
-            val bitmap = decodeScaledBitmap(context, source, maxImageDimension)
+            val original = decodeScaledBitmap(context, source, maxImageDimension)
+            val bitmap = transformConverterImage(original, rotationDegrees, flipHorizontal)
             try {
-                val name = "converted_${System.currentTimeMillis()}.$ext"
+                val name = "converted_" + System.currentTimeMillis() + "." + ext
                 saveToConverterFolder(context, name, mime) { output ->
                     val compression = when (format) { "JPEG" -> Bitmap.CompressFormat.JPEG; "PNG" -> Bitmap.CompressFormat.PNG; else -> Bitmap.CompressFormat.WEBP }
                     @Suppress("DEPRECATION")
                     if (!bitmap.compress(compression, if (format == "JPEG" || format == "WEBP") jpegQuality.toInt() else 100, output)) throw IOException("$format encoder failed")
                 }
                 "Exported $name to Downloads/Pro File Manager/Converted."
-            } finally { bitmap.recycle() }
+            } finally {
+                if (bitmap !== original) bitmap.recycle()
+                original.recycle()
+            }
         }
     }
 
@@ -306,8 +314,18 @@ internal fun ConverterCenter(modifier: Modifier = Modifier, initialCategory: Str
                     }
                 }
                 if (imageFormat == "JPEG" || imageFormat == "WEBP") {
-                    Text("Output quality: ${jpegQuality.toInt()}%", style = MaterialTheme.typography.labelMedium)
+                    Text("Output quality: " + jpegQuality.toInt() + "%", style = MaterialTheme.typography.labelMedium)
                     Slider(value = jpegQuality, onValueChange = { jpegQuality = it }, valueRange = 40f..100f, enabled = !working)
+                }
+                Text("Rotate image", style = MaterialTheme.typography.labelMedium)
+                SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
+                    listOf(0, 90, 180, 270).forEachIndexed { index, angle ->
+                        SegmentedButton(selected = rotationDegrees == angle, onClick = { rotationDegrees = angle }, shape = SegmentedButtonDefaults.itemShape(index, 4), enabled = !working) { Text(angle.toString() + "°") }
+                    }
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Checkbox(checked = flipHorizontal, onCheckedChange = { flipHorizontal = it }, enabled = !working)
+                    Text("Flip horizontally")
                 }
                 Button(onClick = { exportImageInternally(imageFormat) }, enabled = imageUri != null && !working, modifier = Modifier.fillMaxWidth()) { Text("Convert & Export to App Folder") }
                 OutlinedButton(onClick = { exportImagePdfInternally() }, enabled = imageUri != null && !working, modifier = Modifier.fillMaxWidth()) { Text("Convert Image to PDF • Export") }
@@ -340,6 +358,17 @@ internal fun ConverterCenter(modifier: Modifier = Modifier, initialCategory: Str
                     }
                 }, enabled = pdfUri != null && !working, modifier = Modifier.fillMaxWidth()) { Text("Export First Page as PNG") }
                 OutlinedButton(onClick = { exportPdfPagesZip() }, enabled = pdfUri != null && !working, modifier = Modifier.fillMaxWidth()) { Text("Export All Pages as PNG • ZIP") }
+                HorizontalDivider()
+                Text("Export selected page range as PDF", style = MaterialTheme.typography.titleSmall)
+                OutlinedTextField(
+                    value = pdfPageRange, onValueChange = { pdfPageRange = it },
+                    modifier = Modifier.fillMaxWidth(), singleLine = true, enabled = !working,
+                    label = { Text("Page range") }, supportingText = { Text("Example: 1-3, 5, 8-10") }
+                )
+                Button(onClick = {
+                    val source = pdfUri ?: return@Button
+                    runConversion("PDF page range export") { exportPdfPageRange(context, source, pdfPageRange) }
+                }, enabled = pdfUri != null && pdfPageRange.isNotBlank() && !working, modifier = Modifier.fillMaxWidth()) { Text("Export Selected Pages as PDF") }
                 HorizontalDivider()
                 Text("Merge PDF documents", style = MaterialTheme.typography.titleSmall)
                 Text(if (batchPdfUris.isEmpty()) "Select 2 or more PDF files to combine them in order." else "${batchPdfUris.size} PDFs ready: ${batchPdfNames.take(2).joinToString(", ")}${if (batchPdfUris.size > 2) " +${batchPdfUris.size - 2} more" else ""}", style = MaterialTheme.typography.bodySmall)
@@ -451,6 +480,66 @@ private fun shareExport(context: Context, item: ConverterExport) {
         val intent = Intent(Intent.ACTION_SEND).setType(mime).putExtra(Intent.EXTRA_STREAM, uri).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         context.startActivity(Intent.createChooser(intent, "Share converted file").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
     }
+}
+
+
+private fun transformConverterImage(source: Bitmap, rotationDegrees: Int, flipHorizontal: Boolean): Bitmap {
+    if (rotationDegrees == 0 && !flipHorizontal) return source
+    val matrix = Matrix().apply {
+        if (rotationDegrees != 0) postRotate(rotationDegrees.toFloat())
+        if (flipHorizontal) postScale(-1f, 1f)
+    }
+    return Bitmap.createBitmap(source, 0, 0, source.width, source.height, matrix, true)
+}
+
+private fun parsePdfPageRange(input: String, pageCount: Int): List<Int> {
+    val pages = linkedSetOf<Int>()
+    input.split(',').map { it.trim() }.filter { it.isNotEmpty() }.forEach { part ->
+        val bounds = part.split('-').map { it.trim() }
+        val start: Int
+        val end: Int
+        when (bounds.size) {
+            1 -> { start = bounds[0].toIntOrNull() ?: throw IOException("Invalid page number: $part"); end = start }
+            2 -> {
+                start = bounds[0].toIntOrNull() ?: throw IOException("Invalid page range: $part")
+                end = bounds[1].toIntOrNull() ?: throw IOException("Invalid page range: $part")
+            }
+            else -> throw IOException("Use page ranges such as 1-3, 5, 8-10.")
+        }
+        if (start < 1 || end < start || end > pageCount) throw IOException("Page range $part is outside 1-$pageCount.")
+        if (end - start > 199) throw IOException("A single export is limited to 200 pages.")
+        for (page in start..end) pages.add(page)
+        if (pages.size > 200) throw IOException("A single export is limited to 200 pages.")
+    }
+    if (pages.isEmpty()) throw IOException("Enter at least one page number.")
+    return pages.toList()
+}
+
+private fun exportPdfPageRange(context: Context, source: Uri, range: String): String {
+    val document = PdfDocument()
+    try {
+        var exported = 0
+        withOpenPdf(context, source) { renderer ->
+            val pages = parsePdfPageRange(range, renderer.pageCount)
+            pages.forEach { pageNumber ->
+                renderer.openPage(pageNumber - 1).use { page ->
+                    val scale = minOf(2f, 2400f / page.width.coerceAtLeast(1), 2400f / page.height.coerceAtLeast(1))
+                    val bitmap = Bitmap.createBitmap((page.width * scale).toInt().coerceAtLeast(1), (page.height * scale).toInt().coerceAtLeast(1), Bitmap.Config.ARGB_8888)
+                    try {
+                        Canvas(bitmap).drawColor(android.graphics.Color.WHITE)
+                        page.render(bitmap, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                        val outputPage = document.startPage(PdfDocument.PageInfo.Builder(bitmap.width, bitmap.height, exported + 1).create())
+                        outputPage.canvas.drawBitmap(bitmap, 0f, 0f, null)
+                        document.finishPage(outputPage)
+                        exported++
+                    } finally { bitmap.recycle() }
+                }
+            }
+        }
+        val name = "pdf_pages_" + System.currentTimeMillis() + ".pdf"
+        saveToConverterFolder(context, name, "application/pdf") { document.writeTo(it) }
+        "Exported $exported selected pages to $name."
+    } finally { document.close() }
 }
 
 private fun decodeScaledBitmap(context: Context, uri: Uri, maxDimension: Int = 3000): Bitmap {
