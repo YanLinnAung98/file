@@ -39,6 +39,7 @@ import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Transform
 import androidx.compose.material.icons.filled.InsertDriveFile
+import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -521,7 +522,7 @@ private fun clearConverterExports(context: Context) {
 private fun openExport(context: Context, item: ConverterExport) {
     val uri = Uri.parse(item.uri)
     val mime = when (item.name.substringAfterLast('.', "").lowercase()) {
-        "pdf" -> "application/pdf"; "zip" -> "application/zip"; "jpg", "jpeg" -> "image/jpeg"; "webp" -> "image/webp"; else -> "image/png"
+        "pdf" -> "application/pdf"; "zip" -> "application/zip"; "jpg", "jpeg" -> "image/jpeg"; "webp" -> "image/webp"; "m4a" -> "audio/mp4"; "mp4" -> "video/mp4"; else -> "image/png"
     }
     runCatching {
         context.startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(uri, mime).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK))
@@ -532,7 +533,7 @@ private fun shareExport(context: Context, item: ConverterExport) {
     if (Build.VERSION.SDK_INT < 29) return
     val uri = Uri.parse(item.uri)
     val mime = when (item.name.substringAfterLast('.', "").lowercase()) {
-        "pdf" -> "application/pdf"; "zip" -> "application/zip"; "jpg", "jpeg" -> "image/jpeg"; "webp" -> "image/webp"; else -> "image/png"
+        "pdf" -> "application/pdf"; "zip" -> "application/zip"; "jpg", "jpeg" -> "image/jpeg"; "webp" -> "image/webp"; "m4a" -> "audio/mp4"; "mp4" -> "video/mp4"; else -> "image/png"
     }
     runCatching {
         val intent = Intent(Intent.ACTION_SEND).setType(mime).putExtra(Intent.EXTRA_STREAM, uri).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
