@@ -659,7 +659,7 @@ private fun parsePdfPageRange(input: String, pageCount: Int): List<Int> {
 
 private fun exportPdfPageRange(context: Context, source: Uri, range: String): String {
     val document = PdfDocument()
-    try {
+    return try {
         var exported = 0
         withOpenPdf(context, source) { renderer ->
             val pages = parsePdfPageRange(range, renderer.pageCount)
