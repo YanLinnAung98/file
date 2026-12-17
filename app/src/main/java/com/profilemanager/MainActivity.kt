@@ -123,6 +123,7 @@ private fun ProFileManagerApp() {
     var sortBy by remember { mutableStateOf("Name") }
     var sortAscending by remember { mutableStateOf(true) }
     var showThumbnails by remember { mutableStateOf(true) }
+    var showHiddenSystemFiles by remember { mutableStateOf(false) }
     var viewMenuExpanded by remember { mutableStateOf(false) }
     var search by remember { mutableStateOf("") }
     var searchExpanded by remember { mutableStateOf(false) }
@@ -416,6 +417,7 @@ private fun ProFileManagerApp() {
         sortBy = prefs.getString("sort_by", "Name") ?: "Name"
         sortAscending = prefs.getBoolean("sort_ascending", true)
         showThumbnails = prefs.getBoolean("show_video_thumbnails", true)
+        showHiddenSystemFiles = prefs.getBoolean("show_hidden_system_files", false)
         favoriteUris = prefs.getStringSet("favorite_uris", emptySet())?.toSet() ?: emptySet()
 
         // Restore open pages and their independent folder/back/forward stacks.
@@ -556,12 +558,13 @@ private fun ProFileManagerApp() {
         }
     }
 
-    LaunchedEffect(viewStyle, sortBy, sortAscending, showThumbnails) {
+    LaunchedEffect(viewStyle, sortBy, sortAscending, showThumbnails, showHiddenSystemFiles) {
         context.getSharedPreferences("file_manager_settings", android.content.Context.MODE_PRIVATE).edit()
             .putString("view_style", viewStyle)
             .putString("sort_by", sortBy)
             .putBoolean("sort_ascending", sortAscending)
             .putBoolean("show_video_thumbnails", showThumbnails)
+            .putBoolean("show_hidden_system_files", showHiddenSystemFiles)
             .apply()
     }
 
@@ -756,7 +759,7 @@ private fun ProFileManagerApp() {
                                     Icon(Icons.Default.MoreVert, contentDescription = "More", tint = Color.White)
                                 }
                                 DropdownMenu(expanded = overflowExpanded, onDismissRequest = { overflowExpanded = false }) {
-                                    listOf("New folder", "Refresh", "Favorites only", "Transfers").forEach { action ->
+                                    (listOf("New folder", "Refresh", "Favorites only", "Transfers", if (showHiddenSystemFiles) "Hide hidden/system files" else "Show hidden/system files") + (if (search.isNotBlank()) listOf("Clear search") else emptyList())).forEach { action ->
                                         DropdownMenuItem(text = { Text(action) }, onClick = {
                                             overflowExpanded = false
                                             when (action) {
@@ -764,6 +767,11 @@ private fun ProFileManagerApp() {
                                                 "Refresh" -> activeState.stack.lastOrNull()?.let { scan(activePane, it, activeState.root ?: it, activeState.stack) }
                                                 "Favorites only" -> { favoritesOnly = !favoritesOnly; message = if (favoritesOnly) "Showing favorite files only." else "Showing all files." }
                                                 "Transfers" -> selectedTab = 1
+                                                "Show hidden/system files", "Hide hidden/system files" -> {
+                                                    showHiddenSystemFiles = !showHiddenSystemFiles
+                                                    message = if (showHiddenSystemFiles) "Hidden/system files are now visible." else "Hidden/system files are hidden."
+                                                }
+                                                "Clear search" -> { search = ""; searchExpanded = false; message = "Search cleared." }
                                             }
                                         })
                                     }
@@ -971,14 +979,14 @@ private fun ProFileManagerApp() {
                     }
                     if (landscape) {
                         Row(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            PaneBrowser("USB / SD", source, Pane.SOURCE, activePane == Pane.SOURCE, viewStyle, search, sortBy, sortAscending, showThumbnails, categoryFilter, favoritesOnly, favoriteUris,
+                            PaneBrowser("USB / SD", source, Pane.SOURCE, activePane == Pane.SOURCE, viewStyle, search, sortBy, sortAscending, showThumbnails, showHiddenSystemFiles, categoryFilter, favoritesOnly, favoriteUris,
                                 onActivate = { activePane = Pane.SOURCE }, onOpen = { navigatePage(Pane.SOURCE, it, source.root ?: it, source.stack + it) },
                                 onUp = { if (source.stack.size > 1) scan(Pane.SOURCE, source.stack[source.stack.lastIndex - 1], source.root!!, source.stack.dropLast(1)) },
                                 onCopy = { clipboard = it; clipboardRootUri = source.root?.uri; cutMode = false; message = "${it.size} item(s) copied" },
                                 onCut = { clipboard = it; clipboardRootUri = source.root?.uri; cutMode = true; message = "Cut selection staged for verified move." },
                                 onPreview = { preview = it }, onManage = { activePane = Pane.SOURCE; manageItem = it; renameText = it.name },
                                 modifier = Modifier.weight(1f))
-                            PaneBrowser("PHONE STORAGE", phone, Pane.PHONE, activePane == Pane.PHONE, viewStyle, search, sortBy, sortAscending, showThumbnails, categoryFilter, favoritesOnly, favoriteUris,
+                            PaneBrowser("PHONE STORAGE", phone, Pane.PHONE, activePane == Pane.PHONE, viewStyle, search, sortBy, sortAscending, showThumbnails, showHiddenSystemFiles, categoryFilter, favoritesOnly, favoriteUris,
                                 onActivate = { activePane = Pane.PHONE }, onOpen = { navigatePage(Pane.PHONE, it, phone.root ?: it, phone.stack + it) },
                                 onUp = { if (phone.stack.size > 1) scan(Pane.PHONE, phone.stack[phone.stack.lastIndex - 1], phone.root!!, phone.stack.dropLast(1)) },
                                 onCopy = { clipboard = it; clipboardRootUri = phone.root?.uri; cutMode = false }, onCut = { clipboard = it; clipboardRootUri = phone.root?.uri; cutMode = true },
@@ -986,7 +994,7 @@ private fun ProFileManagerApp() {
                         }
                     } else {
                         val pane = if (activePane == Pane.SOURCE) source else phone
-                        PaneBrowser(if (activePane == Pane.SOURCE) "USB / SD" else "PHONE STORAGE", pane, activePane, true, viewStyle, search, sortBy, sortAscending, showThumbnails, categoryFilter, favoritesOnly, favoriteUris,
+                        PaneBrowser(if (activePane == Pane.SOURCE) "USB / SD" else "PHONE STORAGE", pane, activePane, true, viewStyle, search, sortBy, sortAscending, showThumbnails, showHiddenSystemFiles, categoryFilter, favoritesOnly, favoriteUris,
                             onActivate = {}, onOpen = { doc -> val p = if (activePane == Pane.SOURCE) source else phone; navigatePage(activePane, doc, p.root ?: doc, p.stack + doc) },
                             onUp = { val p = if (activePane == Pane.SOURCE) source else phone; if (p.stack.size > 1) scan(activePane, p.stack[p.stack.lastIndex - 1], p.root!!, p.stack.dropLast(1)) },
                             onCopy = { clipboard = it; clipboardRootUri = pane.root?.uri; cutMode = false; message = "${it.size} item(s) copied" },
@@ -1170,7 +1178,7 @@ private fun ProFileManagerApp() {
 @Composable
 private fun PaneBrowser(
     title: String, pane: PaneState, which: Pane, active: Boolean, viewStyle: String, search: String,
-    sortBy: String, sortAscending: Boolean, showThumbnails: Boolean, categoryFilter: String,
+    sortBy: String, sortAscending: Boolean, showThumbnails: Boolean, showHiddenSystemFiles: Boolean, categoryFilter: String,
     favoritesOnly: Boolean, favoriteUris: Set<String>,
     onActivate: () -> Unit, onOpen: (DocumentFile) -> Unit, onUp: () -> Unit,
     onCopy: (List<Uri>) -> Unit, onCut: (List<Uri>) -> Unit, onPreview: (BrowserItem) -> Unit,
@@ -1180,7 +1188,7 @@ private fun PaneBrowser(
     var selected by remember(which, pane.stack.lastOrNull()?.uri?.toString()) { mutableStateOf(setOf<String>()) }
     var anchorIndex by remember(which, pane.stack.lastOrNull()?.uri?.toString()) { mutableIntStateOf(-1) }
     BackHandler(enabled = active && selected.isNotEmpty()) { selected = emptySet(); anchorIndex = -1 }
-    val visible = remember(pane.items, search, categoryFilter, sortBy, sortAscending, favoritesOnly, favoriteUris) {
+    val visible = remember(pane.items, search, categoryFilter, sortBy, sortAscending, favoritesOnly, favoriteUris, showHiddenSystemFiles) {
         val filtered = pane.items.filter { item ->
             val mime = (item.mimeType ?: item.doc.type).orEmpty().lowercase()
             val matchesCategory = when (categoryFilter) {
@@ -1190,7 +1198,10 @@ private fun PaneBrowser(
                 "Downloads" -> true
                 else -> true
             }
-            matchesCategory && item.name.contains(search, true) && (!favoritesOnly || item.doc.uri.toString() in favoriteUris)
+            val lowerName = item.name.lowercase()
+            val systemMetadata = lowerName in setOf("thumbs.db", "desktop.ini", ".ds_store", "ehthumbs.db", "system volume information", "\$recycle.bin")
+            val hiddenOrSystem = item.name.startsWith(".") || systemMetadata
+            matchesCategory && (showHiddenSystemFiles || !hiddenOrSystem) && item.name.contains(search, true) && (!favoritesOnly || item.doc.uri.toString() in favoriteUris)
         }
         val comparator = when (sortBy) {
             "Type" -> compareBy<BrowserItem> { (it.mimeType ?: it.doc.type) ?: "application/octet-stream" }.thenBy { it.name.lowercase() }
