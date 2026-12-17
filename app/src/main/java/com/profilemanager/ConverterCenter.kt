@@ -467,8 +467,10 @@ internal fun ConverterCenter(modifier: Modifier = Modifier, initialCategory: Str
         }
         if (working) {
             LinearProgressIndicator(Modifier.fillMaxWidth())
-            TextButton(onClick = { activeTransformer?.cancel(); status = "Conversion cancelled."; working = false; activeTransformer = null }) {
-                Text("Cancel conversion")
+            if (activeTransformer != null) {
+                TextButton(onClick = { activeTransformer?.cancel(); status = "Conversion cancelled."; working = false; activeTransformer = null }) {
+                    Text("Cancel conversion")
+                }
             }
         }
         Text(status, style = MaterialTheme.typography.bodyMedium, color = if (status.startsWith("Conversion failed")) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant)
