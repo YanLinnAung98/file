@@ -92,7 +92,7 @@ private data class BrowserItem(val doc: DocumentFile, val isDirectory: Boolean, 
 }
 private data class PaneState(val root: DocumentFile? = null, val stack: List<DocumentFile> = emptyList(), val items: List<BrowserItem> = emptyList(), val loading: Boolean = false)
 private enum class Pane { SOURCE, PHONE }
-private data class LayerShortcut(val pane: Pane, val folder: DocumentFile, val root: DocumentFile, val stack: List<DocumentFile>, val label: String, val backStack: List<DocumentFile> = emptyList(), val forwardStack: List<DocumentFile> = emptyList())
+private data class LayerShortcut(val pane: Pane, val folder: DocumentFile, val root: DocumentFile, val stack: List<DocumentFile>, val label: String, val backStack: List<List<DocumentFile>> = emptyList(), val forwardStack: List<List<DocumentFile>> = emptyList())
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -189,7 +189,7 @@ private fun ProFileManagerApp() {
             val currentFolder = current.stack.lastOrNull() ?: page.folder
             layerShortcuts = layerShortcuts.map {
                 if (it.pane == which && it.label == page.label)
-                    it.copy(backStack = it.backStack + currentFolder, forwardStack = emptyList())
+                    it.copy(backStack = it.backStack + listOf(current.stack), forwardStack = emptyList())
                 else it
             }
         }
@@ -198,28 +198,29 @@ private fun ProFileManagerApp() {
 
     fun goBackInPage(): Boolean {
         val page = layerShortcuts.firstOrNull { it.pane == activePane && it.label == activeLayerLabel } ?: return false
-        val target = page.backStack.lastOrNull() ?: return false
-        val current = (if (activePane == Pane.SOURCE) source else phone).stack.lastOrNull() ?: page.folder
+        val targetStack = page.backStack.lastOrNull() ?: return false
+        val target = targetStack.lastOrNull() ?: return false
+        val currentStack = (if (activePane == Pane.SOURCE) source else phone).stack
         layerShortcuts = layerShortcuts.map {
             if (it.pane == page.pane && it.label == page.label)
-                it.copy(backStack = it.backStack.dropLast(1), forwardStack = it.forwardStack + current)
+                it.copy(backStack = it.backStack.dropLast(1), forwardStack = it.forwardStack + listOf(currentStack))
             else it
         }
-        scan(page.pane, target, page.root, page.stackFor(target), page.label)
+        scan(page.pane, target, page.root, targetStack, page.label)
         return true
     }
 
     fun goForwardInPage(): Boolean {
         val page = layerShortcuts.firstOrNull { it.pane == activePane && it.label == activeLayerLabel } ?: return false
-        val target = page.forwardStack.lastOrNull() ?: return false
-        val current = (if (activePane == Pane.SOURCE) source else phone).stack.lastOrNull() ?: page.folder
+        val targetStack = page.forwardStack.lastOrNull() ?: return false
+        val target = targetStack.lastOrNull() ?: return false
+        val currentStack = (if (activePane == Pane.SOURCE) source else phone).stack
         layerShortcuts = layerShortcuts.map {
             if (it.pane == page.pane && it.label == page.label)
-                it.copy(backStack = it.backStack + current, forwardStack = it.forwardStack.dropLast(1))
+                it.copy(backStack = it.backStack + listOf(currentStack), forwardStack = it.forwardStack.dropLast(1))
             else it
         }
-        val nextStack = page.stack.takeWhile { it.uri != target.uri } + target
-        scan(page.pane, target, page.root, nextStack, page.label)
+        scan(page.pane, target, page.root, targetStack, page.label)
         return true
     }
 
