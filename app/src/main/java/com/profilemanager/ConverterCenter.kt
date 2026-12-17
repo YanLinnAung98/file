@@ -13,6 +13,7 @@ import android.os.Build
 import android.os.Environment
 import android.os.ParcelFileDescriptor
 import android.provider.MediaStore
+import android.provider.OpenableColumns
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
@@ -25,6 +26,8 @@ import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Transform
+import androidx.compose.material.icons.filled.InsertDriveFile
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -40,11 +43,86 @@ import java.io.IOException
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 
+
+@Composable
+private fun SelectedConverterFile(name: String, subtitle: String, onRemove: () -> Unit) {
+    Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer)) {
+        Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 9.dp), verticalAlignment = Alignment.CenterVertically) {
+            Icon(Icons.Default.InsertDriveFile, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(28.dp))
+            Spacer(Modifier.width(10.dp))
+            Column(Modifier.weight(1f)) {
+                Text(name, style = MaterialTheme.typography.bodyMedium, maxLines = 2)
+                Text(subtitle, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            IconButton(onClick = onRemove) { Icon(Icons.Default.Close, contentDescription = "Remove selected file") }
+        }
+    }
+}
+
+private fun converterDisplayName(context: Context, uri: Uri): String =
+    runCatching {
+        context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+            if (cursor.moveToFirst()) cursor.getString(cursor.getColumnIndexOrThrow(OpenableColumns.DISPLAY_NAME)) else null
+        }
+    }.getOrNull()?.takeIf { it.isNotBlank() } ?: uri.lastPathSegment?.substringAfterLast('/') ?: "Selected file"
+
+private fun converterFileSize(context: Context, uri: Uri): String {
+    val bytes = runCatching {
+        context.contentResolver.query(uri, arrayOf(OpenableColumns.SIZE), null, null, null)?.use { cursor ->
+            if (cursor.moveToFirst() && !cursor.isNull(0)) cursor.getLong(0) else -1L
+        } ?: -1L
+    }.getOrDefault(-1L)
+    if (bytes < 0L) return "size unknown"
+    val units = arrayOf("B", "KB", "MB", "GB")
+    var value = bytes.toDouble()
+    var unit = 0
+    while (value >= 1024 && unit < units.lastIndex) { value /= 1024; unit++ }
+    return String.format(java.util.Locale.US, "%.1f %s", value, units[unit])
+}
+
+private fun mergePdfDocuments(context: Context, sources: List<Uri>, onFinished: (String) -> Unit) {
+    if (sources.size < 2) return
+    kotlinx.coroutines.MainScope().launch {
+        onFinished("Merging ${sources.size} PDF files…")
+        val result = runCatching {
+            withContext(Dispatchers.IO) {
+                val document = PdfDocument()
+                try {
+                    var pageNumber = 0
+                    sources.forEach { uri ->
+                        withOpenPdf(context, uri) { renderer ->
+                            if (pageNumber + renderer.pageCount > 200) throw IOException("Merged PDF exceeds the 200-page safety limit.")
+                            for (index in 0 until renderer.pageCount) {
+                                renderer.openPage(index).use { page ->
+                                    val scale = minOf(1.5f, 1800f / page.width.coerceAtLeast(1), 1800f / page.height.coerceAtLeast(1))
+                                    val bitmap = Bitmap.createBitmap((page.width * scale).toInt().coerceAtLeast(1), (page.height * scale).toInt().coerceAtLeast(1), Bitmap.Config.ARGB_8888)
+                                    try {
+                                        Canvas(bitmap).drawColor(android.graphics.Color.WHITE)
+                                        page.render(bitmap, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                                        pageNumber++
+                                        val outPage = document.startPage(PdfDocument.PageInfo.Builder(bitmap.width, bitmap.height, pageNumber).create())
+                                        outPage.canvas.drawBitmap(bitmap, 0f, 0f, null)
+                                        document.finishPage(outPage)
+                                    } finally { bitmap.recycle() }
+                                }
+                            }
+                        }
+                    }
+                    val name = "merged_${System.currentTimeMillis()}.pdf"
+                    saveToConverterFolder(context, name, "application/pdf") { document.writeTo(it) }
+                    "Merged ${sources.size} PDFs (${pageNumber} pages) into ${name}."
+                } finally { document.close() }
+            }
+        }
+        onFinished(result.fold({ "✓ $it" }, { "Conversion failed: ${it.message ?: "Unable to merge PDFs"}" }))
+    }
+}
+
 private data class ConverterExport(val name: String, val uri: String)
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-internal fun ConverterCenter(modifier: Modifier = Modifier) {
+internal fun ConverterCenter(modifier: Modifier = Modifier, initialCategory: String = "All") {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var imageUri by remember { mutableStateOf<Uri?>(null) }
@@ -55,6 +133,13 @@ internal fun ConverterCenter(modifier: Modifier = Modifier) {
     var status by remember { mutableStateOf("Choose a conversion task to get started.") }
     var working by remember { mutableStateOf(false) }
     var exports by remember { mutableStateOf(loadConverterExports(context)) }
+    var selectedCategory by remember { mutableStateOf(initialCategory) }
+    var imageName by remember { mutableStateOf<String?>(null) }
+    var pdfName by remember { mutableStateOf<String?>(null) }
+    var batchImageNames by remember { mutableStateOf<List<String>>(emptyList()) }
+    var batchPdfUris by remember { mutableStateOf<List<Uri>>(emptyList()) }
+    var batchPdfNames by remember { mutableStateOf<List<String>>(emptyList()) }
+    var maxImageDimension by remember { mutableIntStateOf(3000) }
 
     fun runConversion(label: String, block: suspend () -> String) {
         if (working) return
@@ -73,7 +158,7 @@ internal fun ConverterCenter(modifier: Modifier = Modifier) {
         val ext = format.lowercase()
         val mime = when (format) { "JPEG" -> "image/jpeg"; "PNG" -> "image/png"; else -> "image/webp" }
         runConversion("Image to $format") {
-            val bitmap = decodeScaledBitmap(context, source)
+            val bitmap = decodeScaledBitmap(context, source, maxImageDimension)
             try {
                 val name = "converted_${System.currentTimeMillis()}.$ext"
                 saveToConverterFolder(context, name, mime) { output ->
@@ -110,7 +195,7 @@ internal fun ConverterCenter(modifier: Modifier = Modifier) {
             val document = PdfDocument()
             try {
                 sources.forEachIndexed { index, uri ->
-                    val bitmap = decodeScaledBitmap(context, uri)
+                    val bitmap = decodeScaledBitmap(context, uri, maxImageDimension)
                     try {
                         val page = document.startPage(PdfDocument.PageInfo.Builder(bitmap.width, bitmap.height, index + 1).create())
                         page.canvas.drawBitmap(bitmap, 0f, 0f, null)
@@ -152,17 +237,36 @@ internal fun ConverterCenter(modifier: Modifier = Modifier) {
         }
     }
 
+    fun retainReadPermission(uri: Uri) {
+        runCatching { context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) }
+    }
     val imagePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         imageUri = uri
-        if (uri != null) status = "Image selected. Choose an output format."
+        imageName = uri?.let { converterDisplayName(context, it) }
+        if (uri != null) {
+            retainReadPermission(uri)
+            status = "Image ready: ${imageName ?: "Selected image"}. Choose an output format."
+        }
     }
     val batchPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
         batchImages = uris
-        if (uris.isNotEmpty()) status = "${uris.size} images selected for a multi-page PDF."
+        uris.forEach { retainReadPermission(it) }
+        batchImageNames = uris.map { converterDisplayName(context, it) }
+        if (uris.isNotEmpty()) status = "${uris.size} images selected and ready for a multi-page PDF."
     }
     val pdfPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         pdfUri = uri
-        if (uri != null) status = "PDF selected. Export one page or all pages."
+        pdfName = uri?.let { converterDisplayName(context, it) }
+        if (uri != null) {
+            retainReadPermission(uri)
+            status = "PDF ready: ${pdfName ?: "Selected PDF"}. Choose an export task."
+        }
+    }
+    val batchPdfPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+        batchPdfUris = uris
+        uris.forEach { retainReadPermission(it) }
+        batchPdfNames = uris.map { converterDisplayName(context, it) }
+        if (uris.isNotEmpty()) status = "${uris.size} PDF files selected for merging."
     }
 
     Column(
@@ -177,42 +281,55 @@ internal fun ConverterCenter(modifier: Modifier = Modifier) {
                 Text("Convert and export files inside Pro File Manager.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
-        Card(Modifier.fillMaxWidth()) {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            listOf("All", "Image", "PDF", "Audio", "Video").forEach { category ->
+                FilterChip(selected = selectedCategory == category, onClick = { selectedCategory = category }, label = { Text(category) }, enabled = !working)
+            }
+        }
+        if (selectedCategory == "All" || selectedCategory == "Image") Card(Modifier.fillMaxWidth()) {
             Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Icon(Icons.Default.Image, null, tint = MaterialTheme.colorScheme.primary)
                     Spacer(Modifier.width(8.dp))
                     Text("Image Converter", style = MaterialTheme.typography.titleMedium)
                 }
-                Text(if (imageUri == null) "Convert a selected image to JPEG, PNG, WEBP or PDF." else "Selected: ${imageUri?.lastPathSegment ?: "Image"}", style = MaterialTheme.typography.bodySmall)
-                OutlinedButton(onClick = { imagePicker.launch(arrayOf("image/*")) }, enabled = !working, modifier = Modifier.fillMaxWidth()) { Text("Choose Image") }
+                if (imageUri == null) Text("Choose an image to convert between JPEG, PNG and WEBP, resize it, or create a PDF.", style = MaterialTheme.typography.bodySmall)
+                else SelectedConverterFile(imageName ?: "Selected image", "IMAGE • ${converterFileSize(context, imageUri!!)}", onRemove = { imageUri = null; imageName = null })
+                OutlinedButton(onClick = { imagePicker.launch(arrayOf("image/*")) }, enabled = !working, modifier = Modifier.fillMaxWidth()) { Text(if (imageUri == null) "＋ Add Image" else "Replace Image") }
+                Text("Maximum output dimension", style = MaterialTheme.typography.labelMedium)
+                SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
+                    listOf(3000 to "Original", 2048 to "2K", 1600 to "1600", 1200 to "1200").forEachIndexed { index, option ->
+                        SegmentedButton(selected = maxImageDimension == option.first, onClick = { maxImageDimension = option.first }, shape = SegmentedButtonDefaults.itemShape(index, 4), enabled = !working) { Text(option.second) }
+                    }
+                }
                 SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
                     listOf("JPEG", "PNG", "WEBP").forEachIndexed { index, format ->
                         SegmentedButton(selected = imageFormat == format, onClick = { imageFormat = format }, shape = SegmentedButtonDefaults.itemShape(index, 3), enabled = !working) { Text(format) }
                     }
                 }
-                if (imageFormat == "JPEG") {
-                    Text("JPEG quality: ${jpegQuality.toInt()}%", style = MaterialTheme.typography.labelMedium)
-                    Slider(value = jpegQuality, onValueChange = { jpegQuality = it }, valueRange = 60f..100f, enabled = !working)
+                if (imageFormat == "JPEG" || imageFormat == "WEBP") {
+                    Text("Output quality: ${jpegQuality.toInt()}%", style = MaterialTheme.typography.labelMedium)
+                    Slider(value = jpegQuality, onValueChange = { jpegQuality = it }, valueRange = 40f..100f, enabled = !working)
                 }
                 Button(onClick = { exportImageInternally(imageFormat) }, enabled = imageUri != null && !working, modifier = Modifier.fillMaxWidth()) { Text("Convert & Export to App Folder") }
                 OutlinedButton(onClick = { exportImagePdfInternally() }, enabled = imageUri != null && !working, modifier = Modifier.fillMaxWidth()) { Text("Convert Image to PDF • Export") }
                 HorizontalDivider()
                 Text("Batch conversion", style = MaterialTheme.typography.titleSmall)
-                Text(if (batchImages.isEmpty()) "Select multiple images and combine them into one PDF." else "${batchImages.size} images ready", style = MaterialTheme.typography.bodySmall)
-                OutlinedButton(onClick = { batchPicker.launch(arrayOf("image/*")) }, enabled = !working, modifier = Modifier.fillMaxWidth()) { Text("Select Multiple Images") }
+                Text(if (batchImages.isEmpty()) "Select multiple images and combine them into one PDF." else "${batchImages.size} images ready: ${batchImageNames.take(3).joinToString(", ")}${if (batchImages.size > 3) " +${batchImages.size - 3} more" else ""}", style = MaterialTheme.typography.bodySmall)
+                OutlinedButton(onClick = { batchPicker.launch(arrayOf("image/*")) }, enabled = !working, modifier = Modifier.fillMaxWidth()) { Text("＋ Add Multiple Images") }
                 Button(onClick = { exportBatchPdfInternally() }, enabled = batchImages.isNotEmpty() && !working, modifier = Modifier.fillMaxWidth()) { Text("Combine Images into PDF") }
             }
         }
-        Card(Modifier.fillMaxWidth()) {
+        if (selectedCategory == "All" || selectedCategory == "PDF") Card(Modifier.fillMaxWidth()) {
             Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Icon(Icons.Default.PictureAsPdf, null, tint = MaterialTheme.colorScheme.primary)
                     Spacer(Modifier.width(8.dp))
                     Text("PDF Converter", style = MaterialTheme.typography.titleMedium)
                 }
-                Text(if (pdfUri == null) "Export PDF pages as PNG images." else "Selected: ${pdfUri?.lastPathSegment ?: "PDF"}", style = MaterialTheme.typography.bodySmall)
-                OutlinedButton(onClick = { pdfPicker.launch(arrayOf("application/pdf")) }, enabled = !working, modifier = Modifier.fillMaxWidth()) { Text("Choose PDF") }
+                if (pdfUri == null) Text("Extract PDF pages as images, or merge several PDF documents.", style = MaterialTheme.typography.bodySmall)
+                else SelectedConverterFile(pdfName ?: "Selected PDF", "PDF • ${converterFileSize(context, pdfUri!!)}", onRemove = { pdfUri = null; pdfName = null })
+                OutlinedButton(onClick = { pdfPicker.launch(arrayOf("application/pdf")) }, enabled = !working, modifier = Modifier.fillMaxWidth()) { Text(if (pdfUri == null) "＋ Add PDF" else "Replace PDF") }
                 Button(onClick = {
                     val source = pdfUri ?: return@Button
                     runConversion("PDF page export") {
@@ -225,18 +342,23 @@ internal fun ConverterCenter(modifier: Modifier = Modifier) {
                     }
                 }, enabled = pdfUri != null && !working, modifier = Modifier.fillMaxWidth()) { Text("Export First Page as PNG") }
                 OutlinedButton(onClick = { exportPdfPagesZip() }, enabled = pdfUri != null && !working, modifier = Modifier.fillMaxWidth()) { Text("Export All Pages as PNG • ZIP") }
+                HorizontalDivider()
+                Text("Merge PDF documents", style = MaterialTheme.typography.titleSmall)
+                Text(if (batchPdfUris.isEmpty()) "Select 2 or more PDF files to combine them in order." else "${batchPdfUris.size} PDFs ready: ${batchPdfNames.take(2).joinToString(", ")}${if (batchPdfUris.size > 2) " +${batchPdfUris.size - 2} more" else ""}", style = MaterialTheme.typography.bodySmall)
+                OutlinedButton(onClick = { batchPdfPicker.launch(arrayOf("application/pdf")) }, enabled = !working, modifier = Modifier.fillMaxWidth()) { Text("＋ Select PDFs to Merge") }
+                Button(onClick = { mergePdfDocuments(context, batchPdfUris) { status = it; exports = loadConverterExports(context) } }, enabled = batchPdfUris.size >= 2 && !working, modifier = Modifier.fillMaxWidth()) { Text("Merge & Export PDFs") }
             }
         }
-        Card(Modifier.fillMaxWidth()) {
+        if (selectedCategory == "All" || selectedCategory == "Audio" || selectedCategory == "Video") Card(Modifier.fillMaxWidth()) {
             Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Icon(Icons.Default.AudioFile, null, tint = MaterialTheme.colorScheme.primary)
                     Spacer(Modifier.width(8.dp))
-                    Text("Audio / Video Converter", style = MaterialTheme.typography.titleMedium)
+                    Text(if (selectedCategory == "Video") "Video Converter" else if (selectedCategory == "Audio") "Audio Converter" else "Audio / Video Converter", style = MaterialTheme.typography.titleMedium)
                     Spacer(Modifier.weight(1f))
                     AssistChip(onClick = {}, enabled = false, label = { Text("Coming soon") })
                 }
-                Text("Audio/video transcoding needs a dedicated codec engine. Existing audio/video playback remains available; conversion is not falsely enabled until that engine is integrated.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(if (selectedCategory == "Audio") "Audio format conversion (MP3, AAC, WAV, FLAC) requires the dedicated codec engine, which is not integrated yet." else if (selectedCategory == "Video") "Video conversion (MP4, MKV, WEBM) with resolution, bitrate and audio controls requires the dedicated transcoding engine." else "Audio and video transcoding requires a dedicated codec engine. Conversion controls will only be enabled after integration; playback remains available in Media Player.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
         Card(Modifier.fillMaxWidth()) {
@@ -333,13 +455,13 @@ private fun shareExport(context: Context, item: ConverterExport) {
     }
 }
 
-private fun decodeScaledBitmap(context: Context, uri: Uri): Bitmap {
+private fun decodeScaledBitmap(context: Context, uri: Uri, maxDimension: Int = 3000): Bitmap {
     val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
     context.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
         ?: throw IOException("Cannot open image")
     if (bounds.outWidth <= 0 || bounds.outHeight <= 0) throw IOException("Invalid image")
     var sample = 1
-    while (bounds.outWidth / sample > 3000 || bounds.outHeight / sample > 3000) sample *= 2
+    while (bounds.outWidth / sample > maxDimension || bounds.outHeight / sample > maxDimension) sample *= 2
     val options = BitmapFactory.Options().apply { inSampleSize = sample; inPreferredConfig = Bitmap.Config.ARGB_8888 }
     return context.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, options) }
         ?: throw IOException("Unsupported image format")
