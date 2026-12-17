@@ -92,7 +92,7 @@ private data class BrowserItem(val doc: DocumentFile, val isDirectory: Boolean, 
 }
 private data class PaneState(val root: DocumentFile? = null, val stack: List<DocumentFile> = emptyList(), val items: List<BrowserItem> = emptyList(), val loading: Boolean = false)
 private enum class Pane { SOURCE, PHONE }
-private data class LayerShortcut(val pane: Pane, val folder: DocumentFile, val root: DocumentFile, val stack: List<DocumentFile>, val label: String)
+private data class LayerShortcut(val pane: Pane, val folder: DocumentFile, val root: DocumentFile, val stack: List<DocumentFile>, val label: String, val backStack: List<DocumentFile> = emptyList(), val forwardStack: List<DocumentFile> = emptyList())
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -178,6 +178,49 @@ private fun ProFileManagerApp() {
             }
             message = result.fold({ "${folder.name ?: "Folder"} • ${it.size} items" }, { "Cannot read folder: ${it.message}" })
         }
+    }
+
+    // Each page owns its own navigation history. The shared PaneState is only
+    // the currently displayed page; history mutations are stored on its page record.
+    fun navigatePage(which: Pane, folder: DocumentFile, root: DocumentFile, stack: List<DocumentFile>) {
+        val current = if (which == Pane.SOURCE) source else phone
+        val page = layerShortcuts.firstOrNull { it.pane == which && it.label == activeLayerLabel }
+        if (page != null) {
+            val currentFolder = current.stack.lastOrNull() ?: page.folder
+            layerShortcuts = layerShortcuts.map {
+                if (it.pane == which && it.label == page.label)
+                    it.copy(backStack = it.backStack + currentFolder, forwardStack = emptyList())
+                else it
+            }
+        }
+        scan(which, folder, root, stack, activeLayerLabel)
+    }
+
+    fun goBackInPage(): Boolean {
+        val page = layerShortcuts.firstOrNull { it.pane == activePane && it.label == activeLayerLabel } ?: return false
+        val target = page.backStack.lastOrNull() ?: return false
+        val current = (if (activePane == Pane.SOURCE) source else phone).stack.lastOrNull() ?: page.folder
+        layerShortcuts = layerShortcuts.map {
+            if (it.pane == page.pane && it.label == page.label)
+                it.copy(backStack = it.backStack.dropLast(1), forwardStack = it.forwardStack + current)
+            else it
+        }
+        scan(page.pane, target, page.root, page.stackFor(target), page.label)
+        return true
+    }
+
+    fun goForwardInPage(): Boolean {
+        val page = layerShortcuts.firstOrNull { it.pane == activePane && it.label == activeLayerLabel } ?: return false
+        val target = page.forwardStack.lastOrNull() ?: return false
+        val current = (if (activePane == Pane.SOURCE) source else phone).stack.lastOrNull() ?: page.folder
+        layerShortcuts = layerShortcuts.map {
+            if (it.pane == page.pane && it.label == page.label)
+                it.copy(backStack = it.backStack + current, forwardStack = it.forwardStack.dropLast(1))
+            else it
+        }
+        val nextStack = page.stack.takeWhile { it.uri != target.uri } + target
+        scan(page.pane, target, page.root, nextStack, page.label)
+        return true
     }
 
     fun scanCategory(category: String) {
@@ -491,6 +534,7 @@ private fun ProFileManagerApp() {
             preview != null -> preview = null
             selectedTab != 0 -> selectedTab = 0
             searchExpanded -> { search = ""; searchExpanded = false }
+            goBackInPage() -> Unit
             activePane == Pane.PHONE && phone.stack.size > 1 -> scan(Pane.PHONE, phone.stack[phone.stack.lastIndex - 1], phone.root ?: phone.stack.first(), phone.stack.dropLast(1))
             activePane == Pane.SOURCE && source.stack.size > 1 -> scan(Pane.SOURCE, source.stack[source.stack.lastIndex - 1], source.root ?: source.stack.first(), source.stack.dropLast(1))
             !homeScreen -> { homeScreen = true; categoryFilter = "All" }
@@ -610,6 +654,16 @@ private fun ProFileManagerApp() {
                         }
                     }
                     if (!homeScreen && selectedTab == 0) {
+                        // Independent per-page Back / Forward navigation.
+                        val activePage = layerShortcuts.firstOrNull { it.pane == activePane && it.label == activeLayerLabel }
+                        Row(Modifier.fillMaxWidth().background(Color(0xFF185DB8)).padding(horizontal = 6.dp, vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+                            IconButton(onClick = { goBackInPage() }, enabled = (activePage?.backStack?.isNotEmpty() == true), modifier = Modifier.size(32.dp)) {
+                                Icon(Icons.Default.ArrowBack, "Back in page history", tint = Color.White)
+                            }
+                            IconButton(onClick = { goForwardInPage() }, enabled = (activePage?.forwardStack?.isNotEmpty() == true), modifier = Modifier.size(32.dp)) {
+                                Icon(Icons.Default.ArrowForward, "Forward in page history", tint = Color.White)
+                            }
+                        }
                         // Folder location is deliberately isolated from the layer switcher.
                         Surface(color = Color(0xFF185DB8)) {
                             Row(
@@ -800,14 +854,14 @@ private fun ProFileManagerApp() {
                     if (landscape) {
                         Row(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             PaneBrowser("USB / SD", source, Pane.SOURCE, activePane == Pane.SOURCE, viewStyle, search, sortBy, sortAscending, showThumbnails, categoryFilter, favoritesOnly, favoriteUris,
-                                onActivate = { activePane = Pane.SOURCE }, onOpen = { scan(Pane.SOURCE, it, source.root ?: it, source.stack + it) },
+                                onActivate = { activePane = Pane.SOURCE }, onOpen = { navigatePage(Pane.SOURCE, it, source.root ?: it, source.stack + it) },
                                 onUp = { if (source.stack.size > 1) scan(Pane.SOURCE, source.stack[source.stack.lastIndex - 1], source.root!!, source.stack.dropLast(1)) },
                                 onCopy = { clipboard = it; clipboardRootUri = source.root?.uri; cutMode = false; message = "${it.size} item(s) copied" },
                                 onCut = { clipboard = it; clipboardRootUri = source.root?.uri; cutMode = true; message = "Cut selection staged for verified move." },
                                 onPreview = { preview = it }, onManage = { activePane = Pane.SOURCE; manageItem = it; renameText = it.name },
                                 modifier = Modifier.weight(1f))
                             PaneBrowser("PHONE STORAGE", phone, Pane.PHONE, activePane == Pane.PHONE, viewStyle, search, sortBy, sortAscending, showThumbnails, categoryFilter, favoritesOnly, favoriteUris,
-                                onActivate = { activePane = Pane.PHONE }, onOpen = { scan(Pane.PHONE, it, phone.root ?: it, phone.stack + it) },
+                                onActivate = { activePane = Pane.PHONE }, onOpen = { navigatePage(Pane.PHONE, it, phone.root ?: it, phone.stack + it) },
                                 onUp = { if (phone.stack.size > 1) scan(Pane.PHONE, phone.stack[phone.stack.lastIndex - 1], phone.root!!, phone.stack.dropLast(1)) },
                                 onCopy = { clipboard = it; clipboardRootUri = phone.root?.uri; cutMode = false }, onCut = { clipboard = it; clipboardRootUri = phone.root?.uri; cutMode = true },
                                 onPreview = { preview = it }, onManage = { activePane = Pane.PHONE; manageItem = it; renameText = it.name }, modifier = Modifier.weight(1f))
@@ -815,7 +869,7 @@ private fun ProFileManagerApp() {
                     } else {
                         val pane = if (activePane == Pane.SOURCE) source else phone
                         PaneBrowser(if (activePane == Pane.SOURCE) "USB / SD" else "PHONE STORAGE", pane, activePane, true, viewStyle, search, sortBy, sortAscending, showThumbnails, categoryFilter, favoritesOnly, favoriteUris,
-                            onActivate = {}, onOpen = { doc -> val p = if (activePane == Pane.SOURCE) source else phone; scan(activePane, doc, p.root ?: doc, p.stack + doc) },
+                            onActivate = {}, onOpen = { doc -> val p = if (activePane == Pane.SOURCE) source else phone; navigatePage(activePane, doc, p.root ?: doc, p.stack + doc) },
                             onUp = { val p = if (activePane == Pane.SOURCE) source else phone; if (p.stack.size > 1) scan(activePane, p.stack[p.stack.lastIndex - 1], p.root!!, p.stack.dropLast(1)) },
                             onCopy = { clipboard = it; clipboardRootUri = pane.root?.uri; cutMode = false; message = "${it.size} item(s) copied" },
                             onCut = { clipboard = it; clipboardRootUri = pane.root?.uri; cutMode = true; message = "Cut selection staged for verified move." },
