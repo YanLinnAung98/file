@@ -759,13 +759,13 @@ private fun ProFileManagerApp() {
                                     Icon(Icons.Default.MoreVert, contentDescription = "More", tint = Color.White)
                                 }
                                 DropdownMenu(expanded = overflowExpanded, onDismissRequest = { overflowExpanded = false }) {
-                                    (listOf("New folder", "Refresh", "Favorites only", "Transfers", if (showHiddenSystemFiles) "Hide hidden/system files" else "Show hidden/system files") + (if (search.isNotBlank()) listOf("Clear search") else emptyList())).forEach { action ->
+                                    (listOf("New folder", "Refresh", if (favoritesOnly) "Show all files" else "Favorites only", "Transfers", if (showHiddenSystemFiles) "Hide hidden/system files" else "Show hidden/system files") + (if (search.isNotBlank()) listOf("Clear search") else emptyList())).forEach { action ->
                                         DropdownMenuItem(text = { Text(action) }, onClick = {
                                             overflowExpanded = false
                                             when (action) {
                                                 "New folder" -> { newFolderName = ""; newFolderDialog = true }
                                                 "Refresh" -> activeState.stack.lastOrNull()?.let { scan(activePane, it, activeState.root ?: it, activeState.stack) }
-                                                "Favorites only" -> { favoritesOnly = !favoritesOnly; message = if (favoritesOnly) "Showing favorite files only." else "Showing all files." }
+                                                "Favorites only", "Show all files" -> { favoritesOnly = !favoritesOnly; message = if (favoritesOnly) "Showing favorite files only." else "Showing all files." }
                                                 "Transfers" -> selectedTab = 1
                                                 "Show hidden/system files", "Hide hidden/system files" -> {
                                                     showHiddenSystemFiles = !showHiddenSystemFiles
