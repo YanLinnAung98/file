@@ -47,6 +47,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -417,7 +418,7 @@ internal fun ConverterCenter(modifier: Modifier = Modifier, initialCategory: Str
                 if (audioUri == null) Text("No audio file selected.", style = MaterialTheme.typography.bodySmall)
                 else SelectedConverterFile(audioName ?: "Selected audio", "AUDIO • " + converterFileSize(context, audioUri!!), onRemove = { audioUri = null; audioName = null })
                 OutlinedButton(onClick = { audioPicker.launch(arrayOf("audio/*")) }, enabled = !working, modifier = Modifier.fillMaxWidth()) { Text(if (audioUri == null) "＋ Add Audio File" else "Replace Audio File") }
-                Button(onClick = { audioUri?.let { startMediaConversion(context, it, "audio", 1080, { working = it }, { status = it }, { exports = loadConverterExports(context) }, { activeTransformer = it }) } }, enabled = audioUri != null && !working, modifier = Modifier.fillMaxWidth()) { Text("Convert to AAC / M4A") }
+                Button(onClick = { audioUri?.let { startMediaConversion(context, scope, it, "audio", 1080, { working = it }, { status = it }, { exports = loadConverterExports(context) }, { activeTransformer = it }) } }, enabled = audioUri != null && !working, modifier = Modifier.fillMaxWidth()) { Text("Convert to AAC / M4A") }
             }
         }
         if (selectedCategory == "All" || selectedCategory == "Video") Card(Modifier.fillMaxWidth()) {
@@ -439,7 +440,7 @@ internal fun ConverterCenter(modifier: Modifier = Modifier, initialCategory: Str
                         SegmentedButton(selected = videoResolution == size, onClick = { videoResolution = size }, shape = SegmentedButtonDefaults.itemShape(index, 3), enabled = !working) { Text(size.toString() + "p") }
                     }
                 }
-                Button(onClick = { videoUri?.let { startMediaConversion(context, it, "video", videoResolution, { working = it }, { status = it }, { exports = loadConverterExports(context) }, { activeTransformer = it }) } }, enabled = videoUri != null && !working, modifier = Modifier.fillMaxWidth()) { Text("Convert to H.264 MP4") }
+                Button(onClick = { videoUri?.let { startMediaConversion(context, scope, it, "video", videoResolution, { working = it }, { status = it }, { exports = loadConverterExports(context) }, { activeTransformer = it }) } }, enabled = videoUri != null && !working, modifier = Modifier.fillMaxWidth()) { Text("Convert to H.264 MP4") }
             }
         }
         Card(Modifier.fillMaxWidth()) {
@@ -545,6 +546,7 @@ private fun shareExport(context: Context, item: ConverterExport) {
 @OptIn(UnstableApi::class)
 private fun startMediaConversion(
     context: Context,
+    scope: CoroutineScope,
     source: Uri,
     mode: String,
     resolutionCap: Int,
@@ -579,16 +581,24 @@ private fun startMediaConversion(
         }
         val listener = object : Transformer.Listener {
             override fun onCompleted(composition: Composition, exportResult: ExportResult) {
-                runCatching {
-                    val sourceName = converterDisplayName(context, source)
-                    val outputName = sourceName.substringBeforeLast('.', sourceName) + "_converted." + extension
-                    saveToConverterFolder(context, outputName, mime) { output -> temp.inputStream().use { it.copyTo(output) } }
-                    setStatus("✓ Exported " + outputName + " to Downloads/Pro File Manager/Converted.")
-                }.onFailure { setStatus("Conversion completed but export failed: " + (it.message ?: "Unable to save output")) }
-                temp.delete()
-                refreshExports()
-                setWorking(false)
-                setTransformer(null)
+                scope.launch {
+                    val saveResult = runCatching {
+                        withContext(Dispatchers.IO) {
+                            val sourceName = converterDisplayName(context, source)
+                            val outputName = sourceName.substringBeforeLast('.', sourceName) + "_converted." + extension
+                            saveToConverterFolder(context, outputName, mime) { output -> temp.inputStream().use { it.copyTo(output) } }
+                            outputName
+                        }
+                    }
+                    saveResult.fold(
+                        onSuccess = { setStatus("✓ Exported " + it + " to Downloads/Pro File Manager/Converted.") },
+                        onFailure = { setStatus("Conversion completed but export failed: " + (it.message ?: "Unable to save output")) }
+                    )
+                    temp.delete()
+                    refreshExports()
+                    setWorking(false)
+                    setTransformer(null)
+                }
             }
 
             override fun onError(composition: Composition, exportResult: ExportResult, exportException: ExportException) {
