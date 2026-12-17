@@ -45,7 +45,7 @@ internal fun ConverterCenter(modifier: Modifier = Modifier) {
             working = true
             status = "$label in progress…"
             status = runCatching { withContext(Dispatchers.IO) { block() } }
-                .getOrElse { "Conversion failed: \${it.message ?: "Unsupported or damaged file"}" }
+                .getOrElse { "Conversion failed: ${it.message ?: "Unsupported or damaged file"}" }
             working = false
         }
     }
@@ -145,7 +145,7 @@ internal fun ConverterCenter(modifier: Modifier = Modifier) {
                     Spacer(Modifier.width(8.dp))
                     Text("Image Converter", style = MaterialTheme.typography.titleMedium)
                 }
-                Text(if (imageUri == null) "Choose an image to convert to JPEG, PNG, WEBP, or PDF." else "Selected: \${imageUri?.lastPathSegment ?: "Image"}", style = MaterialTheme.typography.bodySmall)
+                Text(if (imageUri == null) "Choose an image to convert to JPEG, PNG, WEBP, or PDF." else "Selected: ${imageUri?.lastPathSegment ?: "Image"}", style = MaterialTheme.typography.bodySmall)
                 OutlinedButton(onClick = { imagePicker.launch(arrayOf("image/*")) }, enabled = !working, modifier = Modifier.fillMaxWidth()) { Text("Choose Image") }
                 SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
                     listOf("JPEG", "PNG", "WEBP").forEachIndexed { index, format ->
@@ -169,7 +169,7 @@ internal fun ConverterCenter(modifier: Modifier = Modifier) {
                     Spacer(Modifier.width(8.dp))
                     Text("PDF Converter", style = MaterialTheme.typography.titleMedium)
                 }
-                Text(if (pdfUri == null) "Export the first page of a PDF document as PNG." else "Selected: \${pdfUri?.lastPathSegment ?: "PDF"}", style = MaterialTheme.typography.bodySmall)
+                Text(if (pdfUri == null) "Export the first page of a PDF document as PNG." else "Selected: ${pdfUri?.lastPathSegment ?: "PDF"}", style = MaterialTheme.typography.bodySmall)
                 OutlinedButton(onClick = { pdfPicker.launch(arrayOf("application/pdf")) }, enabled = !working, modifier = Modifier.fillMaxWidth()) { Text("Choose PDF") }
                 Button(onClick = { pngFromPdfSaver.launch("pdf-page-1.png") }, enabled = pdfUri != null && !working, modifier = Modifier.fillMaxWidth()) { Text("Export First Page as PNG") }
             }
