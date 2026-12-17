@@ -118,6 +118,8 @@ private fun ProFileManagerApp() {
     var renameText by remember { mutableStateOf("") }
     var newFolderDialog by remember { mutableStateOf(false) }
     var newFolderName by remember { mutableStateOf("") }
+    var favoriteUris by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var favoritesOnly by remember { mutableStateOf(false) }
 
     fun updatePane(which: Pane, value: PaneState) {
         if (which == Pane.SOURCE) source = value else phone = value
@@ -335,6 +337,7 @@ private fun ProFileManagerApp() {
         sortBy = prefs.getString("sort_by", "Name") ?: "Name"
         sortAscending = prefs.getBoolean("sort_ascending", true)
         showThumbnails = prefs.getBoolean("show_video_thumbnails", true)
+        favoriteUris = prefs.getStringSet("favorite_uris", emptySet())?.toSet() ?: emptySet()
         when {
             Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && Environment.isExternalStorageManager() -> openInternalRoot()
             Build.VERSION.SDK_INT <= Build.VERSION_CODES.P -> {
@@ -540,12 +543,13 @@ private fun ProFileManagerApp() {
                                     Icon(Icons.Default.MoreVert, contentDescription = "More", tint = Color.White)
                                 }
                                 DropdownMenu(expanded = overflowExpanded, onDismissRequest = { overflowExpanded = false }) {
-                                    listOf("New folder", "Refresh", "Transfers", "Converter Center").forEach { action ->
+                                    listOf("New folder", "Refresh", "Favorites only", "Transfers", "Converter Center").forEach { action ->
                                         DropdownMenuItem(text = { Text(action) }, onClick = {
                                             overflowExpanded = false
                                             when (action) {
                                                 "New folder" -> { newFolderName = ""; newFolderDialog = true }
                                                 "Refresh" -> activeState.stack.lastOrNull()?.let { scan(activePane, it, activeState.root ?: it, activeState.stack) }
+                                                "Favorites only" -> { favoritesOnly = !favoritesOnly; message = if (favoritesOnly) "Showing favorite files only." else "Showing all files." }
                                                 "Transfers" -> selectedTab = 1
                                                 "Converter Center" -> { selectedTab = 2; homeScreen = false }
                                             }
@@ -739,14 +743,14 @@ private fun ProFileManagerApp() {
                     }
                     if (landscape) {
                         Row(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            PaneBrowser("USB / SD", source, Pane.SOURCE, activePane == Pane.SOURCE, viewStyle, search, sortBy, sortAscending, showThumbnails, categoryFilter,
+                            PaneBrowser("USB / SD", source, Pane.SOURCE, activePane == Pane.SOURCE, viewStyle, search, sortBy, sortAscending, showThumbnails, categoryFilter, favoritesOnly, favoriteUris,
                                 onActivate = { activePane = Pane.SOURCE }, onOpen = { scan(Pane.SOURCE, it, source.root ?: it, source.stack + it) },
                                 onUp = { if (source.stack.size > 1) scan(Pane.SOURCE, source.stack[source.stack.lastIndex - 1], source.root!!, source.stack.dropLast(1)) },
                                 onCopy = { clipboard = it; clipboardRootUri = source.root?.uri; cutMode = false; message = "${it.size} item(s) copied" },
                                 onCut = { clipboard = it; clipboardRootUri = source.root?.uri; cutMode = true; message = "Cut selection staged for verified move." },
                                 onPreview = { preview = it }, onManage = { activePane = Pane.SOURCE; manageItem = it; renameText = it.name },
                                 modifier = Modifier.weight(1f))
-                            PaneBrowser("PHONE STORAGE", phone, Pane.PHONE, activePane == Pane.PHONE, viewStyle, search, sortBy, sortAscending, showThumbnails, categoryFilter,
+                            PaneBrowser("PHONE STORAGE", phone, Pane.PHONE, activePane == Pane.PHONE, viewStyle, search, sortBy, sortAscending, showThumbnails, categoryFilter, favoritesOnly, favoriteUris,
                                 onActivate = { activePane = Pane.PHONE }, onOpen = { scan(Pane.PHONE, it, phone.root ?: it, phone.stack + it) },
                                 onUp = { if (phone.stack.size > 1) scan(Pane.PHONE, phone.stack[phone.stack.lastIndex - 1], phone.root!!, phone.stack.dropLast(1)) },
                                 onCopy = { clipboard = it; clipboardRootUri = phone.root?.uri; cutMode = false }, onCut = { clipboard = it; clipboardRootUri = phone.root?.uri; cutMode = true },
@@ -754,7 +758,7 @@ private fun ProFileManagerApp() {
                         }
                     } else {
                         val pane = if (activePane == Pane.SOURCE) source else phone
-                        PaneBrowser(if (activePane == Pane.SOURCE) "USB / SD" else "PHONE STORAGE", pane, activePane, true, viewStyle, search, sortBy, sortAscending, showThumbnails, categoryFilter,
+                        PaneBrowser(if (activePane == Pane.SOURCE) "USB / SD" else "PHONE STORAGE", pane, activePane, true, viewStyle, search, sortBy, sortAscending, showThumbnails, categoryFilter, favoritesOnly, favoriteUris,
                             onActivate = {}, onOpen = { doc -> val p = if (activePane == Pane.SOURCE) source else phone; scan(activePane, doc, p.root ?: doc, p.stack + doc) },
                             onUp = { val p = if (activePane == Pane.SOURCE) source else phone; if (p.stack.size > 1) scan(activePane, p.stack[p.stack.lastIndex - 1], p.root!!, p.stack.dropLast(1)) },
                             onCopy = { clipboard = it; clipboardRootUri = pane.root?.uri; cutMode = false; message = "${it.size} item(s) copied" },
@@ -779,11 +783,21 @@ private fun ProFileManagerApp() {
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(if (item.isDirectory) "Folder" else "File")
+                    Text(if (item.doc.uri.toString() in favoriteUris) "★ Saved in Favorites" else "☆ Not in Favorites", style = MaterialTheme.typography.labelMedium, color = Color(0xFF2475E8))
                     OutlinedTextField(value = renameText, onValueChange = { renameText = it }, singleLine = true, label = { Text("New name") })
                 }
             },
             confirmButton = {
-                TextButton(onClick = {
+                Row {
+                    TextButton(onClick = {
+                        val key = item.doc.uri.toString()
+                        val updated = if (key in favoriteUris) favoriteUris - key else favoriteUris + key
+                        favoriteUris = updated
+                        context.getSharedPreferences("file_manager_settings", android.content.Context.MODE_PRIVATE).edit().putStringSet("favorite_uris", updated).apply()
+                        message = if (key in updated) "Added to Favorites." else "Removed from Favorites."
+                        manageItem = null
+                    }) { Text(if (item.doc.uri.toString() in favoriteUris) "Unfavorite" else "Favorite") }
+                    TextButton(onClick = {
                     val nextName = renameText.trim()
                     if (isProtectedInternalUri(item.doc.uri)) {
                         message = "Android/data and Android/obb are restricted."
@@ -806,6 +820,7 @@ private fun ProFileManagerApp() {
                         }
                     }
                 }) { Text("Rename") }
+                }
             },
             dismissButton = {
                 Row {
@@ -928,6 +943,7 @@ private fun ProFileManagerApp() {
 private fun PaneBrowser(
     title: String, pane: PaneState, which: Pane, active: Boolean, viewStyle: String, search: String,
     sortBy: String, sortAscending: Boolean, showThumbnails: Boolean, categoryFilter: String,
+    favoritesOnly: Boolean, favoriteUris: Set<String>,
     onActivate: () -> Unit, onOpen: (DocumentFile) -> Unit, onUp: () -> Unit,
     onCopy: (List<Uri>) -> Unit, onCut: (List<Uri>) -> Unit, onPreview: (BrowserItem) -> Unit,
     onManage: (BrowserItem) -> Unit = {}, modifier: Modifier = Modifier
@@ -935,7 +951,7 @@ private fun PaneBrowser(
     var selected by remember(which, pane.stack.lastOrNull()?.uri?.toString()) { mutableStateOf(setOf<String>()) }
     var anchorIndex by remember(which, pane.stack.lastOrNull()?.uri?.toString()) { mutableIntStateOf(-1) }
     BackHandler(enabled = active && selected.isNotEmpty()) { selected = emptySet(); anchorIndex = -1 }
-    val visible = remember(pane.items, search, categoryFilter, sortBy, sortAscending) {
+    val visible = remember(pane.items, search, categoryFilter, sortBy, sortAscending, favoritesOnly, favoriteUris) {
         val filtered = pane.items.filter { item ->
             val mime = (item.mimeType ?: item.doc.type).orEmpty().lowercase()
             val matchesCategory = when (categoryFilter) {
@@ -945,7 +961,7 @@ private fun PaneBrowser(
                 "Downloads" -> true
                 else -> true
             }
-            matchesCategory && item.name.contains(search, true)
+            matchesCategory && item.name.contains(search, true) && (!favoritesOnly || item.doc.uri.toString() in favoriteUris)
         }
         val comparator = when (sortBy) {
             "Type" -> compareBy<BrowserItem> { (it.mimeType ?: it.doc.type) ?: "application/octet-stream" }.thenBy { it.name.lowercase() }
