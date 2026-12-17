@@ -478,7 +478,7 @@ private fun ProFileManagerApp() {
                         return (0 until histories.length()).mapNotNull { h ->
                             val historyItem = JSONObject().put(key, histories.optJSONArray(h) ?: JSONArray())
                             val uriHistory = item.optJSONArray(key + "Uris")?.optJSONArray(h)
-                            if (uriHistory != null) historyItem.put(key + "Uris", JSONArray().put(uriHistory))
+                            if (uriHistory != null) historyItem.put(key + "Uris", uriHistory)
                             resolveStack(root, rootUri, historyItem, key)
                         }.takeLast(40)
                     }
