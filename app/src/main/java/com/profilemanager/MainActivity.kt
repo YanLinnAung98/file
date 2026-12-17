@@ -204,6 +204,13 @@ private fun ProFileManagerApp() {
         activePane = Pane.PHONE
     }
 
+    val mediaReadPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) scanCategory(categoryFilter)
+        else message = "Media and file access permission was denied."
+    }
+
     val legacyStoragePermissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
     ) { grants ->
@@ -289,6 +296,9 @@ private fun ProFileManagerApp() {
         } else if (Build.VERSION.SDK_INT <= Build.VERSION_CODES.P &&
             context.checkSelfPermission(android.Manifest.permission.READ_EXTERNAL_STORAGE) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
             requestAllFilesAccess()
+        } else if (Build.VERSION.SDK_INT == Build.VERSION_CODES.Q &&
+            context.checkSelfPermission(android.Manifest.permission.READ_EXTERNAL_STORAGE) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+            mediaReadPermissionLauncher.launch(android.Manifest.permission.READ_EXTERNAL_STORAGE)
         } else {
             scanCategory(category)
         }
