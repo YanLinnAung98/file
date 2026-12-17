@@ -565,7 +565,7 @@ internal fun MediaCenter(uri: android.net.Uri, fileName: String, fileSize: Long,
                                 }.getOrElse { "Cannot read document: ${it.message}" }
                             }
                         }
-                        val lineCount = remember(textContent) { textContent.count { it == '\\n' } + 1 }
+                        val lineCount = remember(textContent) { textContent.count { it == '\n' } + 1 }
                         Column(Modifier.fillMaxSize()) {
                             Row(Modifier.fillMaxWidth().background(Color(0xFF111827)).padding(horizontal = 14.dp, vertical = 8.dp), horizontalArrangement = Arrangement.SpaceBetween) {
                                 Text("$lineCount lines", color = Color.LightGray, style = MaterialTheme.typography.labelSmall)
