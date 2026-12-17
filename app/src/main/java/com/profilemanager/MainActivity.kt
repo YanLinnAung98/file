@@ -425,15 +425,39 @@ private fun ProFileManagerApp() {
             if (!saved.isNullOrBlank()) {
                 val array = JSONArray(saved)
                 fun stringArray(value: JSONArray): List<String> = (0 until value.length()).mapNotNull { value.optString(it).takeIf(String::isNotBlank) }
-                fun resolveStack(root: DocumentFile, names: List<String>): List<DocumentFile>? {
+                fun resolveStack(root: DocumentFile, rootUri: Uri, item: JSONObject, key: String): List<DocumentFile>? {
+                    val uriArray = item.optJSONArray(key + "Uris")
+                    if (uriArray != null && uriArray.length() > 0) {
+                        val resolved = mutableListOf(root)
+                        for (index in 1 until uriArray.length()) {
+                            val raw = uriArray.optString(index)
+                            val childUri = runCatching { Uri.parse(raw) }.getOrNull() ?: return null
+                            val child = runCatching {
+                                if (rootUri.scheme == "content" && childUri.authority == rootUri.authority) {
+                                    val authority = rootUri.authority ?: return@runCatching null
+                                    val documentId = DocumentsContract.getDocumentId(childUri)
+                                    val childTree = DocumentsContract.buildTreeDocumentUri(authority, documentId)
+                                    DocumentFile.fromTreeUri(context, childTree)
+                                } else DocumentFile.fromSingleUri(context, childUri)
+                            }.getOrNull() ?: return null
+                            if (!child.exists() || !child.isDirectory) return null
+                            resolved.add(child)
+                        }
+                        return resolved
+                    }
+                    // Backward compatibility for v1 name-only state. Resolve only unique
+                    // child names; duplicate names must never restore to an arbitrary folder.
+                    val names = stringArray(item.optJSONArray(key) ?: JSONArray())
                     if (names.isEmpty()) return listOf(root)
-                    val result = mutableListOf(root)
+                    val resolved = mutableListOf(root)
                     var current = root
                     for (name in names.drop(1)) {
-                        current = current.findFile(name) ?: return null
-                        result.add(current)
+                        val matches = runCatching { current.listFiles().filter { it.name == name && it.isDirectory } }.getOrDefault(emptyList())
+                        if (matches.size != 1) return null
+                        current = matches.single()
+                        resolved.add(current)
                     }
-                    return result
+                    return resolved
                 }
                 val restored = mutableListOf<LayerShortcut>()
                 for (index in 0 until array.length()) {
@@ -442,15 +466,21 @@ private fun ProFileManagerApp() {
                     val rootPath = rootUri.path
                     if (rootUri.scheme == "file" && rootPath.isNullOrBlank()) continue
                     val root = if (rootUri.scheme == "file") DocumentFile.fromFile(File(rootPath!!))
-                        else DocumentFile.fromTreeUri(context, rootUri)
-                    if (root == null || !root.exists()) continue
-                    val stack = resolveStack(root, stringArray(item.optJSONArray("stack") ?: JSONArray())) ?: continue
+                        else {
+                            val granted = context.contentResolver.persistedUriPermissions.any { it.uri == rootUri && it.isReadPermission }
+                            if (!granted) continue
+                            DocumentFile.fromTreeUri(context, rootUri)
+                        }
+                    if (root == null || !root.exists() || !root.isDirectory) continue
+                    val stack = resolveStack(root, rootUri, item, "stack") ?: continue
                     fun historyStacks(key: String): List<List<DocumentFile>> {
                         val histories = item.optJSONArray(key) ?: JSONArray()
                         return (0 until histories.length()).mapNotNull { h ->
-                            val names = stringArray(histories.optJSONArray(h) ?: JSONArray())
-                            resolveStack(root, names)
-                        }
+                            val historyItem = JSONObject().put(key, histories.optJSONArray(h) ?: JSONArray())
+                            val uriHistory = item.optJSONArray(key + "Uris")?.optJSONArray(h)
+                            if (uriHistory != null) historyItem.put(key + "Uris", JSONArray().put(uriHistory))
+                            resolveStack(root, rootUri, historyItem, key)
+                        }.takeLast(40)
                     }
                     val pane = if (item.optString("pane") == "SOURCE") Pane.SOURCE else Pane.PHONE
                     restored.add(LayerShortcut(pane, stack.last(), root, stack, item.optString("label"), historyStacks("back"), historyStacks("forward")))
@@ -503,6 +533,7 @@ private fun ProFileManagerApp() {
     LaunchedEffect(layerShortcuts, activePane, activeLayerLabel, pagesRestored) {
         if (pagesRestored) runCatching {
             fun encodeStack(stack: List<DocumentFile>) = JSONArray().apply { stack.forEach { put(it.name ?: "") } }
+            fun encodeStackUris(stack: List<DocumentFile>) = JSONArray().apply { stack.forEach { put(it.uri.toString()) } }
             val pages = JSONArray()
             layerShortcuts.forEach { page ->
                 pages.put(JSONObject().apply {
@@ -510,8 +541,11 @@ private fun ProFileManagerApp() {
                     put("label", page.label)
                     put("rootUri", page.root.uri.toString())
                     put("stack", encodeStack(page.stack))
+                    put("stackUris", encodeStackUris(page.stack))
                     put("back", JSONArray().apply { page.backStack.forEach { put(encodeStack(it)) } })
+                    put("backUris", JSONArray().apply { page.backStack.forEach { put(encodeStackUris(it)) } })
                     put("forward", JSONArray().apply { page.forwardStack.forEach { put(encodeStack(it)) } })
+                    put("forwardUris", JSONArray().apply { page.forwardStack.forEach { put(encodeStackUris(it)) } })
                 })
             }
             context.getSharedPreferences("file_manager_settings", android.content.Context.MODE_PRIVATE).edit()
