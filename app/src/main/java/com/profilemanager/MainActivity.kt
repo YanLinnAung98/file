@@ -165,6 +165,13 @@ private fun ProFileManagerApp() {
             if (token != latestToken) return@launch
             val current = PaneState(root, stack, result.getOrDefault(emptyList()), false)
             updatePane(which, current)
+            if (activeLayerLabel.isNotBlank()) {
+                layerShortcuts = layerShortcuts.map { page ->
+                    if (page.pane == which && page.label == activeLayerLabel) {
+                        page.copy(folder = folder, root = root, stack = stack.toList())
+                    } else page
+                }
+            }
             message = result.fold({ "${folder.name ?: "Folder"} • ${it.size} items" }, { "Cannot read folder: ${it.message}" })
         }
     }
@@ -535,20 +542,20 @@ private fun ProFileManagerApp() {
                                         if (layerShortcuts.size >= 8) {
                                             message = "Maximum 8 layers are supported. Close a layer before duplicating."
                                         } else {
-                                            val sameFolder = layerShortcuts.filter { it.pane == activePane && it.folder.uri == current.uri }
-                                            val base = if (sameFolder.isEmpty()) listOf(
-                                                LayerShortcut(activePane, current, activeState.root ?: current, activeState.stack.toList(), current.name ?: "Folder")
-                                            ) else emptyList()
-                                            val copyNumber = sameFolder.count { it.label.contains("(Copy ") } + 1
-                                            val copy = LayerShortcut(activePane, current, activeState.root ?: current, activeState.stack.toList(), (current.name ?: "Folder") + " (Copy $copyNumber)")
-                                            layerShortcuts = (layerShortcuts + base + copy).take(8)
-                                            activeLayerLabel = copy.label
-                                            scan(activePane, current, activeState.root ?: current, activeState.stack, copy.label)
-                                            message = "Layer duplicated: ${copy.label}"
+                                            if (layerShortcuts.isEmpty()) {
+                                                val first = LayerShortcut(activePane, current, activeState.root ?: current, activeState.stack.toList(), "Page 1")
+                                                layerShortcuts = listOf(first)
+                                            }
+                                            val nextNumber = (layerShortcuts.size + 1).coerceAtMost(8)
+                                            val page = LayerShortcut(activePane, current, activeState.root ?: current, activeState.stack.toList(), "Page $nextNumber")
+                                            layerShortcuts = (layerShortcuts + page).take(8)
+                                            activeLayerLabel = page.label
+                                            scan(activePane, current, activeState.root ?: current, activeState.stack, page.label)
+                                            message = "${page.label} opened. Navigate to a different folder without changing the other pages."
                                         }
                                     }
                                 }, modifier = Modifier.size(40.dp)) {
-                                    Icon(Icons.Default.Add, contentDescription = "Duplicate current layer", tint = Color.White)
+                                    Icon(Icons.Default.Add, contentDescription = "Open new page", tint = Color.White)
                                 }
                             }
                             IconButton(onClick = { searchExpanded = !searchExpanded; if (!searchExpanded) search = "" }, modifier = Modifier.size(40.dp)) {
@@ -620,7 +627,7 @@ private fun ProFileManagerApp() {
                                 ) {
                                     Icon(Icons.Default.Layers, contentDescription = null, tint = Color.White, modifier = Modifier.size(14.dp))
                                     Spacer(Modifier.width(4.dp))
-                                    Text("LAYERS", color = Color.White, style = MaterialTheme.typography.labelSmall)
+                                    Text("PAGES", color = Color.White, style = MaterialTheme.typography.labelSmall)
                                 }
                                 layerShortcuts.forEach { shortcut ->
                                     val selected = shortcut.pane == activePane && shortcut.label == activeLayerLabel
@@ -642,7 +649,7 @@ private fun ProFileManagerApp() {
                                         ) {
                                             Icon(if (shortcut.pane == Pane.SOURCE) Icons.Default.Usb else Icons.Default.Folder, null, tint = Color.White, modifier = Modifier.size(13.dp))
                                             Spacer(Modifier.width(4.dp))
-                                            Text(shortcut.label, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelSmall)
+                                            Column {\n                                                Text(shortcut.label, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelSmall)\n                                                Text(shortcut.folder.name ?: "Folder", color = Color.White.copy(alpha = 0.72f), maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelSmall)\n                                            }
                                         }
                                         IconButton(
                                             onClick = {
@@ -706,23 +713,6 @@ private fun ProFileManagerApp() {
                 val usedBytes = (totalBytes - availableBytes).coerceAtLeast(0L)
                 Column(Modifier.fillMaxSize().padding(padding).padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
                     Text("Storage", style = MaterialTheme.typography.titleLarge, modifier = Modifier.padding(top = 16.dp))
-                    Card(
-                        Modifier.fillMaxWidth().clickable { selectedTab = 2; homeScreen = false },
-                        colors = CardDefaults.cardColors(containerColor = Color(0xFFEAF2FF))
-                    ) {
-                        Row(
-                            Modifier.fillMaxWidth().padding(18.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Icon(Icons.Default.Transform, null, tint = Color(0xFF2475E8), modifier = Modifier.size(36.dp))
-                            Spacer(Modifier.width(12.dp))
-                            Column(Modifier.weight(1f)) {
-                                Text("Converter Center", style = MaterialTheme.typography.titleMedium)
-                                Text("Images • PDF • Exported files", style = MaterialTheme.typography.bodySmall, color = Color.Gray)
-                            }
-                            Icon(Icons.Default.ChevronRight, null)
-                        }
-                    }
                     Card(Modifier.fillMaxWidth().clickable {
                         homeScreen = false; categoryFilter = "All"; activePane = Pane.PHONE
                         if (phone.root == null) requestAllFilesAccess() else phone.root?.let { scan(Pane.PHONE, it, it, listOf(it)) }
@@ -759,23 +749,6 @@ private fun ProFileManagerApp() {
                         }
                     }
                     Text("USB access may require selecting the drive once using Android's folder picker.", style = MaterialTheme.typography.bodySmall, color = Color.Gray)
-                    Text("Converters", style = MaterialTheme.typography.titleLarge, modifier = Modifier.padding(top = 4.dp))
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        ConverterShortcutCard("Image", "JPG • PNG • WEBP", Icons.Default.Image, Modifier.weight(1f)) {
-                            converterCategory = "Image"; selectedTab = 2; homeScreen = false
-                        }
-                        ConverterShortcutCard("PDF", "Merge • Export pages", Icons.Default.PictureAsPdf, Modifier.weight(1f)) {
-                            converterCategory = "PDF"; selectedTab = 2; homeScreen = false
-                        }
-                    }
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        ConverterShortcutCard("Audio", "Format conversion", Icons.Default.AudioFile, Modifier.weight(1f)) {
-                            converterCategory = "Audio"; selectedTab = 2; homeScreen = false
-                        }
-                        ConverterShortcutCard("Video", "Format conversion", Icons.Default.Movie, Modifier.weight(1f)) {
-                            converterCategory = "Video"; selectedTab = 2; homeScreen = false
-                        }
-                    }
                 }
             } else {
                 Column(Modifier.fillMaxSize().padding(padding), verticalArrangement = Arrangement.spacedBy(0.dp)) {
