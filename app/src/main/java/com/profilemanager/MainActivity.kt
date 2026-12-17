@@ -543,7 +543,7 @@ private fun ProFileManagerApp() {
                                     Icon(Icons.Default.MoreVert, contentDescription = "More", tint = Color.White)
                                 }
                                 DropdownMenu(expanded = overflowExpanded, onDismissRequest = { overflowExpanded = false }) {
-                                    listOf("New folder", "Refresh", "Favorites only", "Transfers", "Converter Center").forEach { action ->
+                                    listOf("New folder", "Refresh", "Favorites only", "Transfers").forEach { action ->
                                         DropdownMenuItem(text = { Text(action) }, onClick = {
                                             overflowExpanded = false
                                             when (action) {
@@ -551,7 +551,6 @@ private fun ProFileManagerApp() {
                                                 "Refresh" -> activeState.stack.lastOrNull()?.let { scan(activePane, it, activeState.root ?: it, activeState.stack) }
                                                 "Favorites only" -> { favoritesOnly = !favoritesOnly; message = if (favoritesOnly) "Showing favorite files only." else "Showing all files." }
                                                 "Transfers" -> selectedTab = 1
-                                                "Converter Center" -> { selectedTab = 2; homeScreen = false }
                                             }
                                         })
                                     }
@@ -677,6 +676,23 @@ private fun ProFileManagerApp() {
                 val usedBytes = (totalBytes - availableBytes).coerceAtLeast(0L)
                 Column(Modifier.fillMaxSize().padding(padding).padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
                     Text("Storage", style = MaterialTheme.typography.titleLarge, modifier = Modifier.padding(top = 16.dp))
+                    Card(
+                        Modifier.fillMaxWidth().clickable { selectedTab = 2; homeScreen = false },
+                        colors = CardDefaults.cardColors(containerColor = Color(0xFFEAF2FF))
+                    ) {
+                        Row(
+                            Modifier.fillMaxWidth().padding(18.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(Icons.Default.Transform, null, tint = Color(0xFF2475E8), modifier = Modifier.size(36.dp))
+                            Spacer(Modifier.width(12.dp))
+                            Column(Modifier.weight(1f)) {
+                                Text("Converter Center", style = MaterialTheme.typography.titleMedium)
+                                Text("Images • PDF • Exported files", style = MaterialTheme.typography.bodySmall, color = Color.Gray)
+                            }
+                            Icon(Icons.Default.ChevronRight, null)
+                        }
+                    }
                     Card(Modifier.fillMaxWidth().clickable {
                         homeScreen = false; categoryFilter = "All"; activePane = Pane.PHONE
                         if (phone.root == null) requestAllFilesAccess() else phone.root?.let { scan(Pane.PHONE, it, it, listOf(it)) }
