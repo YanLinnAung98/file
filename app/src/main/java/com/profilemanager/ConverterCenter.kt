@@ -158,6 +158,7 @@ internal fun ConverterCenter(modifier: Modifier = Modifier, initialCategory: Str
     var videoName by remember { mutableStateOf<String?>(null) }
     var videoResolution by remember { mutableIntStateOf(converterSettings.getInt("video_resolution", 1080).let { if (it in setOf(480, 720, 1080)) it else 1080 }) }
     var activeTransformer by remember { mutableStateOf<Transformer?>(null) }
+    var mediaProgress by remember { mutableFloatStateOf(0f) }
 
     fun runConversion(label: String, block: suspend () -> String) {
         if (working) return
@@ -377,9 +378,10 @@ internal fun ConverterCenter(modifier: Modifier = Modifier, initialCategory: Str
                 Text(status, style = MaterialTheme.typography.bodySmall,
                     color = if (status.startsWith("Conversion failed") || status.startsWith("Media conversion failed")) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant)
                 if (working) {
-                    LinearProgressIndicator(Modifier.fillMaxWidth())
+                    LinearProgressIndicator(progress = { mediaProgress.coerceIn(0f, 1f) }, modifier = Modifier.fillMaxWidth())
+                    Text("${(mediaProgress * 100).toInt()}%", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     if (activeTransformer != null) {
-                        TextButton(onClick = { activeTransformer?.cancel(); status = "Conversion cancelled."; working = false; activeTransformer = null }) {
+                        TextButton(onClick = { activeTransformer?.cancel(); status = "Conversion cancelled. Temporary output will be discarded."; working = false; activeTransformer = null; mediaProgress = 0f }) {
                             Text("Cancel conversion")
                         }
                     }
@@ -484,7 +486,7 @@ internal fun ConverterCenter(modifier: Modifier = Modifier, initialCategory: Str
                 if (audioUri == null) Text("No audio file selected.", style = MaterialTheme.typography.bodySmall)
                 else SelectedConverterFile(audioName ?: "Selected audio", "AUDIO • " + converterFileSize(context, audioUri!!), onRemove = { audioUri = null; audioName = null })
                 OutlinedButton(onClick = { audioPicker.launch(arrayOf("audio/*")) }, enabled = !working, modifier = Modifier.fillMaxWidth()) { Text(if (audioUri == null) "＋ Add Audio File" else "Replace Audio File") }
-                Button(onClick = { audioUri?.let { startMediaConversion(context, scope, it, "audio", 1080, { working = it }, { status = it }, { exports = loadConverterExports(context) }, { activeTransformer = it }) } }, enabled = audioUri != null && !working, modifier = Modifier.fillMaxWidth()) { Text("Convert to AAC / M4A") }
+                Button(onClick = { audioUri?.let { startMediaConversion(context, scope, it, "audio", 1080, { working = it }, { status = it }, { exports = loadConverterExports(context) }, { activeTransformer = it }, { mediaProgress = it }) } }, enabled = audioUri != null && !working, modifier = Modifier.fillMaxWidth()) { Text("Convert to AAC / M4A") }
             }
         }
         if (selectedCategory == "All" || selectedCategory == "Video") ElevatedCard(Modifier.fillMaxWidth()) {
@@ -506,7 +508,7 @@ internal fun ConverterCenter(modifier: Modifier = Modifier, initialCategory: Str
                         SegmentedButton(selected = videoResolution == size, onClick = { videoResolution = size; converterSettings.edit().putInt("video_resolution", size).apply() }, shape = SegmentedButtonDefaults.itemShape(index, 3), enabled = !working) { Text(size.toString() + "p") }
                     }
                 }
-                Button(onClick = { videoUri?.let { startMediaConversion(context, scope, it, "video", videoResolution, { working = it }, { status = it }, { exports = loadConverterExports(context) }, { activeTransformer = it }) } }, enabled = videoUri != null && !working, modifier = Modifier.fillMaxWidth()) { Text("Convert to H.264 MP4") }
+                Button(onClick = { videoUri?.let { startMediaConversion(context, scope, it, "video", videoResolution, { working = it }, { status = it }, { exports = loadConverterExports(context) }, { activeTransformer = it }, { mediaProgress = it }) } }, enabled = videoUri != null && !working, modifier = Modifier.fillMaxWidth()) { Text("Convert to H.264 MP4") }
             }
         }
         Card(Modifier.fillMaxWidth()) {
@@ -634,7 +636,8 @@ private fun startMediaConversion(
     setWorking: (Boolean) -> Unit,
     setStatus: (String) -> Unit,
     refreshExports: () -> Unit,
-    setTransformer: (Transformer?) -> Unit
+    setTransformer: (Transformer?) -> Unit,
+    setProgress: (Float) -> Unit
 ) {
     val audioOnly = mode == "audio"
     val extension = if (audioOnly) "m4a" else "mp4"
@@ -676,6 +679,7 @@ private fun startMediaConversion(
                         onFailure = { setStatus("Conversion completed but export failed: " + (it.message ?: "Unable to save output")) }
                     )
                     temp.delete()
+                    setProgress(1f)
                     refreshExports()
                     setWorking(false)
                     setTransformer(null)
@@ -684,6 +688,7 @@ private fun startMediaConversion(
 
             override fun onError(composition: Composition, exportResult: ExportResult, exportException: ExportException) {
                 temp.delete()
+                setProgress(0f)
                 setStatus("Media conversion failed: " + (exportException.message ?: "Unsupported or damaged media"))
                 setWorking(false)
                 setTransformer(null)
@@ -693,12 +698,24 @@ private fun startMediaConversion(
         if (!audioOnly) builder.setVideoMimeType(MimeTypes.VIDEO_H264)
         val transformer = builder.build()
         setTransformer(transformer)
+        setProgress(0f)
         setWorking(true)
         setStatus(if (audioOnly) "Converting audio to AAC / M4A…" else "Transcoding video to H.264 MP4…")
         transformer.start(editedBuilder.build(), temp.absolutePath)
+        scope.launch {
+            val progressHolder = androidx.media3.transformer.ProgressHolder()
+            while (true) {
+                kotlinx.coroutines.delay(400)
+                if (runCatching { transformer.getProgress(progressHolder) }.getOrDefault(Transformer.PROGRESS_STATE_NOT_STARTED) == Transformer.PROGRESS_STATE_AVAILABLE) {
+                    setProgress(progressHolder.progress.coerceIn(0, 100) / 100f)
+                }
+                if (runCatching { !transformer.isStarted }.getOrDefault(true)) break
+            }
+        }
     } catch (error: Throwable) {
         temp.delete()
         setTransformer(null)
+        setProgress(0f)
         setWorking(false)
         setStatus("Cannot start media conversion: " + (error.message ?: error.javaClass.simpleName))
     }
