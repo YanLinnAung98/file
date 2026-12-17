@@ -12,11 +12,13 @@ import android.media.AudioManager
 import android.graphics.Bitmap
 import android.graphics.pdf.PdfRenderer
 import android.content.Intent
+import android.content.pm.ActivityInfo
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -92,6 +94,11 @@ internal fun MediaCenter(uri: android.net.Uri, fileName: String, fileSize: Long,
     var speedMenu by remember(uri) { mutableStateOf(false) }
     var volume by remember(uri) { mutableFloatStateOf(1f) }
     var fitMode by remember(uri) { mutableIntStateOf(AspectRatioFrameLayout.RESIZE_MODE_FIT) }
+    var rotationDegrees by remember(uri) { mutableIntStateOf(0) }
+    var orientationLocked by remember(uri) { mutableStateOf(false) }
+    var draggingSeek by remember(uri) { mutableStateOf(false) }
+    var seekPreviewPosition by remember(uri) { mutableLongStateOf(0L) }
+    var seekDragOffset by remember(uri) { mutableFloatStateOf(0f) }
     var subtitleMessage by remember(uri) { mutableStateOf("Checking subtitles…") }
     var sleepMinutes by remember(uri) { mutableIntStateOf(0) }
     var sleepRemaining by remember(uri) { mutableIntStateOf(0) }
@@ -249,6 +256,15 @@ internal fun MediaCenter(uri: android.net.Uri, fileName: String, fileSize: Long,
                         Text(fileName, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         Text("${kind.name} • ${mediaFormatBytes(fileSize)}", color = Color.LightGray, style = MaterialTheme.typography.labelSmall)
                     }
+                    if (kind == MediaKind.VIDEO) {
+                        IconButton(onClick = { rotationDegrees = (rotationDegrees + 90) % 360 }) {
+                            Icon(Icons.Default.ScreenRotation, "Rotate video", tint = Color.White)
+                        }
+                        IconButton(onClick = {
+                            orientationLocked = !orientationLocked
+                            activity?.requestedOrientation = if (orientationLocked) ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE else ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+                        }) { Icon(if (orientationLocked) Icons.Default.Lock else Icons.Default.ScreenLockRotation, "Lock orientation", tint = Color.White) }
+                    }
                     if (kind == MediaKind.VIDEO && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                         TextButton(onClick = {
                             runCatching {
@@ -295,7 +311,7 @@ internal fun MediaCenter(uri: android.net.Uri, fileName: String, fileSize: Long,
                                     resizeMode = fitMode
                                     keepScreenOn = true
                                 }
-                            }, update = { it.player = player; it.resizeMode = fitMode }, modifier = Modifier.fillMaxSize())
+                            }, update = { it.player = player; it.resizeMode = fitMode }, modifier = Modifier.fillMaxSize().graphicsLayer { rotationZ = rotationDegrees.toFloat() })
                             Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.SpaceBetween) {
                                 Box(Modifier.fillMaxHeight().fillMaxWidth(0.22f).pointerInput(uri) {
                                     detectVerticalDragGestures { change, dragAmount ->
