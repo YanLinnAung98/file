@@ -118,7 +118,8 @@ private fun ProFileManagerApp() {
     }
     fun scan(which: Pane, folder: DocumentFile, root: DocumentFile, stack: List<DocumentFile>) {
         val token = if (which == Pane.SOURCE) ++sourceScanToken else ++phoneScanToken
-        updatePane(which, if (which == Pane.SOURCE) source.copy(loading = true) else phone.copy(loading = true))
+        val currentPane = if (which == Pane.SOURCE) source else phone
+        updatePane(which, currentPane.copy(root = root, stack = stack, loading = true))
         scope.launch {
             val result = withContext(Dispatchers.IO) {
                 runCatching {
@@ -407,15 +408,15 @@ private fun ProFileManagerApp() {
         }
     }
 
-    BackHandler(enabled = preview != null || homeScreen.not() || selectedTab != 0 || searchExpanded || (if (activePane == Pane.PHONE) phone.stack.size > 1 else source.stack.size > 1) || drawerState.isOpen) {
+    BackHandler(enabled = preview != null || !homeScreen || selectedTab != 0 || searchExpanded || (if (activePane == Pane.PHONE) phone.stack.size > 1 else source.stack.size > 1) || drawerState.isOpen) {
         when {
-            preview != null -> preview = null
-            homeScreen.not() && selectedTab == 0 && (if (activePane == Pane.PHONE) phone.stack.size <= 1 else source.stack.size <= 1) -> { homeScreen = true; categoryFilter = "All" }
             drawerState.isOpen -> scope.launch { drawerState.close() }
+            preview != null -> preview = null
             selectedTab != 0 -> selectedTab = 0
             searchExpanded -> { search = ""; searchExpanded = false }
             activePane == Pane.PHONE && phone.stack.size > 1 -> scan(Pane.PHONE, phone.stack[phone.stack.lastIndex - 1], phone.root ?: phone.stack.first(), phone.stack.dropLast(1))
             activePane == Pane.SOURCE && source.stack.size > 1 -> scan(Pane.SOURCE, source.stack[source.stack.lastIndex - 1], source.root ?: source.stack.first(), source.stack.dropLast(1))
+            !homeScreen -> { homeScreen = true; categoryFilter = "All" }
         }
     }
 
