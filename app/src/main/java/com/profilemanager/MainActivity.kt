@@ -77,14 +77,21 @@ private fun ConverterShortcutCard(
     modifier: Modifier = Modifier,
     onClick: () -> Unit
 ) {
-    Card(modifier.clickable(onClick = onClick), colors = CardDefaults.cardColors(containerColor = Color(0xFFEAF2FF))) {
-        Row(Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
-            Icon(icon, null, tint = Color(0xFF2475E8), modifier = Modifier.size(28.dp))
-            Spacer(Modifier.width(9.dp))
-            Column(Modifier.weight(1f)) {
-                Text(title, style = MaterialTheme.typography.titleSmall)
-                Text(subtitle, style = MaterialTheme.typography.labelSmall, color = Color.Gray, maxLines = 2)
+    ElevatedCard(
+        modifier = modifier.clickable(onClick = onClick),
+        colors = CardDefaults.elevatedCardColors(containerColor = MaterialTheme.colorScheme.surface),
+        elevation = CardDefaults.elevatedCardElevation(defaultElevation = 2.dp)
+    ) {
+        Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 14.dp), verticalAlignment = Alignment.CenterVertically) {
+            Surface(shape = MaterialTheme.shapes.large, color = Color(0xFF2475E8).copy(alpha = 0.10f), modifier = Modifier.size(42.dp)) {
+                Box(contentAlignment = Alignment.Center) { Icon(icon, null, tint = Color(0xFF2475E8), modifier = Modifier.size(23.dp)) }
             }
+            Spacer(Modifier.width(10.dp))
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                Text(title, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(subtitle, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2)
+            }
+            Icon(Icons.Default.ChevronRight, null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(18.dp))
         }
     }
 }
@@ -906,7 +913,7 @@ private fun ProFileManagerApp() {
                 val totalBytes = stats?.totalBytes ?: 0L
                 val availableBytes = stats?.availableBytes ?: freeBytes
                 val usedBytes = (totalBytes - availableBytes).coerceAtLeast(0L)
-                Column(Modifier.fillMaxSize().padding(padding).padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                Column(Modifier.fillMaxSize().padding(padding).verticalScroll(rememberScrollState()).padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
                     Text("Storage", style = MaterialTheme.typography.titleLarge, modifier = Modifier.padding(top = 16.dp))
                     Card(Modifier.fillMaxWidth().clickable {
                         homeScreen = false; categoryFilter = "All"; activePane = Pane.PHONE
@@ -944,6 +951,51 @@ private fun ProFileManagerApp() {
                         }
                     }
                     Text("USB access may require selecting the drive once using Android's folder picker.", style = MaterialTheme.typography.bodySmall, color = Color.Gray)
+
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text("Converter Studio", style = MaterialTheme.typography.titleLarge)
+                            Text("Professional tools for your files", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        TextButton(onClick = { converterCategory = "All"; selectedTab = 2 }) {
+                            Text("View all")
+                            Icon(Icons.Default.ChevronRight, null, modifier = Modifier.size(18.dp))
+                        }
+                    }
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        ConverterShortcutCard("Image Converter", "JPEG • PNG • WEBP • Batch", Icons.Default.Image, Modifier.weight(1f)) {
+                            converterCategory = "Image"; selectedTab = 2
+                        }
+                        ConverterShortcutCard("PDF Studio", "Merge • Extract pages • Export", Icons.Default.PictureAsPdf, Modifier.weight(1f)) {
+                            converterCategory = "PDF"; selectedTab = 2
+                        }
+                    }
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        ConverterShortcutCard("Audio Converter", "Audio formats • AAC export", Icons.Default.AudioFile, Modifier.weight(1f)) {
+                            converterCategory = "Audio"; selectedTab = 2
+                        }
+                        ConverterShortcutCard("Video Converter", "H.264 • Resolution • Export", Icons.Default.Movie, Modifier.weight(1f)) {
+                            converterCategory = "Video"; selectedTab = 2
+                        }
+                    }
+                    ElevatedCard(
+                        modifier = Modifier.fillMaxWidth().clickable { converterCategory = "All"; selectedTab = 2 },
+                        colors = CardDefaults.elevatedCardColors(containerColor = Color(0xFF172B4D))
+                    ) {
+                        Row(Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Surface(shape = MaterialTheme.shapes.large, color = Color.White.copy(alpha = 0.12f), modifier = Modifier.size(44.dp)) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(Icons.Default.AutoAwesome, null, tint = Color.White, modifier = Modifier.size(24.dp))
+                                }
+                            }
+                            Spacer(Modifier.width(12.dp))
+                            Column(Modifier.weight(1f)) {
+                                Text("Open Converter Studio", color = Color.White, style = MaterialTheme.typography.titleMedium)
+                                Text("Batch processing, PDF tools and media conversion", color = Color.White.copy(alpha = 0.76f), style = MaterialTheme.typography.bodySmall)
+                            }
+                            Icon(Icons.Default.ArrowForward, null, tint = Color.White)
+                        }
+                    }
                 }
             } else {
                 Column(Modifier.fillMaxSize().padding(padding), verticalArrangement = Arrangement.spacedBy(0.dp)) {
