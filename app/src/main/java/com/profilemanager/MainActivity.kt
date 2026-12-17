@@ -10,6 +10,7 @@ import android.content.Intent
 import android.provider.Settings
 import android.widget.MediaController
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
@@ -25,6 +26,12 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items as gridItems
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
@@ -72,6 +79,11 @@ private fun ProFileManagerApp() {
     var activePane by remember { mutableStateOf(Pane.PHONE) }
     var selectedTab by remember { mutableStateOf(0) }
     var gridMode by remember { mutableStateOf(true) }
+    var viewStyle by remember { mutableStateOf("Medium icons") }
+    var sortBy by remember { mutableStateOf("Name") }
+    var sortAscending by remember { mutableStateOf(true) }
+    var showThumbnails by remember { mutableStateOf(true) }
+    var viewMenuExpanded by remember { mutableStateOf(false) }
     var search by remember { mutableStateOf("") }
     var searchExpanded by remember { mutableStateOf(false) }
     var clipboardRootUri by remember { mutableStateOf<Uri?>(null) }
@@ -293,6 +305,17 @@ private fun ProFileManagerApp() {
         }
     }
 
+    BackHandler(enabled = preview != null || selectedTab != 0 || searchExpanded || (if (activePane == Pane.PHONE) phone.stack.size > 1 else source.stack.size > 1) || drawerState.isOpen) {
+        when {
+            preview != null -> preview = null
+            drawerState.isOpen -> scope.launch { drawerState.close() }
+            selectedTab != 0 -> selectedTab = 0
+            searchExpanded -> { search = ""; searchExpanded = false }
+            activePane == Pane.PHONE && phone.stack.size > 1 -> scan(Pane.PHONE, phone.stack[phone.stack.lastIndex - 1], phone.root ?: phone.stack.first(), phone.stack.dropLast(1))
+            activePane == Pane.SOURCE && source.stack.size > 1 -> scan(Pane.SOURCE, source.stack[source.stack.lastIndex - 1], source.root ?: source.stack.first(), source.stack.dropLast(1))
+        }
+    }
+
     MaterialTheme(colorScheme = lightColorScheme(primary = Color(0xFF2475E8), secondary = Color(0xFF4C91F2), background = Color.White, surface = Color.White)) {
       ModalNavigationDrawer(
         drawerState = drawerState,
@@ -344,6 +367,20 @@ private fun ProFileManagerApp() {
                     actions = {
                       IconButton(onClick = { searchExpanded = !searchExpanded; if (!searchExpanded) search = "" }) { Icon(Icons.Default.Search, contentDescription = "Search") }
                       Box {
+                        IconButton(onClick = { viewMenuExpanded = true }) { Icon(Icons.Default.ViewComfy, contentDescription = "View options") }
+                        DropdownMenu(expanded = viewMenuExpanded, onDismissRequest = { viewMenuExpanded = false }) {
+                          listOf("Large icons", "Medium icons", "Small icons", "List", "Details").forEach { style ->
+                            DropdownMenuItem(text = { Text(style) }, onClick = { viewStyle = style; gridMode = style.endsWith("icons"); viewMenuExpanded = false })
+                          }
+                          HorizontalDivider()
+                          listOf("Name", "Type", "Size", "Modified").forEach { key ->
+                            DropdownMenuItem(text = { Text((if (sortBy == key) "✓ " else "") + "Sort by " + key) }, onClick = { sortBy = key; viewMenuExpanded = false })
+                          }
+                          DropdownMenuItem(text = { Text(if (sortAscending) "Ascending ↑" else "Descending ↓") }, onClick = { sortAscending = !sortAscending; viewMenuExpanded = false })
+                          DropdownMenuItem(text = { Text(if (showThumbnails) "Hide thumbnails" else "Show thumbnails") }, onClick = { showThumbnails = !showThumbnails; viewMenuExpanded = false })
+                        }
+                      }
+                      Box {
                         IconButton(onClick = { overflowExpanded = true }) { Icon(Icons.Default.MoreVert, contentDescription = "More") }
                         DropdownMenu(expanded = overflowExpanded, onDismissRequest = { overflowExpanded = false }) {
                           listOf("Local Storage", "USB / SD", "New", "Refresh", "View", "Windows", "File Analyzer", "Transfers").forEach { action ->
@@ -351,7 +388,7 @@ private fun ProFileManagerApp() {
                               overflowExpanded = false
                               when (action) {
                                 "Refresh" -> { val pane = if (activePane == Pane.PHONE) phone else source; pane.stack.lastOrNull()?.let { scan(activePane, it, pane.root ?: it, pane.stack) } }
-                                "View" -> gridMode = !gridMode
+                                "View" -> { viewMenuExpanded = true }
                                 "History", "Transfers" -> selectedTab = 1
                                 "USB / SD" -> { selectedTab = 0; activePane = Pane.SOURCE; if (source.root == null) sourcePicker.launch(null) }
                                 "Local Storage" -> { selectedTab = 0; activePane = Pane.PHONE; if (phone.root == null) requestAllFilesAccess() }
@@ -413,14 +450,14 @@ private fun ProFileManagerApp() {
                     }
                     if (landscape) {
                         Row(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            PaneBrowser("USB / SD", source, Pane.SOURCE, activePane == Pane.SOURCE, gridMode, search,
+                            PaneBrowser("USB / SD", source, Pane.SOURCE, activePane == Pane.SOURCE, viewStyle, search, sortBy, sortAscending, showThumbnails,
                                 onActivate = { activePane = Pane.SOURCE }, onOpen = { scan(Pane.SOURCE, it, source.root ?: it, source.stack + it) },
                                 onUp = { if (source.stack.size > 1) scan(Pane.SOURCE, source.stack[source.stack.lastIndex - 1], source.root!!, source.stack.dropLast(1)) },
                                 onCopy = { clipboard = it; clipboardRootUri = source.root?.uri; cutMode = false; message = "${it.size} item(s) copied" },
                                 onCut = { clipboard = it; clipboardRootUri = source.root?.uri; cutMode = true; message = "Cut selection staged for verified move." },
                                 onPreview = { preview = it }, onManage = { activePane = Pane.SOURCE; manageItem = it; renameText = it.name },
                                 modifier = Modifier.weight(1f))
-                            PaneBrowser("PHONE STORAGE", phone, Pane.PHONE, activePane == Pane.PHONE, gridMode, search,
+                            PaneBrowser("PHONE STORAGE", phone, Pane.PHONE, activePane == Pane.PHONE, viewStyle, search, sortBy, sortAscending, showThumbnails,
                                 onActivate = { activePane = Pane.PHONE }, onOpen = { scan(Pane.PHONE, it, phone.root ?: it, phone.stack + it) },
                                 onUp = { if (phone.stack.size > 1) scan(Pane.PHONE, phone.stack[phone.stack.lastIndex - 1], phone.root!!, phone.stack.dropLast(1)) },
                                 onCopy = { clipboard = it; clipboardRootUri = phone.root?.uri; cutMode = false }, onCut = { clipboard = it; clipboardRootUri = phone.root?.uri; cutMode = true },
@@ -428,7 +465,7 @@ private fun ProFileManagerApp() {
                         }
                     } else {
                         val pane = if (activePane == Pane.SOURCE) source else phone
-                        PaneBrowser(if (activePane == Pane.SOURCE) "USB / SD" else "PHONE STORAGE", pane, activePane, true, gridMode, search,
+                        PaneBrowser(if (activePane == Pane.SOURCE) "USB / SD" else "PHONE STORAGE", pane, activePane, true, viewStyle, search, sortBy, sortAscending, showThumbnails,
                             onActivate = {}, onOpen = { doc -> val p = if (activePane == Pane.SOURCE) source else phone; scan(activePane, doc, p.root ?: doc, p.stack + doc) },
                             onUp = { val p = if (activePane == Pane.SOURCE) source else phone; if (p.stack.size > 1) scan(activePane, p.stack[p.stack.lastIndex - 1], p.root!!, p.stack.dropLast(1)) },
                             onCopy = { clipboard = it; clipboardRootUri = pane.root?.uri; cutMode = false; message = "${it.size} item(s) copied" },
@@ -551,15 +588,29 @@ private fun ProFileManagerApp() {
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun PaneBrowser(
-    title: String, pane: PaneState, which: Pane, active: Boolean, grid: Boolean, search: String,
+    title: String, pane: PaneState, which: Pane, active: Boolean, viewStyle: String, search: String,
+    sortBy: String, sortAscending: Boolean, showThumbnails: Boolean,
     onActivate: () -> Unit, onOpen: (DocumentFile) -> Unit, onUp: () -> Unit,
     onCopy: (List<Uri>) -> Unit, onCut: (List<Uri>) -> Unit, onPreview: (BrowserItem) -> Unit,
     onManage: (BrowserItem) -> Unit = {}, modifier: Modifier = Modifier
 ) {
     var selected by remember(which, pane.stack.lastOrNull()?.uri?.toString()) { mutableStateOf(setOf<String>()) }
     var anchorIndex by remember(which, pane.stack.lastOrNull()?.uri?.toString()) { mutableIntStateOf(-1) }
-    val visible = pane.items.filter { it.name.contains(search, true) }
+    val filtered = pane.items.filter { it.name.contains(search, true) }
+    val comparator = when (sortBy) {
+        "Type" -> compareBy<BrowserItem> { it.doc.type ?: "application/octet-stream" }.thenBy { it.name.lowercase() }
+        "Size" -> compareBy<BrowserItem> { it.size }.thenBy { it.name.lowercase() }
+        "Modified" -> compareBy<BrowserItem> { it.modified }.thenBy { it.name.lowercase() }
+        else -> compareBy<BrowserItem> { it.name.lowercase() }
+    }
+    val visible = filtered.sortedWith(if (sortAscending) comparator else comparator.reversed())
     val selectedItems = visible.filter { it.doc.uri.toString() in selected }
+    val itemBounds = remember(which, pane.stack.lastOrNull()?.uri?.toString()) { mutableStateMapOf<String, Rect>() }
+    var gridBounds by remember(which, pane.stack.lastOrNull()?.uri?.toString()) { mutableStateOf(Rect.Zero) }
+    fun selectAt(point: Offset) {
+        val absolute = point + gridBounds.topLeft
+        itemBounds.entries.firstOrNull { it.value.contains(absolute) }?.key?.let { selected = selected + it }
+    }
     fun selectInterval() {
         val indices = visible.indices.filter { visible[it].doc.uri.toString() in selected }
         if (indices.isNotEmpty()) {
@@ -571,8 +622,10 @@ private fun PaneBrowser(
         if (pane.loading) LinearProgressIndicator(Modifier.fillMaxWidth())
         if (grid) {
             LazyVerticalGrid(
-                columns = GridCells.Fixed(4),
-                modifier = Modifier.weight(1f).fillMaxWidth(),
+                columns = GridCells.Fixed(when (viewStyle) { "Large icons" -> 3; "Small icons" -> 6; else -> 4 }),
+                modifier = Modifier.weight(1f).fillMaxWidth().onGloballyPositioned { gridBounds = it.boundsInRoot() }.pointerInput(visible, selected, gridBounds) {
+                    detectDragGesturesAfterLongPress(onDragStart = { point -> selectAt(point) }, onDrag = { change, _ -> selectAt(change.position); change.consume() })
+                },
                 contentPadding = PaddingValues(start = 8.dp, end = 8.dp, top = 12.dp, bottom = 16.dp),
                 verticalArrangement = Arrangement.spacedBy(18.dp),
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -582,6 +635,7 @@ private fun PaneBrowser(
                     val checked = item.doc.uri.toString() in selected
                     Column(
                         Modifier.fillMaxWidth()
+                            .onGloballyPositioned { itemBounds[item.doc.uri.toString()] = it.boundsInRoot() }
                             .background(if (checked) Color(0xFFE5EFFD) else Color.Transparent, MaterialTheme.shapes.medium)
                             .combinedClickable(
                                 onClick = {
@@ -598,11 +652,10 @@ private fun PaneBrowser(
                             .padding(horizontal = 2.dp, vertical = 8.dp),
                         horizontalAlignment = Alignment.CenterHorizontally
                     ) {
-                        Box(Modifier.size(84.dp), contentAlignment = Alignment.Center) {
-                            Icon(if (item.isDirectory) Icons.Default.Folder else Icons.Default.InsertDriveFile, null,
-                                modifier = Modifier.fillMaxSize(), tint = Color(0xFF78AEF5))
-                            if (checked) Icon(Icons.Default.CheckCircle, "Selected", tint = Color(0xFF2475E8),
-                                modifier = Modifier.align(Alignment.BottomEnd).size(22.dp))
+                        Box(Modifier.size(when (viewStyle) { "Large icons" -> 104.dp; "Small icons" -> 54.dp; else -> 80.dp }), contentAlignment = Alignment.Center) {
+                            if (!item.isDirectory && showThumbnails && item.doc.type?.startsWith("video/") == true) VideoFileThumbnail(item.doc.uri, Modifier.fillMaxSize())
+                            else Icon(if (item.isDirectory) Icons.Default.Folder else Icons.Default.InsertDriveFile, null, modifier = Modifier.fillMaxSize(), tint = Color(0xFF78AEF5))
+                            if (checked) Icon(Icons.Default.CheckCircle, "Selected", tint = Color(0xFF2475E8), modifier = Modifier.align(Alignment.BottomEnd).size(22.dp))
                         }
                         Text(item.name, maxLines = 2, overflow = TextOverflow.Ellipsis,
                             style = MaterialTheme.typography.bodyMedium, color = Color(0xFF30343B),
