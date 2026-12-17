@@ -379,7 +379,7 @@ internal fun MediaCenter(uri: android.net.Uri, fileName: String, fileSize: Long,
                             }
                             }
                             if (controlsLocked) {
-                                Surface(modifier = Modifier.align(Alignment.Center), color = Color.Black.copy(alpha = 0.55f), shape = MaterialTheme.shapes.extraLarge, onClick = { controlsLocked = false }) {
+                                Surface(modifier = Modifier.align(Alignment.CenterHorizontally), color = Color.Black.copy(alpha = 0.55f), shape = MaterialTheme.shapes.extraLarge, onClick = { controlsLocked = false }) {
                                     Row(Modifier.padding(horizontal = 16.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
                                         Icon(Icons.Default.Lock, null, tint = Color.White)
                                         Spacer(Modifier.width(8.dp))
