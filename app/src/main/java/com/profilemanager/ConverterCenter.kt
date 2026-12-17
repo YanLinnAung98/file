@@ -457,6 +457,11 @@ internal fun ConverterCenter(modifier: Modifier = Modifier, initialCategory: Str
                         Text(item.name, Modifier.weight(1f), maxLines = 1, style = MaterialTheme.typography.bodySmall)
                         IconButton(onClick = { openExport(context, item) }) { Icon(Icons.Default.Transform, "Open export") }
                         IconButton(onClick = { shareExport(context, item) }, enabled = Build.VERSION.SDK_INT >= 29) { Icon(Icons.Default.Share, "Share export") }
+                        IconButton(onClick = {
+                            val deleted = deleteConverterExport(context, item)
+                            exports = loadConverterExports(context)
+                            status = if (deleted) "Deleted ${item.name}." else "Could not delete ${item.name}; check file permissions."
+                        }) { Icon(Icons.Default.DeleteOutline, "Delete converted file", tint = MaterialTheme.colorScheme.error) }
                     }
                 }
                 if (exports.isNotEmpty()) {
@@ -521,6 +526,23 @@ private fun loadConverterExports(context: Context): List<ConverterExport> =
 
 private fun clearConverterExports(context: Context) {
     context.getSharedPreferences("converter_exports", Context.MODE_PRIVATE).edit().remove("items").apply()
+}
+
+private fun deleteConverterExport(context: Context, item: ConverterExport): Boolean {
+    val uri = Uri.parse(item.uri)
+    val deleted = runCatching {
+        when (uri.scheme) {
+            "content" -> context.contentResolver.delete(uri, null, null) > 0
+            "file" -> File(uri.path ?: return false).delete()
+            else -> false
+        }
+    }.getOrDefault(false)
+    if (deleted) {
+        val prefs = context.getSharedPreferences("converter_exports", Context.MODE_PRIVATE)
+        val remaining = loadConverterExports(context).filterNot { it.uri == item.uri }
+        prefs.edit().putString("items", remaining.joinToString("\\n") { "${it.name}|${it.uri}" }).apply()
+    }
+    return deleted
 }
 
 private fun openExport(context: Context, item: ConverterExport) {
