@@ -110,6 +110,7 @@ private fun ProFileManagerApp() {
     var sourceScanToken by remember { mutableIntStateOf(0) }
     var phoneScanToken by remember { mutableIntStateOf(0) }
     var layerShortcuts by remember { mutableStateOf<List<LayerShortcut>>(emptyList()) }
+    var activeLayerLabel by remember { mutableStateOf("") }
     var message by remember { mutableStateOf("Choose a USB/SD folder and an Internal Storage folder.") }
     var details by remember { mutableStateOf<TransferJob?>(null) }
     var manageItem by remember { mutableStateOf<BrowserItem?>(null) }
@@ -126,6 +127,7 @@ private fun ProFileManagerApp() {
         val currentPane = if (which == Pane.SOURCE) source else phone
         updatePane(which, currentPane.copy(root = root, stack = stack, loading = true))
         val shortcut = LayerShortcut(which, folder, root, stack.toList(), shortcutLabel)
+        activeLayerLabel = shortcutLabel
         layerShortcuts = (listOf(shortcut) + layerShortcuts.filterNot { it.pane == which && it.folder.uri == folder.uri && it.label == shortcutLabel }).take(8)
         scope.launch {
             val result = withContext(Dispatchers.IO) {
@@ -487,31 +489,33 @@ private fun ProFileManagerApp() {
                 val activeState = if (activePane == Pane.PHONE) phone else source
                 Column {
                     Surface(color = Color(0xFF2475E8), shadowElevation = 2.dp) {
-                        Row(
-                            Modifier.fillMaxWidth().height(48.dp).padding(horizontal = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
+                        Row(Modifier.fillMaxWidth().height(48.dp).padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                             IconButton(onClick = { scope.launch { drawerState.open() } }, modifier = Modifier.size(40.dp)) {
                                 Icon(Icons.Default.Menu, contentDescription = "Open navigation", tint = Color.White)
                             }
                             IconButton(onClick = {
-                                homeScreen = true
-                                selectedTab = 0
-                                categoryFilter = "All"
-                                search = ""
-                                searchExpanded = false
-                                preview = null
+                                homeScreen = true; selectedTab = 0; categoryFilter = "All"
+                                search = ""; searchExpanded = false; preview = null
                             }, modifier = Modifier.size(40.dp)) {
                                 Icon(Icons.Default.Home, contentDescription = "Home", tint = Color.White)
                             }
                             Text(
                                 if (selectedTab == 2) "Converter Center" else if (homeScreen) "Pro File Manager" else (activeState.stack.lastOrNull()?.name ?: if (activePane == Pane.PHONE) "Internal Storage" else "USB / SD"),
-                                modifier = Modifier.weight(1f),
-                                color = Color.White,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                style = MaterialTheme.typography.titleSmall
+                                modifier = Modifier.weight(1f), color = Color.White, maxLines = 1,
+                                overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleSmall
                             )
+                            if (!homeScreen && selectedTab == 0) {
+                                IconButton(onClick = {
+                                    val current = activeState.stack.lastOrNull() ?: activeState.root
+                                    if (current != null) {
+                                        val copies = layerShortcuts.count { it.pane == activePane && it.folder.uri == current.uri }
+                                        val label = (current.name ?: "Folder") + " (Copy " + (copies + 1) + ")"
+                                        scan(activePane, current, activeState.root ?: current, activeState.stack, label)
+                                    }
+                                }, modifier = Modifier.size(40.dp)) {
+                                    Icon(Icons.Default.Add, contentDescription = "Duplicate current layer", tint = Color.White)
+                                }
+                            }
                             IconButton(onClick = { searchExpanded = !searchExpanded; if (!searchExpanded) search = "" }, modifier = Modifier.size(40.dp)) {
                                 Icon(Icons.Default.Search, contentDescription = "Search", tint = Color.White)
                             }
@@ -553,53 +557,65 @@ private fun ProFileManagerApp() {
                     }
                     if (!homeScreen && selectedTab == 0) {
                         Surface(color = Color(0xFF185DB8)) {
-                            Row(
-                                Modifier.fillMaxWidth().height(38.dp).horizontalScroll(rememberScrollState()).padding(horizontal = 6.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(5.dp)
-                            ) {
-                                Surface(
-                                    color = Color.White.copy(alpha = 0.16f),
-                                    shape = MaterialTheme.shapes.small,
-                                    onClick = { activeState.root?.let { scan(activePane, it, it, listOf(it)) } }
-                                ) {
-                                    Row(Modifier.padding(horizontal = 9.dp, vertical = 5.dp), verticalAlignment = Alignment.CenterVertically) {
-                                        Icon(if (activePane == Pane.PHONE) Icons.Default.Smartphone else Icons.Default.Usb, null, tint = Color.White, modifier = Modifier.size(14.dp))
-                                        Spacer(Modifier.width(5.dp))
-                                        Text(if (activePane == Pane.PHONE) "Phone root" else "USB root", color = Color.White, style = MaterialTheme.typography.labelSmall)
-                                    }
+                            Column(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 3.dp)) {
+                                Row(Modifier.fillMaxWidth().height(25.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    Icon(if (activePane == Pane.PHONE) Icons.Default.Smartphone else Icons.Default.Usb, null, tint = Color.White.copy(alpha = 0.9f), modifier = Modifier.size(14.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(
+                                        (if (activePane == Pane.PHONE) "Phone" else "USB / SD") +
+                                            activeState.stack.joinToString(separator = "  ›  ", prefix = "  ›  ") { it.name ?: "Folder" },
+                                        color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                        style = MaterialTheme.typography.labelSmall, modifier = Modifier.weight(1f)
+                                    )
                                 }
-                                layerShortcuts.forEach { shortcut ->
-                                    Surface(
-                                        color = if (shortcut.pane == activePane && shortcut.folder.uri == activeState.stack.lastOrNull()?.uri) Color.White.copy(alpha = 0.28f) else Color.White.copy(alpha = 0.10f),
-                                        shape = MaterialTheme.shapes.small,
-                                        onClick = {
-                                            activePane = shortcut.pane
-                                            homeScreen = false
-                                            selectedTab = 0
-                                            categoryFilter = "All"
-                                            scan(shortcut.pane, shortcut.folder, shortcut.root, shortcut.stack, shortcut.label)
-                                        }
-                                    ) {
-                                        Row(Modifier.padding(horizontal = 9.dp, vertical = 5.dp), verticalAlignment = Alignment.CenterVertically) {
-                                            Icon(if (shortcut.pane == Pane.SOURCE) Icons.Default.Usb else Icons.Default.Folder, null, tint = Color.White, modifier = Modifier.size(13.dp))
-                                            Spacer(Modifier.width(4.dp))
-                                            Text(shortcut.label, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelSmall)
+                                Row(
+                                    Modifier.fillMaxWidth().height(34.dp).horizontalScroll(rememberScrollState()),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                ) {
+                                    layerShortcuts.forEach { shortcut ->
+                                        val selected = shortcut.pane == activePane && shortcut.label == activeLayerLabel
+                                        Row(
+                                            Modifier.background(
+                                                if (selected) Color.White.copy(alpha = 0.28f) else Color.White.copy(alpha = 0.10f),
+                                                MaterialTheme.shapes.small
+                                            ).padding(start = 8.dp, end = 2.dp),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Row(
+                                                Modifier.clickable {
+                                                    activePane = shortcut.pane
+                                                    activeLayerLabel = shortcut.label
+                                                    homeScreen = false; selectedTab = 0; categoryFilter = "All"
+                                                    scan(shortcut.pane, shortcut.folder, shortcut.root, shortcut.stack, shortcut.label)
+                                                }.padding(vertical = 5.dp),
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Icon(if (shortcut.pane == Pane.SOURCE) Icons.Default.Usb else Icons.Default.Folder, null, tint = Color.White, modifier = Modifier.size(13.dp))
+                                                Spacer(Modifier.width(4.dp))
+                                                Text(shortcut.label, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelSmall)
+                                            }
+                                            IconButton(
+                                                onClick = {
+                                                    if (layerShortcuts.size <= 1) {
+                                                        message = "At least one folder layer must remain open."
+                                                    } else {
+                                                        val remaining = layerShortcuts.filterNot { it == shortcut }
+                                                        layerShortcuts = remaining
+                                                        if (selected) {
+                                                            val next = remaining.first()
+                                                            activePane = next.pane
+                                                            activeLayerLabel = next.label
+                                                            scan(next.pane, next.folder, next.root, next.stack, next.label)
+                                                        }
+                                                    }
+                                                },
+                                                modifier = Modifier.size(25.dp)
+                                            ) {
+                                                Icon(Icons.Default.Close, contentDescription = "Close layer", tint = Color.White.copy(alpha = 0.9f), modifier = Modifier.size(14.dp))
+                                            }
                                         }
                                     }
-                                }
-                                IconButton(
-                                    onClick = {
-                                        val current = activeState.stack.lastOrNull() ?: activeState.root
-                                        if (current != null) {
-                                            val copies = layerShortcuts.count { it.pane == activePane && it.folder.uri == current.uri }
-                                            val label = (current.name ?: "Folder") + " (Copy " + (copies + 1) + ")"
-                                            scan(activePane, current, activeState.root ?: current, activeState.stack, label)
-                                        }
-                                    },
-                                    modifier = Modifier.size(32.dp)
-                                ) {
-                                    Icon(Icons.Default.Add, contentDescription = "Duplicate current layer", tint = Color.White)
                                 }
                             }
                         }
