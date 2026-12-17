@@ -545,64 +545,108 @@ private fun ProFileManagerApp() {
 private fun PaneBrowser(
     title: String, pane: PaneState, which: Pane, active: Boolean, grid: Boolean, search: String,
     onActivate: () -> Unit, onOpen: (DocumentFile) -> Unit, onUp: () -> Unit,
-    onCopy: (List<Uri>) -> Unit, onCut: (List<Uri>) -> Unit, onPreview: (BrowserItem) -> Unit, onManage: (BrowserItem) -> Unit = {}, modifier: Modifier = Modifier
+    onCopy: (List<Uri>) -> Unit, onCut: (List<Uri>) -> Unit, onPreview: (BrowserItem) -> Unit,
+    onManage: (BrowserItem) -> Unit = {}, modifier: Modifier = Modifier
 ) {
     var selected by remember(which, pane.stack.lastOrNull()?.uri?.toString()) { mutableStateOf(setOf<String>()) }
-    val selectedFiles = pane.items.filter { it.doc.uri.toString() in selected }
+    var anchorIndex by remember(which, pane.stack.lastOrNull()?.uri?.toString()) { mutableIntStateOf(-1) }
     val visible = pane.items.filter { it.name.contains(search, true) }
-    Card(modifier.fillMaxSize().clickable { onActivate() }, colors = CardDefaults.cardColors(containerColor = if (active) MaterialTheme.colorScheme.surfaceContainerHigh else MaterialTheme.colorScheme.surface)) {
-        Column(Modifier.fillMaxSize().padding(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(title, Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
-                IconButton(onClick = onUp, enabled = pane.stack.size > 1) { Icon(Icons.Default.ArrowUpward, "Up") }
+    val selectedItems = visible.filter { it.doc.uri.toString() in selected }
+    fun selectInterval() {
+        val indices = visible.indices.filter { visible[it].doc.uri.toString() in selected }
+        if (indices.isNotEmpty()) {
+            val range = (indices.minOrNull()!!..indices.maxOrNull()!!).map { visible[it].doc.uri.toString() }.toSet()
+            selected = selected + range
+        }
+    }
+    Column(modifier.fillMaxSize()) {
+        if (pane.loading) LinearProgressIndicator(Modifier.fillMaxWidth())
+        if (grid) {
+            LazyVerticalGrid(
+                columns = GridCells.Fixed(4),
+                modifier = Modifier.weight(1f).fillMaxWidth(),
+                contentPadding = PaddingValues(start = 8.dp, end = 8.dp, top = 12.dp, bottom = 16.dp),
+                verticalArrangement = Arrangement.spacedBy(18.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                gridItems(visible, key = { it.doc.uri.toString() }) { item ->
+                    val index = visible.indexOf(item)
+                    val checked = item.doc.uri.toString() in selected
+                    Column(
+                        Modifier.fillMaxWidth()
+                            .background(if (checked) Color(0xFFE5EFFD) else Color.Transparent, MaterialTheme.shapes.medium)
+                            .combinedClickable(
+                                onClick = {
+                                    if (selected.isNotEmpty()) {
+                                        selected = if (checked) selected - item.doc.uri.toString() else selected + item.doc.uri.toString()
+                                        anchorIndex = index
+                                    } else if (item.isDirectory) onOpen(item.doc) else onPreview(item)
+                                },
+                                onLongClick = {
+                                    selected = selected + item.doc.uri.toString()
+                                    anchorIndex = index
+                                }
+                            )
+                            .padding(horizontal = 2.dp, vertical = 8.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        Box(Modifier.size(84.dp), contentAlignment = Alignment.Center) {
+                            Icon(if (item.isDirectory) Icons.Default.Folder else Icons.Default.InsertDriveFile, null,
+                                modifier = Modifier.fillMaxSize(), tint = Color(0xFF78AEF5))
+                            if (checked) Icon(Icons.Default.CheckCircle, "Selected", tint = Color(0xFF2475E8),
+                                modifier = Modifier.align(Alignment.BottomEnd).size(22.dp))
+                        }
+                        Text(item.name, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                            style = MaterialTheme.typography.bodyMedium, color = Color(0xFF30343B),
+                            textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+                        if (!item.isDirectory) Text(formatBytes(item.size), style = MaterialTheme.typography.labelSmall, color = Color.Gray)
+                    }
+                }
             }
-            Text(pane.stack.joinToString(" / ") { it.name ?: "Root" }.ifBlank { "Select storage folder" }, style = MaterialTheme.typography.labelSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("${visible.size} items", Modifier.weight(1f), style = MaterialTheme.typography.labelSmall)
-                TextButton(onClick = { selected = visible.map { it.doc.uri.toString() }.toSet() }) { Text("All") }
-                TextButton(onClick = { selected = emptySet() }) { Text("None") }
-            }
-            if (pane.loading) LinearProgressIndicator(Modifier.fillMaxWidth())
-            if (grid) {
-                LazyVerticalGrid(columns = GridCells.Fixed(4), modifier = Modifier.weight(1f), contentPadding = PaddingValues(2.dp), verticalArrangement = Arrangement.spacedBy(4.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    gridItems(visible, key = { it.doc.uri.toString() }) { item ->
-                        val checked = item.doc.uri.toString() in selected
-                        Card(colors = CardDefaults.cardColors(containerColor = if (checked) Color(0xFFDCEBFF) else Color.Transparent), elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)) {
-                            Column(Modifier.fillMaxWidth().combinedClickable(onClick = {
+        } else {
+            LazyColumn(Modifier.weight(1f).fillMaxWidth(), contentPadding = PaddingValues(vertical = 4.dp)) {
+                items(visible, key = { it.doc.uri.toString() }) { item ->
+                    val index = visible.indexOf(item)
+                    val checked = item.doc.uri.toString() in selected
+                    Row(Modifier.fillMaxWidth()
+                        .background(if (checked) Color(0xFFE5EFFD) else Color.Transparent)
+                        .combinedClickable(
+                            onClick = {
                                 if (selected.isNotEmpty()) selected = if (checked) selected - item.doc.uri.toString() else selected + item.doc.uri.toString()
                                 else if (item.isDirectory) onOpen(item.doc) else onPreview(item)
-                            }, onLongClick = { selected = selected + item.doc.uri.toString(); onManage(item) }).padding(horizontal = 3.dp, vertical = 10.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                                Icon(if (item.isDirectory) Icons.Default.Folder else Icons.Default.InsertDriveFile, null, modifier = Modifier.size(if (item.isDirectory) 68.dp else 48.dp), tint = Color(0xFF78AEF5))
-                                Text(item.name, maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium, color = Color(0xFF30343B))
-                                if (!item.isDirectory) Text(formatBytes(item.size), style = MaterialTheme.typography.labelSmall)
-                            }
+                                anchorIndex = index
+                            },
+                            onLongClick = { selected = selected + item.doc.uri.toString(); anchorIndex = index }
+                        ).padding(horizontal = 14.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Icon(if (item.isDirectory) Icons.Default.Folder else Icons.Default.InsertDriveFile, null, tint = Color(0xFF78AEF5), modifier = Modifier.size(34.dp))
+                        Spacer(Modifier.width(12.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text(item.name, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            if (!item.isDirectory) Text(formatBytes(item.size), style = MaterialTheme.typography.labelSmall)
                         }
+                        if (checked) Icon(Icons.Default.CheckCircle, "Selected", tint = Color(0xFF2475E8))
                     }
-                }
-            } else {
-                LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                    items(visible, key = { it.doc.uri.toString() }) { item ->
-                        val checked = item.doc.uri.toString() in selected
-                        Row(Modifier.fillMaxWidth().clickable {
-                            if (item.isDirectory) onOpen(item.doc) else selected = if (checked) selected - item.doc.uri.toString() else selected + item.doc.uri.toString()
-                        }.padding(7.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Icon(if (item.isDirectory) Icons.Default.Folder else Icons.Default.InsertDriveFile, null, tint = MaterialTheme.colorScheme.primary)
-                            Spacer(Modifier.width(8.dp))
-                            Column(Modifier.weight(1f)) { Text(item.name, maxLines = 1, overflow = TextOverflow.Ellipsis); if (!item.isDirectory) Text(formatBytes(item.size), style = MaterialTheme.typography.labelSmall) }
-                            if (!item.isDirectory) {
-                                IconButton(onClick = { onPreview(item) }) { Icon(Icons.Default.PlayCircle, "Open inside app") }
-                                Checkbox(checked, { selected = if (it) selected + item.doc.uri.toString() else selected - item.doc.uri.toString() })
-                            }
-                            IconButton(onClick = { onManage(item) }) { Icon(Icons.Default.MoreVert, "Rename or delete") }
-                        }
-                        HorizontalDivider()
-                    }
+                    HorizontalDivider(color = Color(0xFFEDEDED))
                 }
             }
-            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                OutlinedButton(onClick = { onCopy(selectedFiles.map { it.doc.uri }) }, enabled = selectedFiles.isNotEmpty(), modifier = Modifier.weight(1f)) { Icon(Icons.Default.ContentCopy, null); Text("Copy") }
-                OutlinedButton(onClick = { onCut(selectedFiles.map { it.doc.uri }) }, enabled = selectedFiles.isNotEmpty(), modifier = Modifier.weight(1f)) { Icon(Icons.Default.ContentCut, null); Text("Cut") }
-                if (which == Pane.PHONE) Text(formatBytes(pane.items.filter { it.doc.uri.toString() in selected }.sumOf { it.size }), style = MaterialTheme.typography.labelSmall)
+        }
+        if (selected.isNotEmpty()) {
+            Surface(Modifier.fillMaxWidth(), color = Color(0xFFF4F5F8), shadowElevation = 8.dp) {
+                Column {
+                    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 4.dp, vertical = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically) {
+                        Text("${selected.size}", style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(horizontal = 8.dp))
+                        TextButton(onClick = { selected = visible.map { it.doc.uri.toString() }.toSet() }) { Icon(Icons.Default.SelectAll, null); Text("Select All") }
+                        TextButton(onClick = { selectInterval() }, enabled = selected.size > 1) { Icon(Icons.Default.SwapHoriz, null); Text("Interval") }
+                        TextButton(onClick = { selected = emptySet(); anchorIndex = -1 }) { Icon(Icons.Default.Close, null); Text("Cancel") }
+                    }
+                    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 4.dp, vertical = 3.dp),
+                        horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically) {
+                        TextButton(onClick = { onCopy(selectedItems.map { it.doc.uri }) }) { Icon(Icons.Default.ContentCopy, null); Text("Copy") }
+                        TextButton(onClick = { onCut(selectedItems.map { it.doc.uri }) }) { Icon(Icons.Default.ContentCut, null); Text("Cut") }
+                        TextButton(onClick = { selectedItems.lastOrNull()?.let(onManage) }) { Icon(Icons.Default.MoreVert, null); Text("More") }
+                    }
+                }
             }
         }
     }
