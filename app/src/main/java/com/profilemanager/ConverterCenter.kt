@@ -23,7 +23,7 @@ import androidx.media3.common.MimeTypes
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.transformer.EditedMediaItem
 import androidx.media3.transformer.Effects
-import androidx.media3.transformer.ScaleAndRotateTransformation
+import androidx.media3.effect.ScaleAndRotateTransformation
 import androidx.media3.transformer.Transformer
 import androidx.media3.transformer.Composition
 import androidx.media3.transformer.ExportResult
