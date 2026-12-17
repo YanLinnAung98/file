@@ -61,7 +61,7 @@ import kotlinx.coroutines.withContext
 import java.text.DecimalFormat
 import java.io.File
 
-private data class BrowserItem(val doc: DocumentFile, val isDirectory: Boolean, val size: Long, val modified: Long) {
+private data class BrowserItem(val doc: DocumentFile, val isDirectory: Boolean, val size: Long, val modified: Long, val mimeType: String? = null) {
     val name: String get() = doc.name ?: "Unnamed"
 }
 private data class PaneState(val root: DocumentFile? = null, val stack: List<DocumentFile> = emptyList(), val items: List<BrowserItem> = emptyList(), val loading: Boolean = false)
@@ -160,8 +160,13 @@ private fun ProFileManagerApp() {
                             args = arrayOf("application/%", "text/%", "application/pdf", "application/msword", "application/rtf", "application/vnd.oasis.opendocument.text")
                         }
                         "Downloads" -> {
-                            selection = "${MediaStore.Files.FileColumns.RELATIVE_PATH} LIKE ?"
-                            args = arrayOf("Download/%")
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                                selection = "${MediaStore.Files.FileColumns.RELATIVE_PATH} LIKE ?"
+                                args = arrayOf("Download/%")
+                            } else {
+                                selection = "${MediaStore.Files.FileColumns.DATA} LIKE ?"
+                                args = arrayOf(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS).absolutePath + "/%")
+                            }
                         }
                         else -> { selection = "1"; args = emptyArray() }
                     }
@@ -169,23 +174,26 @@ private fun ProFileManagerApp() {
                     context.contentResolver.query(collection, columns, selection, args, "${MediaStore.Files.FileColumns.DISPLAY_NAME} COLLATE NOCASE ASC")?.use { cursor ->
                         val idCol = cursor.getColumnIndexOrThrow(MediaStore.Files.FileColumns._ID)
                         val nameCol = cursor.getColumnIndexOrThrow(MediaStore.Files.FileColumns.DISPLAY_NAME)
+                        val mimeCol = cursor.getColumnIndexOrThrow(MediaStore.Files.FileColumns.MIME_TYPE)
                         val sizeCol = cursor.getColumnIndexOrThrow(MediaStore.Files.FileColumns.SIZE)
                         val modifiedCol = cursor.getColumnIndexOrThrow(MediaStore.Files.FileColumns.DATE_MODIFIED)
                         while (cursor.moveToNext()) {
                             if (cursor.isNull(nameCol)) continue
                             val uri = ContentUris.withAppendedId(collection, cursor.getLong(idCol))
                             val doc = DocumentFile.fromSingleUri(context, uri) ?: continue
-                            found += BrowserItem(doc, false, cursor.getLong(sizeCol).coerceAtLeast(0L), cursor.getLong(modifiedCol) * 1000L)
+                            val mime = if (cursor.isNull(mimeCol)) null else cursor.getString(mimeCol)
+                            found += BrowserItem(doc, false, cursor.getLong(sizeCol).coerceAtLeast(0L), cursor.getLong(modifiedCol) * 1000L, mime)
                         }
                     }
                     found
                 }
             }
             if (token != phoneScanToken) return@launch
-            val root = phone.root ?: DocumentFile.fromFile(Environment.getExternalStorageDirectory())
+            val root = DocumentFile.fromFile(Environment.getExternalStorageDirectory())
             phone = PaneState(root, listOf(root), result.getOrDefault(emptyList()), false)
+            categoryFilter = "All"
             activePane = Pane.PHONE
-            message = result.fold({ "\$category: ${it.size} files found" }, { "Cannot load \$category: ${it.message}" })
+            message = result.fold({ "$category: ${it.size} files found" }, { "Cannot load $category: ${it.message}" })
         }
     }
 
@@ -817,24 +825,26 @@ private fun PaneBrowser(
     var selected by remember(which, pane.stack.lastOrNull()?.uri?.toString()) { mutableStateOf(setOf<String>()) }
     var anchorIndex by remember(which, pane.stack.lastOrNull()?.uri?.toString()) { mutableIntStateOf(-1) }
     BackHandler(enabled = active && selected.isNotEmpty()) { selected = emptySet(); anchorIndex = -1 }
-    val filtered = pane.items.filter { item ->
-        val mime = item.doc.type.orEmpty().lowercase()
-        val matchesCategory = when (categoryFilter) {
-            "Video" -> mime.startsWith("video/")
-            "Images" -> mime.startsWith("image/")
-            "Documents" -> mime.startsWith("text/") || mime == "application/pdf" || mime.contains("document") || mime.contains("word") || mime.contains("spreadsheet") || mime.contains("presentation")
-            "Downloads" -> true
-            else -> true
+    val visible = remember(pane.items, search, categoryFilter, sortBy, sortAscending) {
+        val filtered = pane.items.filter { item ->
+            val mime = (item.mimeType ?: item.doc.type).orEmpty().lowercase()
+            val matchesCategory = when (categoryFilter) {
+                "Video" -> mime.startsWith("video/")
+                "Images" -> mime.startsWith("image/")
+                "Documents" -> mime.startsWith("text/") || mime == "application/pdf" || mime.contains("document") || mime.contains("word") || mime.contains("spreadsheet") || mime.contains("presentation")
+                "Downloads" -> true
+                else -> true
+            }
+            matchesCategory && item.name.contains(search, true)
         }
-        matchesCategory && item.name.contains(search, true)
+        val comparator = when (sortBy) {
+            "Type" -> compareBy<BrowserItem> { (it.mimeType ?: it.doc.type) ?: "application/octet-stream" }.thenBy { it.name.lowercase() }
+            "Size" -> compareBy<BrowserItem> { it.size }.thenBy { it.name.lowercase() }
+            "Modified" -> compareBy<BrowserItem> { it.modified }.thenBy { it.name.lowercase() }
+            else -> compareBy<BrowserItem> { it.name.lowercase() }
+        }
+        filtered.sortedWith(if (sortAscending) comparator else comparator.reversed())
     }
-    val comparator = when (sortBy) {
-        "Type" -> compareBy<BrowserItem> { it.doc.type ?: "application/octet-stream" }.thenBy { it.name.lowercase() }
-        "Size" -> compareBy<BrowserItem> { it.size }.thenBy { it.name.lowercase() }
-        "Modified" -> compareBy<BrowserItem> { it.modified }.thenBy { it.name.lowercase() }
-        else -> compareBy<BrowserItem> { it.name.lowercase() }
-    }
-    val visible = filtered.sortedWith(if (sortAscending) comparator else comparator.reversed())
     val selectedItems = visible.filter { it.doc.uri.toString() in selected }
     val itemBounds = remember(which, pane.stack.lastOrNull()?.uri?.toString()) { mutableStateMapOf<String, Rect>() }
     var gridBounds by remember(which, pane.stack.lastOrNull()?.uri?.toString()) { mutableStateOf(Rect.Zero) }
@@ -854,7 +864,7 @@ private fun PaneBrowser(
         if (viewStyle.endsWith("icons")) {
             LazyVerticalGrid(
                 columns = GridCells.Fixed(when (viewStyle) { "Large icons" -> 3; "Small icons" -> 6; else -> 4 }),
-                modifier = Modifier.weight(1f).fillMaxWidth().onGloballyPositioned { gridBounds = it.boundsInRoot() }.pointerInput(visible, selected, gridBounds) {
+                modifier = Modifier.weight(1f).fillMaxWidth().onGloballyPositioned { gridBounds = it.boundsInRoot() }.pointerInput(visible, gridBounds) {
                     detectDragGesturesAfterLongPress(onDragStart = { point -> selectAt(point) }, onDrag = { change, _ -> selectAt(change.position); change.consume() })
                 },
                 contentPadding = PaddingValues(start = 8.dp, end = 8.dp, top = 12.dp, bottom = 16.dp),
@@ -884,7 +894,7 @@ private fun PaneBrowser(
                         horizontalAlignment = Alignment.CenterHorizontally
                     ) {
                         Box(Modifier.size(when (viewStyle) { "Large icons" -> 104.dp; "Small icons" -> 54.dp; else -> 80.dp }), contentAlignment = Alignment.Center) {
-                            if (!item.isDirectory && showThumbnails && (item.doc.type?.startsWith("video/") == true || item.doc.type?.startsWith("image/") == true)) MediaFileThumbnail(item.doc.uri, Modifier.fillMaxSize(), item.doc.type.orEmpty())
+                            if (!item.isDirectory && showThumbnails && ((item.mimeType ?: item.doc.type)?.startsWith("video/") == true || (item.mimeType ?: item.doc.type)?.startsWith("image/") == true)) MediaFileThumbnail(item.doc.uri, Modifier.fillMaxSize(), (item.mimeType ?: item.doc.type).orEmpty())
                             else Icon(if (item.isDirectory) Icons.Default.Folder else Icons.Default.InsertDriveFile, null, modifier = Modifier.fillMaxSize(), tint = Color(0xFF78AEF5))
                             if (checked) Icon(Icons.Default.CheckCircle, "Selected", tint = Color(0xFF2475E8), modifier = Modifier.align(Alignment.BottomEnd).size(22.dp))
                         }
@@ -899,7 +909,7 @@ private fun PaneBrowser(
             LazyColumn(
                 Modifier.weight(1f).fillMaxWidth()
                     .onGloballyPositioned { gridBounds = it.boundsInRoot() }
-                    .pointerInput(visible, selected, gridBounds) {
+                    .pointerInput(visible, gridBounds) {
                         detectDragGesturesAfterLongPress(
                             onDragStart = { point -> selectAt(point) },
                             onDrag = { change, _ -> selectAt(change.position); change.consume() }
@@ -920,14 +930,14 @@ private fun PaneBrowser(
                             },
                             onLongClick = { selected = selected + item.doc.uri.toString(); anchorIndex = index }
                         ).padding(horizontal = 14.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-                        if (!item.isDirectory && showThumbnails && item.doc.type?.startsWith("video/") == true) MediaFileThumbnail(item.doc.uri, Modifier.size(52.dp), item.doc.type.orEmpty())
+                        if (!item.isDirectory && showThumbnails && (item.mimeType ?: item.doc.type)?.startsWith("video/") == true) MediaFileThumbnail(item.doc.uri, Modifier.size(52.dp), (item.mimeType ?: item.doc.type).orEmpty())
                         else Icon(if (item.isDirectory) Icons.Default.Folder else Icons.Default.InsertDriveFile, null, tint = Color(0xFF78AEF5), modifier = Modifier.size(34.dp))
                         Spacer(Modifier.width(12.dp))
                         Column(Modifier.weight(1f)) {
                             Text(item.name, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             if (!item.isDirectory) Text(formatBytes(item.size), style = MaterialTheme.typography.labelSmall)
                             if (viewStyle == "Details") {
-                                Text("Type: " + (item.doc.type ?: "Folder") + "  •  Size: " + formatBytes(item.size), style = MaterialTheme.typography.labelSmall, color = Color.Gray, maxLines = 1)
+                                Text("Type: " + ((item.mimeType ?: item.doc.type) ?: "Folder") + "  •  Size: " + formatBytes(item.size), style = MaterialTheme.typography.labelSmall, color = Color.Gray, maxLines = 1)
                                 Text("Modified: " + java.text.SimpleDateFormat("yyyy-MM-dd HH:mm", java.util.Locale.getDefault()).format(java.util.Date(item.modified)), style = MaterialTheme.typography.labelSmall, color = Color.Gray, maxLines = 1)
                             }
                         }
@@ -961,25 +971,40 @@ private fun PaneBrowser(
 
 
 
+private object ThumbnailMemoryCache {
+    private val cache = object : android.util.LruCache<String, Bitmap>(24 * 1024 * 1024) {
+        override fun sizeOf(key: String, value: Bitmap): Int = value.byteCount
+    }
+    fun get(key: String): Bitmap? = synchronized(cache) { cache.get(key) }
+    fun put(key: String, bitmap: Bitmap) { synchronized(cache) { cache.put(key, bitmap) } }
+}
+
 @Composable
 private fun MediaFileThumbnail(uri: Uri, modifier: Modifier = Modifier, mimeType: String = "") {
     val context = LocalContext.current
-    var bitmap by remember(uri) { mutableStateOf<Bitmap?>(null) }
-    LaunchedEffect(uri) {
-        bitmap = withContext(Dispatchers.IO) {
-            runCatching {
-                when {
-                    Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && uri.scheme == "content" ->
-                        context.contentResolver.loadThumbnail(uri, Size(320, 240), CancellationSignal())
-                    uri.scheme == "file" && mimeType.startsWith("image/") ->
-                        BitmapFactory.decodeFile(uri.path, BitmapFactory.Options().apply { inSampleSize = 4 })
-                    uri.scheme == "file" && mimeType.startsWith("video/") && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q ->
-                        ThumbnailUtils.createVideoThumbnail(File(uri.path ?: error("Missing path")), Size(320, 240), CancellationSignal())
-                    uri.scheme == "file" && mimeType.startsWith("video/") ->
-                        ThumbnailUtils.createVideoThumbnail(uri.path ?: error("Missing path"), MediaStore.Images.Thumbnails.MINI_KIND)
-                    else -> null
-                }
-            }.getOrNull()
+    val cacheKey = remember(uri) { uri.toString() }
+    var bitmap by remember(cacheKey) { mutableStateOf(ThumbnailMemoryCache.get(cacheKey)) }
+    LaunchedEffect(cacheKey, mimeType) {
+        if (bitmap == null) {
+            val loaded = withContext(Dispatchers.IO) {
+                runCatching {
+                    when {
+                        Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && uri.scheme == "content" ->
+                            context.contentResolver.loadThumbnail(uri, Size(320, 240), CancellationSignal())
+                        uri.scheme == "file" && mimeType.startsWith("image/") ->
+                            BitmapFactory.decodeFile(uri.path, BitmapFactory.Options().apply { inSampleSize = 4 })
+                        uri.scheme == "file" && mimeType.startsWith("video/") && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q ->
+                            ThumbnailUtils.createVideoThumbnail(File(uri.path ?: error("Missing path")), Size(320, 240), CancellationSignal())
+                        uri.scheme == "file" && mimeType.startsWith("video/") ->
+                            ThumbnailUtils.createVideoThumbnail(uri.path ?: error("Missing path"), MediaStore.Images.Thumbnails.MINI_KIND)
+                        else -> null
+                    }
+                }.getOrNull()
+            }
+            if (loaded != null) {
+                ThumbnailMemoryCache.put(cacheKey, loaded)
+                bitmap = loaded
+            }
         }
     }
     if (bitmap != null) {
