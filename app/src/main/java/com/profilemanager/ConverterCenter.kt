@@ -7,6 +7,7 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.Matrix
+import android.media.MediaMetadataRetriever
 import android.graphics.pdf.PdfDocument
 import android.graphics.pdf.PdfRenderer
 import android.net.Uri
@@ -17,6 +18,16 @@ import android.provider.MediaStore
 import android.provider.OpenableColumns
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.media3.common.MediaItem
+import androidx.media3.common.MimeTypes
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.transformer.EditedMediaItem
+import androidx.media3.transformer.Effects
+import androidx.media3.transformer.ScaleAndRotateTransformation
+import androidx.media3.transformer.Transformer
+import androidx.media3.transformer.Composition
+import androidx.media3.transformer.ExportResult
+import androidx.media3.transformer.ExportException
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -113,7 +124,7 @@ private suspend fun mergePdfDocuments(context: Context, sources: List<Uri>): Str
 
 private data class ConverterExport(val name: String, val uri: String)
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, UnstableApi::class)
 @Composable
 internal fun ConverterCenter(modifier: Modifier = Modifier, initialCategory: String = "All") {
     val context = LocalContext.current
@@ -136,6 +147,12 @@ internal fun ConverterCenter(modifier: Modifier = Modifier, initialCategory: Str
     var rotationDegrees by remember { mutableIntStateOf(0) }
     var flipHorizontal by remember { mutableStateOf(false) }
     var pdfPageRange by remember { mutableStateOf("1-3") }
+    var audioUri by remember { mutableStateOf<Uri?>(null) }
+    var audioName by remember { mutableStateOf<String?>(null) }
+    var videoUri by remember { mutableStateOf<Uri?>(null) }
+    var videoName by remember { mutableStateOf<String?>(null) }
+    var videoResolution by remember { mutableIntStateOf(1080) }
+    var activeTransformer by remember { mutableStateOf<Transformer?>(null) }
 
     fun runConversion(label: String, block: suspend () -> String) {
         if (working) return
@@ -274,6 +291,16 @@ internal fun ConverterCenter(modifier: Modifier = Modifier, initialCategory: Str
         batchPdfNames = uris.map { converterDisplayName(context, it) }
         if (uris.isNotEmpty()) status = "${uris.size} PDF files selected for merging."
     }
+    val audioPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        audioUri = uri
+        audioName = uri?.let { converterDisplayName(context, it) }
+        if (uri != null) { retainReadPermission(uri); status = "Audio ready: " + (audioName ?: "Selected audio") }
+    }
+    val videoPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        videoUri = uri
+        videoName = uri?.let { converterDisplayName(context, it) }
+        if (uri != null) { retainReadPermission(uri); status = "Video ready: " + (videoName ?: "Selected video") }
+    }
 
     Column(
         modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
@@ -376,16 +403,42 @@ internal fun ConverterCenter(modifier: Modifier = Modifier, initialCategory: Str
                 Button(onClick = { runConversion("Merge PDFs") { mergePdfDocuments(context, batchPdfUris) } }, enabled = batchPdfUris.size >= 2 && !working, modifier = Modifier.fillMaxWidth()) { Text("Merge & Export PDFs") }
             }
         }
-        if (selectedCategory == "All" || selectedCategory == "Audio" || selectedCategory == "Video") Card(Modifier.fillMaxWidth()) {
-            Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        if (selectedCategory == "All" || selectedCategory == "Audio") Card(Modifier.fillMaxWidth()) {
+            Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Icon(Icons.Default.AudioFile, null, tint = MaterialTheme.colorScheme.primary)
                     Spacer(Modifier.width(8.dp))
-                    Text(if (selectedCategory == "Video") "Video Converter" else if (selectedCategory == "Audio") "Audio Converter" else "Audio / Video Converter", style = MaterialTheme.typography.titleMedium)
+                    Text("Audio Converter", style = MaterialTheme.typography.titleMedium)
                     Spacer(Modifier.weight(1f))
-                    AssistChip(onClick = {}, enabled = false, label = { Text("Coming soon") })
+                    AssistChip(onClick = {}, enabled = false, label = { Text("AAC / M4A") })
                 }
-                Text(if (selectedCategory == "Audio") "Audio format conversion (MP3, AAC, WAV, FLAC) requires the dedicated codec engine, which is not integrated yet." else if (selectedCategory == "Video") "Video conversion (MP4, MKV, WEBM) with resolution, bitrate and audio controls requires the dedicated transcoding engine." else "Audio and video transcoding requires a dedicated codec engine. Conversion controls will only be enabled after integration; playback remains available in Media Player.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text("Convert supported audio files to AAC audio in an M4A container. Input support depends on Android's installed media decoders.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                if (audioUri == null) Text("No audio file selected.", style = MaterialTheme.typography.bodySmall)
+                else SelectedConverterFile(audioName ?: "Selected audio", "AUDIO • " + converterFileSize(context, audioUri!!), onRemove = { audioUri = null; audioName = null })
+                OutlinedButton(onClick = { audioPicker.launch(arrayOf("audio/*")) }, enabled = !working, modifier = Modifier.fillMaxWidth()) { Text(if (audioUri == null) "＋ Add Audio File" else "Replace Audio File") }
+                Button(onClick = { audioUri?.let { startMediaConversion(context, it, "audio", 1080, { working = it }, { status = it }, { exports = loadConverterExports(context) }, { activeTransformer = it }) } }, enabled = audioUri != null && !working, modifier = Modifier.fillMaxWidth()) { Text("Convert to AAC / M4A") }
+            }
+        }
+        if (selectedCategory == "All" || selectedCategory == "Video") Card(Modifier.fillMaxWidth()) {
+            Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Default.Movie, null, tint = MaterialTheme.colorScheme.primary)
+                    Spacer(Modifier.width(8.dp))
+                    Text("Video Converter", style = MaterialTheme.typography.titleMedium)
+                    Spacer(Modifier.weight(1f))
+                    AssistChip(onClick = {}, enabled = false, label = { Text("H.264 / MP4") })
+                }
+                Text("Transcode supported video files to H.264 MP4 with AAC audio where available. Hardware codec availability and source compatibility vary by device.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                if (videoUri == null) Text("No video file selected.", style = MaterialTheme.typography.bodySmall)
+                else SelectedConverterFile(videoName ?: "Selected video", "VIDEO • " + converterFileSize(context, videoUri!!), onRemove = { videoUri = null; videoName = null })
+                OutlinedButton(onClick = { videoPicker.launch(arrayOf("video/*")) }, enabled = !working, modifier = Modifier.fillMaxWidth()) { Text(if (videoUri == null) "＋ Add Video File" else "Replace Video File") }
+                Text("Maximum output resolution", style = MaterialTheme.typography.labelMedium)
+                SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
+                    listOf(1080, 720, 480).forEachIndexed { index, size ->
+                        SegmentedButton(selected = videoResolution == size, onClick = { videoResolution = size }, shape = SegmentedButtonDefaults.itemShape(index, 3), enabled = !working) { Text(size.toString() + "p") }
+                    }
+                }
+                Button(onClick = { videoUri?.let { startMediaConversion(context, it, "video", videoResolution, { working = it }, { status = it }, { exports = loadConverterExports(context) }, { activeTransformer = it }) } }, enabled = videoUri != null && !working, modifier = Modifier.fillMaxWidth()) { Text("Convert to H.264 MP4") }
             }
         }
         Card(Modifier.fillMaxWidth()) {
@@ -410,7 +463,12 @@ internal fun ConverterCenter(modifier: Modifier = Modifier, initialCategory: Str
                 }
             }
         }
-        if (working) LinearProgressIndicator(Modifier.fillMaxWidth())
+        if (working) {
+            LinearProgressIndicator(Modifier.fillMaxWidth())
+            TextButton(onClick = { activeTransformer?.cancel(); status = "Conversion cancelled."; working = false; activeTransformer = null }) {
+                Text("Cancel conversion")
+            }
+        }
         Text(status, style = MaterialTheme.typography.bodyMedium, color = if (status.startsWith("Conversion failed")) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant)
         Text("Original files are never overwritten. Exports are saved separately in the app's Converted folder.", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
@@ -482,6 +540,77 @@ private fun shareExport(context: Context, item: ConverterExport) {
     }
 }
 
+
+@OptIn(UnstableApi::class)
+private fun startMediaConversion(
+    context: Context,
+    source: Uri,
+    mode: String,
+    resolutionCap: Int,
+    setWorking: (Boolean) -> Unit,
+    setStatus: (String) -> Unit,
+    refreshExports: () -> Unit,
+    setTransformer: (Transformer?) -> Unit
+) {
+    val audioOnly = mode == "audio"
+    val extension = if (audioOnly) "m4a" else "mp4"
+    val mime = if (audioOnly) "audio/mp4" else "video/mp4"
+    val temp = File(context.cacheDir, "media_convert_" + System.currentTimeMillis() + "." + extension)
+    try {
+        val mediaItem = MediaItem.fromUri(source)
+        val editedBuilder = EditedMediaItem.Builder(mediaItem)
+        if (audioOnly) {
+            editedBuilder.setRemoveVideo(true)
+        } else {
+            val retriever = MediaMetadataRetriever()
+            var scale = 1f
+            try {
+                retriever.setDataSource(context, source)
+                val width = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull() ?: 0
+                val height = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull() ?: 0
+                val largest = maxOf(width, height)
+                if (largest > 0 && largest > resolutionCap) scale = resolutionCap.toFloat() / largest.toFloat()
+            } finally { retriever.release() }
+            if (scale < 1f) {
+                val effect = ScaleAndRotateTransformation.Builder().setScale(scale, scale).build()
+                editedBuilder.setEffects(Effects(emptyList(), listOf(effect)))
+            }
+        }
+        val listener = object : Transformer.Listener {
+            override fun onCompleted(composition: Composition, exportResult: ExportResult) {
+                runCatching {
+                    val sourceName = converterDisplayName(context, source)
+                    val outputName = sourceName.substringBeforeLast('.', sourceName) + "_converted." + extension
+                    saveToConverterFolder(context, outputName, mime) { output -> temp.inputStream().use { it.copyTo(output) } }
+                    setStatus("✓ Exported " + outputName + " to Downloads/Pro File Manager/Converted.")
+                }.onFailure { setStatus("Conversion completed but export failed: " + (it.message ?: "Unable to save output")) }
+                temp.delete()
+                refreshExports()
+                setWorking(false)
+                setTransformer(null)
+            }
+
+            override fun onError(composition: Composition, exportResult: ExportResult, exportException: ExportException) {
+                temp.delete()
+                setStatus("Media conversion failed: " + (exportException.message ?: "Unsupported or damaged media"))
+                setWorking(false)
+                setTransformer(null)
+            }
+        }
+        val builder = Transformer.Builder(context).setAudioMimeType(MimeTypes.AUDIO_AAC).addListener(listener)
+        if (!audioOnly) builder.setVideoMimeType(MimeTypes.VIDEO_H264)
+        val transformer = builder.build()
+        setTransformer(transformer)
+        setWorking(true)
+        setStatus(if (audioOnly) "Converting audio to AAC / M4A…" else "Transcoding video to H.264 MP4…")
+        transformer.start(editedBuilder.build(), temp.absolutePath)
+    } catch (error: Throwable) {
+        temp.delete()
+        setTransformer(null)
+        setWorking(false)
+        setStatus("Cannot start media conversion: " + (error.message ?: error.javaClass.simpleName))
+    }
+}
 
 private fun transformConverterImage(source: Bitmap, rotationDegrees: Int, flipHorizontal: Boolean): Bitmap {
     if (rotationDegrees == 0 && !flipHorizontal) return source
