@@ -158,6 +158,7 @@ internal fun ConverterCenter(modifier: Modifier = Modifier, initialCategory: Str
     var videoName by remember { mutableStateOf<String?>(null) }
     var videoResolution by remember { mutableIntStateOf(converterSettings.getInt("video_resolution", 1080).let { if (it in setOf(480, 720, 1080)) it else 1080 }) }
     var activeTransformer by remember { mutableStateOf<Transformer?>(null) }
+    var activeMediaCancel by remember { mutableStateOf<(() -> Unit)?>(null) }
     var mediaProgress by remember { mutableFloatStateOf(0f) }
 
     fun runConversion(label: String, block: suspend () -> String) {
@@ -381,7 +382,7 @@ internal fun ConverterCenter(modifier: Modifier = Modifier, initialCategory: Str
                     LinearProgressIndicator(progress = { mediaProgress.coerceIn(0f, 1f) }, modifier = Modifier.fillMaxWidth())
                     Text("${(mediaProgress * 100).toInt()}%", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     if (activeTransformer != null) {
-                        TextButton(onClick = { activeTransformer?.cancel(); status = "Conversion cancelled. Temporary output will be discarded."; working = false; activeTransformer = null; mediaProgress = 0f }) {
+                        TextButton(onClick = { activeMediaCancel?.invoke() ?: activeTransformer?.cancel() }) {
                             Text("Cancel conversion")
                         }
                     }
@@ -486,7 +487,7 @@ internal fun ConverterCenter(modifier: Modifier = Modifier, initialCategory: Str
                 if (audioUri == null) Text("No audio file selected.", style = MaterialTheme.typography.bodySmall)
                 else SelectedConverterFile(audioName ?: "Selected audio", "AUDIO • " + converterFileSize(context, audioUri!!), onRemove = { audioUri = null; audioName = null })
                 OutlinedButton(onClick = { audioPicker.launch(arrayOf("audio/*")) }, enabled = !working, modifier = Modifier.fillMaxWidth()) { Text(if (audioUri == null) "＋ Add Audio File" else "Replace Audio File") }
-                Button(onClick = { audioUri?.let { startMediaConversion(context, scope, it, "audio", 1080, { working = it }, { status = it }, { exports = loadConverterExports(context) }, { activeTransformer = it }, { mediaProgress = it }) } }, enabled = audioUri != null && !working, modifier = Modifier.fillMaxWidth()) { Text("Convert to AAC / M4A") }
+                Button(onClick = { audioUri?.let { startMediaConversion(context, scope, it, "audio", 1080, { working = it }, { status = it }, { exports = loadConverterExports(context) }, { activeTransformer = it }, { mediaProgress = it }, { activeMediaCancel = it }) } }, enabled = audioUri != null && !working, modifier = Modifier.fillMaxWidth()) { Text("Convert to AAC / M4A") }
             }
         }
         if (selectedCategory == "All" || selectedCategory == "Video") ElevatedCard(Modifier.fillMaxWidth()) {
@@ -637,13 +638,15 @@ private fun startMediaConversion(
     setStatus: (String) -> Unit,
     refreshExports: () -> Unit,
     setTransformer: (Transformer?) -> Unit,
-    setProgress: (Float) -> Unit
+    setProgress: (Float) -> Unit,
+    setCancel: ((() -> Unit)?) -> Unit
 ) {
     val audioOnly = mode == "audio"
     val extension = if (audioOnly) "m4a" else "mp4"
     val mime = if (audioOnly) "audio/mp4" else "video/mp4"
     val temp = File(context.cacheDir, "media_convert_" + System.currentTimeMillis() + "." + extension)
     val conversionFinished = java.util.concurrent.atomic.AtomicBoolean(false)
+    val conversionCancelled = java.util.concurrent.atomic.AtomicBoolean(false)
     try {
         val mediaItem = MediaItem.fromUri(source)
         val editedBuilder = EditedMediaItem.Builder(mediaItem)
@@ -667,6 +670,15 @@ private fun startMediaConversion(
         val listener = object : Transformer.Listener {
             override fun onCompleted(composition: Composition, exportResult: ExportResult) {
                 conversionFinished.set(true)
+                if (conversionCancelled.get()) {
+                    temp.delete()
+                    setProgress(0f)
+                    setStatus("Conversion cancelled. Temporary output discarded.")
+                    setWorking(false)
+                    setTransformer(null)
+                    setCancel(null)
+                    return
+                }
                 scope.launch {
                     val saveResult = runCatching {
                         withContext(Dispatchers.IO) {
@@ -685,6 +697,7 @@ private fun startMediaConversion(
                     refreshExports()
                     setWorking(false)
                     setTransformer(null)
+                    setCancel(null)
                 }
             }
 
@@ -692,15 +705,28 @@ private fun startMediaConversion(
                 conversionFinished.set(true)
                 temp.delete()
                 setProgress(0f)
-                setStatus("Media conversion failed: " + (exportException.message ?: "Unsupported or damaged media"))
+                setStatus(if (conversionCancelled.get()) "Conversion cancelled. Temporary output discarded." else "Media conversion failed: " + (exportException.message ?: "Unsupported or damaged media"))
                 setWorking(false)
                 setTransformer(null)
+                setCancel(null)
             }
         }
         val builder = Transformer.Builder(context).setAudioMimeType(MimeTypes.AUDIO_AAC).addListener(listener)
         if (!audioOnly) builder.setVideoMimeType(MimeTypes.VIDEO_H264)
         val transformer = builder.build()
         setTransformer(transformer)
+        setCancel {
+            if (conversionCancelled.compareAndSet(false, true)) {
+                conversionFinished.set(true)
+                runCatching { transformer.cancel() }
+                temp.delete()
+                setProgress(0f)
+                setStatus("Conversion cancelled. Temporary output discarded.")
+                setWorking(false)
+                setTransformer(null)
+                setCancel(null)
+            }
+        }
         setProgress(0f)
         setWorking(true)
         setStatus(if (audioOnly) "Converting audio to AAC / M4A…" else "Transcoding video to H.264 MP4…")
@@ -718,6 +744,7 @@ private fun startMediaConversion(
         conversionFinished.set(true)
         temp.delete()
         setTransformer(null)
+        setCancel(null)
         setProgress(0f)
         setWorking(false)
         setStatus("Cannot start media conversion: " + (error.message ?: error.javaClass.simpleName))
