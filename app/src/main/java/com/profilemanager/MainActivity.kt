@@ -1163,6 +1163,12 @@ private fun PaneBrowser(
         if (selected.isNotEmpty()) {
             Surface(Modifier.fillMaxWidth(), color = Color(0xFFF4F5F8), shadowElevation = 8.dp) {
                 Column {
+                    Text(
+                        "${selectedItems.size} visible selected • ${formatBytes(selectedItems.filterNot { it.isDirectory }.sumOf { it.size })} total files",
+                        Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 3.dp),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Color(0xFF536174)
+                    )
                     Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 4.dp, vertical = 2.dp),
                         verticalAlignment = Alignment.CenterVertically) {
                         Text("${selected.size}", style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(horizontal = 8.dp))
