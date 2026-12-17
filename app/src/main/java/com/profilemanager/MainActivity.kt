@@ -438,7 +438,9 @@ private fun ProFileManagerApp() {
                 for (index in 0 until array.length()) {
                     val item = array.optJSONObject(index) ?: continue
                     val rootUri = Uri.parse(item.optString("rootUri"))
-                    val root = if (rootUri.scheme == "file") DocumentFile.fromFile(File(rootUri.path ?: continue))
+                    val rootPath = rootUri.path
+                    if (rootUri.scheme == "file" && rootPath.isNullOrBlank()) continue
+                    val root = if (rootUri.scheme == "file") DocumentFile.fromFile(File(rootPath!!))
                         else DocumentFile.fromTreeUri(context, rootUri)
                     if (root == null || !root.exists()) continue
                     val stack = resolveStack(root, stringArray(item.optJSONArray("stack") ?: JSONArray())) ?: continue
