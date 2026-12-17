@@ -663,8 +663,10 @@ private fun startMediaConversion(
                 editedBuilder.setEffects(Effects(emptyList(), listOf(effect)))
             }
         }
+        val conversionFinished = java.util.concurrent.atomic.AtomicBoolean(false)
         val listener = object : Transformer.Listener {
             override fun onCompleted(composition: Composition, exportResult: ExportResult) {
+                conversionFinished.set(true)
                 scope.launch {
                     val saveResult = runCatching {
                         withContext(Dispatchers.IO) {
@@ -687,6 +689,7 @@ private fun startMediaConversion(
             }
 
             override fun onError(composition: Composition, exportResult: ExportResult, exportException: ExportException) {
+                conversionFinished.set(true)
                 temp.delete()
                 setProgress(0f)
                 setStatus("Media conversion failed: " + (exportException.message ?: "Unsupported or damaged media"))
@@ -704,15 +707,15 @@ private fun startMediaConversion(
         transformer.start(editedBuilder.build(), temp.absolutePath)
         scope.launch {
             val progressHolder = androidx.media3.transformer.ProgressHolder()
-            while (true) {
+            while (!conversionFinished.get()) {
                 kotlinx.coroutines.delay(400)
                 if (runCatching { transformer.getProgress(progressHolder) }.getOrDefault(Transformer.PROGRESS_STATE_NOT_STARTED) == Transformer.PROGRESS_STATE_AVAILABLE) {
                     setProgress(progressHolder.progress.coerceIn(0, 100) / 100f)
                 }
-                if (runCatching { !transformer.isStarted }.getOrDefault(true)) break
             }
         }
     } catch (error: Throwable) {
+        conversionFinished.set(true)
         temp.delete()
         setTransformer(null)
         setProgress(0f)
