@@ -377,7 +377,7 @@ private fun ProFileManagerApp() {
                         .onFailure { message = "Cannot open All files access settings. Use Choose Folder for limited access." }
                 }
             }
-            !restoredPagesFound && Build.VERSION.SDK_INT <= Build.VERSION_CODES.P -> {
+            Build.VERSION.SDK_INT <= Build.VERSION_CODES.P -> {
                 val required = arrayOf(android.Manifest.permission.READ_EXTERNAL_STORAGE, android.Manifest.permission.WRITE_EXTERNAL_STORAGE)
                 if (required.all { context.checkSelfPermission(it) == android.content.pm.PackageManager.PERMISSION_GRANTED }) {
                     openInternalRoot()
@@ -471,7 +471,7 @@ private fun ProFileManagerApp() {
         pagesRestored = true
         when {
             !restoredPagesFound && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && Environment.isExternalStorageManager() -> openInternalRoot()
-            Build.VERSION.SDK_INT <= Build.VERSION_CODES.P -> {
+            !restoredPagesFound && Build.VERSION.SDK_INT <= Build.VERSION_CODES.P -> {
                 val granted = context.checkSelfPermission(android.Manifest.permission.READ_EXTERNAL_STORAGE) == android.content.pm.PackageManager.PERMISSION_GRANTED &&
                     context.checkSelfPermission(android.Manifest.permission.WRITE_EXTERNAL_STORAGE) == android.content.pm.PackageManager.PERMISSION_GRANTED
                 if (granted) openInternalRoot()
