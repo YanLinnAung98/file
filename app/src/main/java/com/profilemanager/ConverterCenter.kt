@@ -199,6 +199,35 @@ internal fun ConverterCenter(modifier: Modifier = Modifier, initialCategory: Str
         }
     }
 
+    fun exportBatchImagesInternally(format: String) {
+        if (batchImages.isEmpty()) return
+        val ext = format.lowercase()
+        val mime = when (format) { "JPEG" -> "image/jpeg"; "PNG" -> "image/png"; else -> "image/webp" }
+        runConversion("Batch image conversion") {
+            if (batchImages.size > 100) throw IOException("For reliability, convert no more than 100 images per batch.")
+            var completed = 0
+            batchImages.forEachIndexed { index, source ->
+                val original = decodeScaledBitmap(context, source, maxImageDimension)
+                val bitmap = transformConverterImage(original, rotationDegrees, flipHorizontal)
+                try {
+                    val name = "batch_${System.currentTimeMillis()}_${index + 1}.$ext"
+                    saveToConverterFolder(context, name, mime) { output ->
+                        val compression = when (format) { "JPEG" -> Bitmap.CompressFormat.JPEG; "PNG" -> Bitmap.CompressFormat.PNG; else -> Bitmap.CompressFormat.WEBP }
+                        @Suppress("DEPRECATION")
+                        if (!bitmap.compress(compression, if (format == "JPEG" || format == "WEBP") jpegQuality.toInt() else 100, output)) {
+                            throw IOException("$format encoder failed for image ${index + 1}")
+                        }
+                    }
+                    completed++
+                } finally {
+                    if (bitmap !== original) bitmap.recycle()
+                    original.recycle()
+                }
+            }
+            "Converted $completed images to $format. Files saved in Downloads/Pro File Manager/Converted."
+        }
+    }
+
     fun exportImagePdfInternally() {
         val source = imageUri ?: return
         runConversion("Image to PDF") {
@@ -398,7 +427,8 @@ internal fun ConverterCenter(modifier: Modifier = Modifier, initialCategory: Str
                 Text("Batch conversion", style = MaterialTheme.typography.titleSmall)
                 Text(if (batchImages.isEmpty()) "Select multiple images and combine them into one PDF." else "${batchImages.size} images ready: ${batchImageNames.take(3).joinToString(", ")}${if (batchImages.size > 3) " +${batchImages.size - 3} more" else ""}", style = MaterialTheme.typography.bodySmall)
                 OutlinedButton(onClick = { batchPicker.launch(arrayOf("image/*")) }, enabled = !working, modifier = Modifier.fillMaxWidth()) { Text("＋ Add Multiple Images") }
-                Button(onClick = { exportBatchPdfInternally() }, enabled = batchImages.isNotEmpty() && !working, modifier = Modifier.fillMaxWidth()) { Text("Combine Images into PDF") }
+                Button(onClick = { exportBatchImagesInternally(imageFormat) }, enabled = batchImages.isNotEmpty() && !working, modifier = Modifier.fillMaxWidth()) { Text("Convert All to $imageFormat") }
+                OutlinedButton(onClick = { exportBatchPdfInternally() }, enabled = batchImages.isNotEmpty() && !working, modifier = Modifier.fillMaxWidth()) { Text("Combine Images into PDF") }
             }
         }
         if (selectedCategory == "All" || selectedCategory == "PDF") ElevatedCard(Modifier.fillMaxWidth()) {
