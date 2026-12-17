@@ -440,10 +440,11 @@ private fun ProFileManagerApp() {
             return
         }
         val items = clipboard.toList()
+        val sourceRootUri = clipboardRootUri
         val move = cutMode
         scope.launch {
             val files = withContext(Dispatchers.IO) {
-                items.flatMap { uri -> runCatching { collectFolderTransferFiles(context, clipboardRootUri, uri) }.getOrDefault(emptyList()) }
+                items.flatMap { uri -> runCatching { collectFolderTransferFiles(context, sourceRootUri, uri) }.getOrDefault(emptyList()) }
             }
             if (files.isEmpty()) {
                 message = "The selected source files are no longer available. Reconnect the drive and select them again."
@@ -471,11 +472,15 @@ private fun ProFileManagerApp() {
                     TransferQueue.enqueue(context, file.uri, destinationTreeUri, destinationPath + file.relativePath, file.name, file.size, moveAfterCopy = move)
                 }.onSuccess { added++ }
             }
-            message = "$added file(s) queued to ${if (which == Pane.SOURCE) "USB / SD" else "Phone Storage"}. Folder structure is preserved; SHA-256 verification runs before finalizing."
-            clipboard = emptyList()
-            clipboardRootUri = null
-            cutMode = false
-            if (move) message += " Source files will be deleted only after verified copy completes."
+            if (added > 0) {
+                message = "$added file(s) queued to ${if (which == Pane.SOURCE) "USB / SD" else "Phone Storage"}. Folder structure is preserved; SHA-256 verification runs before finalizing."
+                clipboard = emptyList()
+                clipboardRootUri = null
+                cutMode = false
+                if (move) message += " Source files will be deleted only after verified copy completes."
+            } else {
+                message = "Could not queue the transfer. Clipboard is preserved; check destination permissions and try again."
+            }
             history = TransferQueue.all(context)
         }
     }
