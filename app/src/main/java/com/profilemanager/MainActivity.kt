@@ -903,7 +903,6 @@ private fun MediaFileThumbnail(uri: Uri, modifier: Modifier = Modifier, mimeType
                     uri.scheme == "file" && mimeType.startsWith("video/") && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q ->
                         ThumbnailUtils.createVideoThumbnail(File(uri.path ?: error("Missing path")), Size(320, 240), CancellationSignal())
                     uri.scheme == "file" && mimeType.startsWith("video/") ->
-                        @Suppress("DEPRECATION")
                         ThumbnailUtils.createVideoThumbnail(uri.path ?: error("Missing path"), MediaStore.Images.Thumbnails.MINI_KIND)
                     else -> null
                 }
