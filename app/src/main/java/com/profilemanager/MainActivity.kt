@@ -69,6 +69,7 @@ private data class BrowserItem(val doc: DocumentFile, val isDirectory: Boolean, 
 }
 private data class PaneState(val root: DocumentFile? = null, val stack: List<DocumentFile> = emptyList(), val items: List<BrowserItem> = emptyList(), val loading: Boolean = false)
 private enum class Pane { SOURCE, PHONE }
+private data class LayerShortcut(val pane: Pane, val folder: DocumentFile, val root: DocumentFile, val stack: List<DocumentFile>, val label: String)
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -108,6 +109,7 @@ private fun ProFileManagerApp() {
     var freeBytes by remember { mutableLongStateOf(runCatching { StatFs(Environment.getDataDirectory().absolutePath).availableBytes }.getOrDefault(0L)) }
     var sourceScanToken by remember { mutableIntStateOf(0) }
     var phoneScanToken by remember { mutableIntStateOf(0) }
+    var layerShortcuts by remember { mutableStateOf<List<LayerShortcut>>(emptyList()) }
     var message by remember { mutableStateOf("Choose a USB/SD folder and an Internal Storage folder.") }
     var details by remember { mutableStateOf<TransferJob?>(null) }
     var manageItem by remember { mutableStateOf<BrowserItem?>(null) }
@@ -123,6 +125,8 @@ private fun ProFileManagerApp() {
         val token = if (which == Pane.SOURCE) ++sourceScanToken else ++phoneScanToken
         val currentPane = if (which == Pane.SOURCE) source else phone
         updatePane(which, currentPane.copy(root = root, stack = stack, loading = true))
+        val shortcut = LayerShortcut(which, folder, root, stack.toList(), folder.name ?: "Folder")
+        layerShortcuts = (listOf(shortcut) + layerShortcuts.filterNot { it.pane == which && it.folder.uri == folder.uri }).take(6)
         scope.launch {
             val result = withContext(Dispatchers.IO) {
                 runCatching {
@@ -211,7 +215,7 @@ private fun ProFileManagerApp() {
         ActivityResultContracts.RequestPermission()
     ) { granted ->
         if (granted) scanCategory(categoryFilter)
-        else message = "Media and file access permission was denied."
+        else { message = "Media and file access permission was denied."; homeScreen = true; phone = phone.copy(loading = false) }
     }
 
     val legacyStoragePermissionLauncher = rememberLauncherForActivityResult(
@@ -248,6 +252,8 @@ private fun ProFileManagerApp() {
             message = "Internal Shared Storage access granted."
         } else {
             message = "All files access was not granted. Internal storage browsing remains limited."
+            homeScreen = true
+            phone = phone.copy(loading = false)
         }
     }
     val phonePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
@@ -466,11 +472,19 @@ private fun ProFileManagerApp() {
         Scaffold(
             topBar = {
                 TopAppBar(
-                    navigationIcon = { IconButton(onClick = { homeScreen = true; scope.launch { drawerState.open() } }) { Icon(Icons.Default.Menu, contentDescription = "Open navigation") } },
+                    navigationIcon = { IconButton(onClick = { scope.launch { drawerState.open() } }) { Icon(Icons.Default.Menu, contentDescription = "Open navigation") } },
                     title = {
                       val activeState = if (activePane == Pane.PHONE) phone else source
                       Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        IconButton(onClick = { activeState.root?.let { scan(activePane, it, it, listOf(it)) } }) { Icon(Icons.Default.Home, contentDescription = "Storage root", tint = Color.White) }
+                        IconButton(onClick = {
+                            homeScreen = true
+                            selectedTab = 0
+                            categoryFilter = "All"
+                            search = ""
+                            searchExpanded = false
+                            preview = null
+                        }) { Icon(Icons.Default.Home, contentDescription = "Home", tint = Color.White) }
+                        IconButton(onClick = { activeState.root?.let { scan(activePane, it, it, listOf(it)) } }) { Icon(Icons.Default.Folder, contentDescription = "Storage root", tint = Color.White) }
                         activeState.stack.forEachIndexed { index, folder ->
                           Surface(color = if (index == activeState.stack.lastIndex) Color.White.copy(alpha = 0.22f) else Color.Transparent,
                             shape = MaterialTheme.shapes.large, onClick = { activeState.root?.let { root -> scan(activePane, folder, root, activeState.stack.take(index + 1)) } }) {
@@ -479,6 +493,23 @@ private fun ProFileManagerApp() {
                           if (index < activeState.stack.lastIndex) Icon(Icons.Default.ChevronRight, null, tint = Color.White.copy(alpha = 0.8f), modifier = Modifier.size(16.dp))
                         }
                         if (activeState.stack.isEmpty()) Text(if (activePane == Pane.PHONE) "Internal Storage" else "USB / SD", color = Color.White)
+                        if (layerShortcuts.isNotEmpty()) {
+                          Icon(Icons.Default.FiberManualRecord, null, tint = Color.White.copy(alpha = 0.45f), modifier = Modifier.size(6.dp))
+                          layerShortcuts.forEach { shortcut ->
+                            AssistChip(
+                              onClick = {
+                                activePane = shortcut.pane
+                                homeScreen = false
+                                selectedTab = 0
+                                categoryFilter = "All"
+                                scan(shortcut.pane, shortcut.folder, shortcut.root, shortcut.stack)
+                              },
+                              label = { Text((if (shortcut.pane == Pane.SOURCE) "USB: " else "Phone: ") + shortcut.label, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                              leadingIcon = { Icon(if (shortcut.pane == Pane.SOURCE) Icons.Default.Usb else Icons.Default.Folder, null, modifier = Modifier.size(14.dp)) },
+                              colors = AssistChipDefaults.assistChipColors(labelColor = Color.White, leadingIconContentColor = Color.White)
+                            )
+                          }
+                        }
                       }
                     },
                     actions = {
