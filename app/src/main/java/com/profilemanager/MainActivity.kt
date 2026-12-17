@@ -715,6 +715,25 @@ private fun PaneBrowser(
 
 
 
+@Composable
+private fun VideoFileThumbnail(uri: Uri, modifier: Modifier = Modifier) {
+    val context = LocalContext.current
+    val bitmap by produceState<Bitmap?>(initialValue = null, uri) {
+        value = withContext(Dispatchers.IO) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && uri.scheme == "content") {
+                runCatching { context.contentResolver.loadThumbnail(uri, Size(320, 240), CancellationSignal()) }.getOrNull()
+            } else null
+        }
+    }
+    if (bitmap != null) {
+        Image(bitmap!!.asImageBitmap(), contentDescription = "Video thumbnail", contentScale = androidx.compose.ui.layout.ContentScale.Crop, modifier = modifier)
+    } else {
+        Box(modifier.background(Color(0xFF78AEF5)), contentAlignment = Alignment.Center) {
+            Icon(Icons.Default.PlayCircleFilled, contentDescription = "Video", tint = Color.White, modifier = Modifier.size(34.dp))
+        }
+    }
+}
+
 private data class FolderTransferFile(val uri: Uri, val relativePath: List<String>, val name: String, val size: Long)
 
 private fun collectFolderTransferFiles(context: android.content.Context, sourceRootUri: Uri?, selectedUri: Uri): List<FolderTransferFile> {
