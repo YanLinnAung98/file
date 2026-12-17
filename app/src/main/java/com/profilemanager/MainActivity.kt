@@ -14,6 +14,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -68,6 +69,8 @@ private fun ProFileManagerApp() {
     var selectedTab by remember { mutableStateOf(0) }
     var gridMode by remember { mutableStateOf(true) }
     var search by remember { mutableStateOf("") }
+    var searchExpanded by remember { mutableStateOf(false) }
+    var clipboardRootUri by remember { mutableStateOf<Uri?>(null) }
     var clipboard by remember { mutableStateOf<List<Uri>>(emptyList()) }
     var cutMode by remember { mutableStateOf(false) }
     var preview by remember { mutableStateOf<BrowserItem?>(null) }
@@ -237,21 +240,14 @@ private fun ProFileManagerApp() {
         val move = cutMode
         scope.launch {
             val files = withContext(Dispatchers.IO) {
-                items.mapNotNull { uri ->
-                    runCatching {
-                        val doc = if (uri.scheme == "file") uri.path?.let { DocumentFile.fromFile(File(it)) } else DocumentFile.fromSingleUri(context, uri)
-                        if (doc != null && doc.exists() && !doc.isDirectory && !isProtectedInternalUri(uri)) {
-                            Triple(uri, doc.name ?: "file", doc.length().coerceAtLeast(0L))
-                        } else null
-                    }.getOrNull()
-                }
+                items.flatMap { uri -> runCatching { collectFolderTransferFiles(context, clipboardRootUri, uri) }.getOrDefault(emptyList()) }
             }
             if (files.isEmpty()) {
                 message = "The selected source files are no longer available. Reconnect the drive and select them again."
                 return@launch
             }
             val requiredBytes = files.fold(0L) { total, file ->
-                if (Long.MAX_VALUE - total < file.third) Long.MAX_VALUE else total + file.third
+                if (Long.MAX_VALUE - total < file.size) Long.MAX_VALUE else total + file.size
             }
             val availableBytes = runCatching {
                 withContext(Dispatchers.IO) { StatFs(Environment.getDataDirectory().absolutePath).availableBytes }
@@ -279,13 +275,14 @@ private fun ProFileManagerApp() {
                 return@launch
             }
             var added = 0
-            for ((uri, name, size) in files) {
+            for (file in files) {
                 runCatching {
-                    TransferQueue.enqueue(context, uri, grantedTreeUri, destinationPath, name, size, moveAfterCopy = move)
+                    TransferQueue.enqueue(context, file.uri, grantedTreeUri, destinationPath + file.relativePath, file.name, file.size, moveAfterCopy = move)
                 }.onSuccess { added++ }
             }
-            message = "$added file(s) queued. SHA-256 verification runs before finalizing."
+            message = "$added file(s) queued. Folder structure is preserved; SHA-256 verification runs before finalizing."
             clipboard = emptyList()
+            clipboardRootUri = null
             cutMode = false
             if (move) message += " Source files will be deleted only after verified copy completes."
             history = TransferQueue.all(context)
@@ -338,7 +335,7 @@ private fun ProFileManagerApp() {
                       }
                     },
                     actions = {
-                      IconButton(onClick = { search = if (search.isBlank()) " " else "" }) { Icon(Icons.Default.Search, contentDescription = "Search") }
+                      IconButton(onClick = { searchExpanded = !searchExpanded; if (!searchExpanded) search = "" }) { Icon(Icons.Default.Search, contentDescription = "Search") }
                       Box {
                         IconButton(onClick = { overflowExpanded = true }) { Icon(Icons.Default.MoreVert, contentDescription = "More") }
                         DropdownMenu(expanded = overflowExpanded, onDismissRequest = { overflowExpanded = false }) {
@@ -407,7 +404,7 @@ private fun ProFileManagerApp() {
                             }
                         }
                     }
-                    OutlinedTextField(value = search, onValueChange = { search = it }, modifier = Modifier.fillMaxWidth(), singleLine = true, placeholder = { Text("Search this folder") }, leadingIcon = { Icon(Icons.Default.Search, null) })
+                    if (searchExpanded) OutlinedTextField(value = search, onValueChange = { search = it }, modifier = Modifier.fillMaxWidth(), singleLine = true, placeholder = { Text("Search this folder") }, leadingIcon = { Icon(Icons.Default.Search, null) }, trailingIcon = { IconButton(onClick = { search = ""; searchExpanded = false }) { Icon(Icons.Default.Close, "Close search") } })
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(if (clipboard.isEmpty()) "Clipboard empty" else "${clipboard.size} item(s) • ${if (cutMode) "Cut" else "Copy"}", Modifier.weight(1f), style = MaterialTheme.typography.labelMedium)
                         TextButton(onClick = { clipboard = emptyList(); cutMode = false }) { Text("Clear") }
@@ -418,14 +415,14 @@ private fun ProFileManagerApp() {
                             PaneBrowser("USB / SD", source, Pane.SOURCE, activePane == Pane.SOURCE, gridMode, search,
                                 onActivate = { activePane = Pane.SOURCE }, onOpen = { scan(Pane.SOURCE, it, source.root ?: it, source.stack + it) },
                                 onUp = { if (source.stack.size > 1) scan(Pane.SOURCE, source.stack[source.stack.lastIndex - 1], source.root!!, source.stack.dropLast(1)) },
-                                onCopy = { clipboard = it; cutMode = false; message = "${it.size} item(s) copied" },
-                                onCut = { clipboard = it; cutMode = true; message = "Cut selection staged for verified move." },
+                                onCopy = { clipboard = it; clipboardRootUri = source.root?.uri; cutMode = false; message = "${it.size} item(s) copied" },
+                                onCut = { clipboard = it; clipboardRootUri = source.root?.uri; cutMode = true; message = "Cut selection staged for verified move." },
                                 onPreview = { preview = it }, onManage = { activePane = Pane.SOURCE; manageItem = it; renameText = it.name },
                                 modifier = Modifier.weight(1f))
                             PaneBrowser("PHONE STORAGE", phone, Pane.PHONE, activePane == Pane.PHONE, gridMode, search,
                                 onActivate = { activePane = Pane.PHONE }, onOpen = { scan(Pane.PHONE, it, phone.root ?: it, phone.stack + it) },
                                 onUp = { if (phone.stack.size > 1) scan(Pane.PHONE, phone.stack[phone.stack.lastIndex - 1], phone.root!!, phone.stack.dropLast(1)) },
-                                onCopy = { clipboard = it; cutMode = false }, onCut = { clipboard = it; cutMode = true },
+                                onCopy = { clipboard = it; clipboardRootUri = phone.root?.uri; cutMode = false }, onCut = { clipboard = it; clipboardRootUri = phone.root?.uri; cutMode = true },
                                 onPreview = { preview = it }, onManage = { activePane = Pane.PHONE; manageItem = it; renameText = it.name }, modifier = Modifier.weight(1f))
                         }
                     } else {
@@ -437,8 +434,8 @@ private fun ProFileManagerApp() {
                         PaneBrowser(if (activePane == Pane.SOURCE) "USB / SD" else "PHONE STORAGE", pane, activePane, true, gridMode, search,
                             onActivate = {}, onOpen = { doc -> val p = if (activePane == Pane.SOURCE) source else phone; scan(activePane, doc, p.root ?: doc, p.stack + doc) },
                             onUp = { val p = if (activePane == Pane.SOURCE) source else phone; if (p.stack.size > 1) scan(activePane, p.stack[p.stack.lastIndex - 1], p.root!!, p.stack.dropLast(1)) },
-                            onCopy = { clipboard = it; cutMode = false; message = "${it.size} item(s) copied" },
-                            onCut = { clipboard = it; cutMode = true; message = "Cut selection staged for verified move." },
+                            onCopy = { clipboard = it; clipboardRootUri = pane.root?.uri; cutMode = false; message = "${it.size} item(s) copied" },
+                            onCut = { clipboard = it; clipboardRootUri = pane.root?.uri; cutMode = true; message = "Cut selection staged for verified move." },
                             onPreview = { preview = it }, onManage = { manageItem = it; renameText = it.name }, modifier = Modifier.weight(1f))
                     }
                     Text("Internal free: ${formatBytes(freeBytes)} • ${message}", style = MaterialTheme.typography.labelSmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
@@ -489,6 +486,8 @@ private fun ProFileManagerApp() {
             },
             dismissButton = {
                 Row {
+                    TextButton(onClick = { clipboard = listOf(item.doc.uri); clipboardRootUri = if (activePane == Pane.SOURCE) source.root?.uri else phone.root?.uri; cutMode = false; message = "Folder/file copied to clipboard"; manageItem = null }) { Text("Copy") }
+                    TextButton(onClick = { clipboard = listOf(item.doc.uri); clipboardRootUri = if (activePane == Pane.SOURCE) source.root?.uri else phone.root?.uri; cutMode = true; message = "Folder/file staged for move"; manageItem = null }) { Text("Cut") }
                     TextButton(onClick = {
                         if (isProtectedInternalUri(item.doc.uri)) {
                             message = "Android/data and Android/obb are restricted."
@@ -559,7 +558,7 @@ private fun PaneBrowser(
     onCopy: (List<Uri>) -> Unit, onCut: (List<Uri>) -> Unit, onPreview: (BrowserItem) -> Unit, onManage: (BrowserItem) -> Unit = {}, modifier: Modifier = Modifier
 ) {
     var selected by remember(which, pane.stack.lastOrNull()?.uri?.toString()) { mutableStateOf(setOf<String>()) }
-    val selectedFiles = pane.items.filter { it.doc.uri.toString() in selected && !it.isDirectory }
+    val selectedFiles = pane.items.filter { it.doc.uri.toString() in selected }
     val visible = pane.items.filter { it.name.contains(search, true) }
     Card(modifier.fillMaxSize().clickable { onActivate() }, colors = CardDefaults.cardColors(containerColor = if (active) MaterialTheme.colorScheme.surfaceContainerHigh else MaterialTheme.colorScheme.surface)) {
         Column(Modifier.fillMaxSize().padding(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -570,7 +569,7 @@ private fun PaneBrowser(
             Text(pane.stack.joinToString(" / ") { it.name ?: "Root" }.ifBlank { "Select storage folder" }, style = MaterialTheme.typography.labelSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text("${visible.size} items", Modifier.weight(1f), style = MaterialTheme.typography.labelSmall)
-                TextButton(onClick = { selected = visible.filter { !it.isDirectory }.map { it.doc.uri.toString() }.toSet() }) { Text("All") }
+                TextButton(onClick = { selected = visible.map { it.doc.uri.toString() }.toSet() }) { Text("All") }
                 TextButton(onClick = { selected = emptySet() }) { Text("None") }
             }
             if (pane.loading) LinearProgressIndicator(Modifier.fillMaxWidth())
@@ -579,15 +578,13 @@ private fun PaneBrowser(
                     gridItems(visible, key = { it.doc.uri.toString() }) { item ->
                         val checked = item.doc.uri.toString() in selected
                         Card(colors = CardDefaults.cardColors(containerColor = if (checked) Color(0xFFDCEBFF) else Color.Transparent), elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)) {
-                            Column(Modifier.fillMaxWidth().clickable {
-                                if (item.isDirectory) onOpen(item.doc) else selected = if (checked) selected - item.doc.uri.toString() else selected + item.doc.uri.toString()
-                            }.padding(8.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                                Icon(if (item.isDirectory) Icons.Default.Folder else Icons.Default.InsertDriveFile, null, modifier = Modifier.size(if (item.isDirectory) 54.dp else 38.dp), tint = Color(0xFF78AEF5))
+                            Column(Modifier.fillMaxWidth().combinedClickable(onClick = {
+                                if (selected.isNotEmpty()) selected = if (checked) selected - item.doc.uri.toString() else selected + item.doc.uri.toString()
+                                else if (item.isDirectory) onOpen(item.doc) else onPreview(item)
+                            }, onLongClick = { selected = selected + item.doc.uri.toString(); onManage(item) }).padding(horizontal = 3.dp, vertical = 10.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                                Icon(if (item.isDirectory) Icons.Default.Folder else Icons.Default.InsertDriveFile, null, modifier = Modifier.size(if (item.isDirectory) 68.dp else 48.dp), tint = Color(0xFF78AEF5))
                                 Text(item.name, maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium, color = Color(0xFF30343B))
-                                if (!item.isDirectory) {
-                                    Text(formatBytes(item.size), style = MaterialTheme.typography.labelSmall)
-                                    IconButton(onClick = { onPreview(item) }, modifier = Modifier.size(30.dp)) { Icon(Icons.Default.PlayArrow, "Open preview") }; IconButton(onClick = { onManage(item) }, modifier = Modifier.size(30.dp)) { Icon(Icons.Default.MoreVert, "Rename or delete") }
-                                }
+                                if (!item.isDirectory) Text(formatBytes(item.size), style = MaterialTheme.typography.labelSmall)
                             }
                         }
                     }
@@ -621,6 +618,47 @@ private fun PaneBrowser(
     }
 }
 
+
+
+private data class FolderTransferFile(val uri: Uri, val relativePath: List<String>, val name: String, val size: Long)
+
+private fun collectFolderTransferFiles(context: android.content.Context, sourceRootUri: Uri?, selectedUri: Uri): List<FolderTransferFile> {
+    if (isProtectedInternalUri(selectedUri)) return emptyList()
+    val result = mutableListOf<FolderTransferFile>()
+    if (selectedUri.scheme == "file") {
+        val selected = File(selectedUri.path ?: return emptyList())
+        fun walk(file: File, path: List<String>) {
+            if (!file.exists() || isProtectedInternalUri(Uri.fromFile(file))) return
+            if (file.isDirectory) file.listFiles()?.sortedBy { it.name.lowercase() }?.forEach { child ->
+                walk(child, if (path.isEmpty()) listOf(child.name) else path + child.name)
+            } else if (file.isFile) {
+                result += FolderTransferFile(Uri.fromFile(file), path.dropLast(1), file.name, file.length().coerceAtLeast(0L))
+            }
+        }
+        walk(selected, if (selected.isDirectory) listOf(selected.name) else emptyList())
+        return result
+    }
+    val rootUri = sourceRootUri ?: return emptyList()
+    val root = runCatching { DocumentFile.fromTreeUri(context, rootUri) }.getOrNull() ?: return emptyList()
+    fun find(node: DocumentFile): DocumentFile? {
+        if (node.uri == selectedUri) return node
+        if (!node.isDirectory) return null
+        return node.listFiles().firstNotNullOfOrNull { child -> find(child) }
+    }
+    val selected = find(root) ?: return emptyList()
+    fun walk(doc: DocumentFile, path: List<String>) {
+        if (!doc.exists() || isProtectedInternalUri(doc.uri)) return
+        if (doc.isDirectory) {
+            doc.listFiles().sortedBy { it.name?.lowercase().orEmpty() }.forEach { child ->
+                walk(child, if (path.isEmpty()) listOf(child.name ?: "Folder") else path + (child.name ?: "Folder"))
+            }
+        } else {
+            result += FolderTransferFile(doc.uri, path.dropLast(1), doc.name ?: "file", doc.length().coerceAtLeast(0L))
+        }
+    }
+    walk(selected, if (selected.isDirectory) listOf(selected.name ?: "Folder") else emptyList())
+    return result
+}
 
 private fun isProtectedInternalUri(uri: Uri): Boolean {
     return when (uri.scheme) {
