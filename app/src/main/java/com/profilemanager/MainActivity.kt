@@ -1,6 +1,11 @@
 package com.profilemanager
 
 import android.net.Uri
+import android.graphics.Bitmap
+import android.os.CancellationSignal
+import android.util.Size
+import androidx.compose.foundation.Image
+import androidx.compose.ui.graphics.asImageBitmap
 import android.provider.DocumentsContract
 import android.os.Bundle
 import android.os.Build
