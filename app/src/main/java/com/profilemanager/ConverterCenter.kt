@@ -540,7 +540,7 @@ private fun deleteConverterExport(context: Context, item: ConverterExport): Bool
     if (deleted) {
         val prefs = context.getSharedPreferences("converter_exports", Context.MODE_PRIVATE)
         val remaining = loadConverterExports(context).filterNot { it.uri == item.uri }
-        prefs.edit().putString("items", remaining.joinToString("\\n") { "${it.name}|${it.uri}" }).apply()
+        prefs.edit().putString("items", remaining.joinToString("\n") { "${it.name}|${it.uri}" }).apply()
     }
     return deleted
 }
