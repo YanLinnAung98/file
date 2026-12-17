@@ -405,18 +405,12 @@ private fun ProFileManagerApp() {
                       Box {
                         IconButton(onClick = { overflowExpanded = true }) { Icon(Icons.Default.MoreVert, contentDescription = "More") }
                         DropdownMenu(expanded = overflowExpanded, onDismissRequest = { overflowExpanded = false }) {
-                          listOf("Local Storage", "USB / SD", "New", "Refresh", "View", "Windows", "File Analyzer", "Transfers").forEach { action ->
+                          listOf("Refresh", "Transfers").forEach { action ->
                             DropdownMenuItem(text = { Text(action) }, onClick = {
                               overflowExpanded = false
                               when (action) {
                                 "Refresh" -> { val pane = if (activePane == Pane.PHONE) phone else source; pane.stack.lastOrNull()?.let { scan(activePane, it, pane.root ?: it, pane.stack) } }
-                                "View" -> { viewMenuExpanded = true }
-                                "History", "Transfers" -> selectedTab = 1
-                                "USB / SD" -> { selectedTab = 0; activePane = Pane.SOURCE; if (source.root == null) sourcePicker.launch(null) }
-                                "Local Storage" -> { selectedTab = 0; activePane = Pane.PHONE; if (phone.root == null) requestAllFilesAccess() }
-                                "New" -> message = "New folder creation will be added in the next UI pass."
-                                "Windows" -> message = "Dual-pane mode is available in landscape."
-                                "File Analyzer" -> message = "File Analyzer is planned for a later update."
+                                "Transfers" -> selectedTab = 1
                               }
                             })
                           }
@@ -489,8 +483,7 @@ private fun ProFileManagerApp() {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         listOf(Triple("Video", Icons.Default.VideoLibrary, Color(0xFFEAF2FF)), Triple("Images", Icons.Default.Image, Color(0xFFFFF0E8))).forEach { (label, icon, tint) ->
                             Card(Modifier.weight(1f).clickable {
-                                homeScreen = false; categoryFilter = label; activePane = Pane.PHONE
-                                if (phone.root == null) requestAllFilesAccess() else phone.root?.let { scan(Pane.PHONE, it, it, listOf(it)) }
+                                openHomeCategory(label)
                             }, colors = CardDefaults.cardColors(containerColor = tint)) {
                                 Column(Modifier.fillMaxWidth().padding(vertical = 20.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                                     Icon(icon, null, tint = Color(0xFF2475E8), modifier = Modifier.size(32.dp))
@@ -688,6 +681,7 @@ private fun PaneBrowser(
     onManage: (BrowserItem) -> Unit = {}, modifier: Modifier = Modifier
 ) {
     var selected by remember(which, pane.stack.lastOrNull()?.uri?.toString()) { mutableStateOf(setOf<String>()) }
+    BackHandler(enabled = active && selected.isNotEmpty()) { selected = emptySet(); anchorIndex = -1 }
     var anchorIndex by remember(which, pane.stack.lastOrNull()?.uri?.toString()) { mutableIntStateOf(-1) }
     val filtered = pane.items.filter { item ->
         val mime = item.doc.type.orEmpty().lowercase()
@@ -695,7 +689,7 @@ private fun PaneBrowser(
             "Video" -> mime.startsWith("video/")
             "Images" -> mime.startsWith("image/")
             "Documents" -> mime.startsWith("text/") || mime == "application/pdf" || mime.contains("document") || mime.contains("word") || mime.contains("spreadsheet") || mime.contains("presentation")
-            "Downloads" -> item.doc.uri.toString().contains("/Download", true) || item.name.contains("download", true)
+            "Downloads" -> true
             else -> true
         }
         matchesCategory && item.name.contains(search, true)
@@ -756,7 +750,7 @@ private fun PaneBrowser(
                         horizontalAlignment = Alignment.CenterHorizontally
                     ) {
                         Box(Modifier.size(when (viewStyle) { "Large icons" -> 104.dp; "Small icons" -> 54.dp; else -> 80.dp }), contentAlignment = Alignment.Center) {
-                            if (!item.isDirectory && showThumbnails && item.doc.type?.startsWith("video/") == true) VideoFileThumbnail(item.doc.uri, Modifier.fillMaxSize())
+                            if (!item.isDirectory && showThumbnails && item.doc.type?.startsWith("video/") == true) MediaFileThumbnail(item.doc.uri, Modifier.fillMaxSize(), item.doc.type.orEmpty())
                             else Icon(if (item.isDirectory) Icons.Default.Folder else Icons.Default.InsertDriveFile, null, modifier = Modifier.fillMaxSize(), tint = Color(0xFF78AEF5))
                             if (checked) Icon(Icons.Default.CheckCircle, "Selected", tint = Color(0xFF2475E8), modifier = Modifier.align(Alignment.BottomEnd).size(22.dp))
                         }
@@ -782,7 +776,7 @@ private fun PaneBrowser(
                             },
                             onLongClick = { selected = selected + item.doc.uri.toString(); anchorIndex = index }
                         ).padding(horizontal = 14.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-                        if (!item.isDirectory && showThumbnails && item.doc.type?.startsWith("video/") == true) VideoFileThumbnail(item.doc.uri, Modifier.size(52.dp))
+                        if (!item.isDirectory && showThumbnails && item.doc.type?.startsWith("video/") == true) MediaFileThumbnail(item.doc.uri, Modifier.size(52.dp), item.doc.type.orEmpty())
                         else Icon(if (item.isDirectory) Icons.Default.Folder else Icons.Default.InsertDriveFile, null, tint = Color(0xFF78AEF5), modifier = Modifier.size(34.dp))
                         Spacer(Modifier.width(12.dp))
                         Column(Modifier.weight(1f)) {
@@ -824,7 +818,7 @@ private fun PaneBrowser(
 
 
 @Composable
-private fun VideoFileThumbnail(uri: Uri, modifier: Modifier = Modifier) {
+private fun MediaFileThumbnail(uri: Uri, modifier: Modifier = Modifier, mimeType: String = "") {
     val context = LocalContext.current
     var bitmap by remember(uri) { mutableStateOf<Bitmap?>(null) }
     LaunchedEffect(uri) {
@@ -835,10 +829,10 @@ private fun VideoFileThumbnail(uri: Uri, modifier: Modifier = Modifier) {
         }
     }
     if (bitmap != null) {
-        Image(bitmap!!.asImageBitmap(), contentDescription = "Video thumbnail", contentScale = androidx.compose.ui.layout.ContentScale.Crop, modifier = modifier)
+        Image(bitmap!!.asImageBitmap(), contentDescription = if (mimeType.startsWith("image/")) "Image thumbnail" else "Video thumbnail", contentScale = androidx.compose.ui.layout.ContentScale.Crop, modifier = modifier)
     } else {
         Box(modifier.background(Color(0xFF78AEF5)), contentAlignment = Alignment.Center) {
-            Icon(Icons.Default.PlayCircleFilled, contentDescription = "Video", tint = Color.White, modifier = Modifier.size(34.dp))
+            Icon(if (mimeType.startsWith("image/")) Icons.Default.Image else Icons.Default.PlayCircleFilled, contentDescription = if (mimeType.startsWith("image/")) "Image" else "Video", tint = Color.White, modifier = Modifier.size(34.dp))
         }
     }
 }
