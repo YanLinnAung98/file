@@ -85,12 +85,13 @@ private tailrec fun Context.findActivity(): Activity? = when (this) {
 internal fun MediaCenter(uri: android.net.Uri, fileName: String, fileSize: Long, onClose: () -> Unit) {
     val context = androidx.compose.ui.platform.LocalContext.current
     val isLandscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
+    val mediaSettings = remember(context) { context.getSharedPreferences("media_player_settings", Context.MODE_PRIVATE) }
     val mime = remember(uri, fileName) {
         DocumentFile.fromSingleUri(context, uri)?.type
             ?: android.webkit.MimeTypeMap.getSingleton().getMimeTypeFromExtension(fileName.substringAfterLast('.', "").lowercase())
     }
     val kind = remember(fileName, mime) { mediaKind(fileName, mime) }
-    var speed by remember(uri) { mutableFloatStateOf(1f) }
+    var speed by remember(uri) { mutableFloatStateOf(mediaSettings.getFloat("playback_speed", 1f).coerceIn(0.5f, 2f)) }
     var speedMenu by remember(uri) { mutableStateOf(false) }
     var volume by remember(uri) { mutableFloatStateOf(1f) }
     var audioPosition by remember(uri) { mutableLongStateOf(0L) }
@@ -108,8 +109,8 @@ internal fun MediaCenter(uri: android.net.Uri, fileName: String, fileSize: Long,
     var sleepMenu by remember(uri) { mutableStateOf(false) }
     var gestureHint by remember(uri) { mutableStateOf("Left: brightness • Right: volume") }
     var showEqualizer by remember(uri) { mutableStateOf(false) }
-    var shuffleEnabled by remember(uri) { mutableStateOf(false) }
-    var repeatMode by remember(uri) { mutableIntStateOf(androidx.media3.common.Player.REPEAT_MODE_OFF) }
+    var shuffleEnabled by remember(uri) { mutableStateOf(mediaSettings.getBoolean("shuffle_enabled", false)) }
+    var repeatMode by remember(uri) { mutableIntStateOf(mediaSettings.getInt("repeat_mode", androidx.media3.common.Player.REPEAT_MODE_OFF).coerceIn(androidx.media3.common.Player.REPEAT_MODE_OFF, androidx.media3.common.Player.REPEAT_MODE_ONE)) }
     var audioIsPlaying by remember(uri) { mutableStateOf(false) }
     var audioTitle by remember(uri) { mutableStateOf(fileName.substringBeforeLast(".")) }
     val audioManager = remember(context) { context.getSystemService(Context.AUDIO_SERVICE) as AudioManager }
@@ -195,6 +196,7 @@ internal fun MediaCenter(uri: android.net.Uri, fileName: String, fileSize: Long,
             while (sleepRemaining > 0) { kotlinx.coroutines.delay(60_000); sleepRemaining-- }
             player?.pause()
             sleepMinutes = 0
+            sleepRemaining = 0
         }
     }
 
@@ -259,7 +261,7 @@ internal fun MediaCenter(uri: android.net.Uri, fileName: String, fileSize: Long,
                             TextButton(onClick = { sleepMenu = true }) { Text(if (sleepRemaining > 0) "Sleep " + sleepRemaining + "m" else "Timer", color = Color.White) }
                             DropdownMenu(expanded = sleepMenu, onDismissRequest = { sleepMenu = false }) {
                                 listOf(0, 15, 30, 45, 60, 90).forEach { minutes ->
-                                    DropdownMenuItem(text = { Text(if (minutes == 0) "Cancel timer" else minutes.toString() + " minutes") }, onClick = { sleepMinutes = minutes; sleepMenu = false })
+                                    DropdownMenuItem(text = { Text(if (minutes == 0) "Cancel timer" else minutes.toString() + " minutes") }, onClick = { sleepMinutes = minutes; if (minutes == 0) sleepRemaining = 0; sleepMenu = false })
                                 }
                             }
                         }
@@ -268,7 +270,7 @@ internal fun MediaCenter(uri: android.net.Uri, fileName: String, fileSize: Long,
                             DropdownMenu(expanded = speedMenu, onDismissRequest = { speedMenu = false }) {
                                 listOf(0.5f, 0.75f, 1f, 1.25f, 1.5f, 1.75f, 2f).forEach { value ->
                                     DropdownMenuItem(text = { Text("${value}×") }, onClick = {
-                                        speed = value; player?.setPlaybackSpeed(value); speedMenu = false
+                                        speed = value; mediaSettings.edit().putFloat("playback_speed", value).apply(); player?.setPlaybackSpeed(value); speedMenu = false
                                     })
                                 }
                             }
@@ -421,7 +423,7 @@ internal fun MediaCenter(uri: android.net.Uri, fileName: String, fileSize: Long,
                             }
                             Spacer(Modifier.height(8.dp))
                             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
-                                IconButton(onClick = { shuffleEnabled = !shuffleEnabled; player?.shuffleModeEnabled = shuffleEnabled }) {
+                                IconButton(onClick = { shuffleEnabled = !shuffleEnabled; mediaSettings.edit().putBoolean("shuffle_enabled", shuffleEnabled).apply(); player?.shuffleModeEnabled = shuffleEnabled }) {
                                     Icon(Icons.Default.Shuffle, "Toggle shuffle", tint = if (shuffleEnabled) Color(0xFF8CB8FF) else Color.LightGray)
                                 }
                                 IconButton(onClick = { player?.seekToPreviousMediaItem() }, enabled = (player?.mediaItemCount ?: 0) > 1) {
@@ -450,6 +452,7 @@ internal fun MediaCenter(uri: android.net.Uri, fileName: String, fileSize: Long,
                                         androidx.media3.common.Player.REPEAT_MODE_ALL -> androidx.media3.common.Player.REPEAT_MODE_ONE
                                         else -> androidx.media3.common.Player.REPEAT_MODE_OFF
                                     }
+                                    mediaSettings.edit().putInt("repeat_mode", repeatMode).apply()
                                     player?.repeatMode = repeatMode
                                 }) {
                                     Icon(Icons.Default.Repeat, "Change repeat mode", tint = if (repeatMode == androidx.media3.common.Player.REPEAT_MODE_OFF) Color.LightGray else Color(0xFF8CB8FF))
