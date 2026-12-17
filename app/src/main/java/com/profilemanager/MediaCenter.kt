@@ -321,6 +321,30 @@ internal fun MediaCenter(uri: android.net.Uri, fileName: String, fileSize: Long,
                                         gestureHint = "Brightness " + (brightness * 100).toInt() + "%"
                                     }
                                 })
+                                Box(Modifier.fillMaxHeight().weight(1f).pointerInput(uri, player) {
+                                    detectHorizontalDragGestures(
+                                        onDragStart = {
+                                            seekPreviewPosition = player?.currentPosition ?: 0L
+                                            seekDragOffset = 0f
+                                            draggingSeek = true
+                                        },
+                                        onHorizontalDrag = { change, dragAmount ->
+                                            change.consume()
+                                            seekDragOffset += dragAmount
+                                            val duration = (player?.duration ?: 0L).coerceAtLeast(0L)
+                                            val base = player?.currentPosition ?: seekPreviewPosition
+                                            val limit = duration.takeIf { it > 0L } ?: Long.MAX_VALUE
+                                            seekPreviewPosition = (base + (seekDragOffset * 100f).toLong()).coerceIn(0L, limit)
+                                            gestureHint = "Seek preview • " + (seekPreviewPosition / 1000L) + "s"
+                                        },
+                                        onDragEnd = {
+                                            player?.seekTo(seekPreviewPosition)
+                                            draggingSeek = false
+                                            gestureHint = "Seeked to " + (seekPreviewPosition / 1000L) + "s"
+                                        },
+                                        onDragCancel = { draggingSeek = false; seekDragOffset = 0f }
+                                    )
+                                })
                                 Box(Modifier.fillMaxHeight().fillMaxWidth(0.28f).pointerInput(uri) {
                                     detectVerticalDragGestures { change, dragAmount ->
                                         change.consume()
@@ -352,7 +376,7 @@ internal fun MediaCenter(uri: android.net.Uri, fileName: String, fileSize: Long,
                                 }
                             }
                             Text(subtitleMessage, color = Color.LightGray, style = MaterialTheme.typography.labelSmall, modifier = Modifier.padding(horizontal = 16.dp))
-                            Text(gestureHint, color = Color.LightGray, style = MaterialTheme.typography.labelSmall, modifier = Modifier.padding(horizontal = 16.dp))
+                            Text(if (draggingSeek) "Seeking • " + (seekPreviewPosition / 1000L) + "s" else gestureHint, color = Color.LightGray, style = MaterialTheme.typography.labelSmall, modifier = Modifier.padding(horizontal = 16.dp))
                             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                                 TextButton(onClick = { showEqualizer = !showEqualizer }) { Text("Equalizer", color = Color.White) }
                             }
