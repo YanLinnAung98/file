@@ -55,6 +55,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.documentfile.provider.DocumentFile
 import kotlinx.coroutines.Dispatchers
@@ -63,6 +64,27 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.text.DecimalFormat
 import java.io.File
+
+
+@Composable
+private fun ConverterShortcutCard(
+    title: String,
+    subtitle: String,
+    icon: ImageVector,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit
+) {
+    Card(modifier.clickable(onClick = onClick), colors = CardDefaults.cardColors(containerColor = Color(0xFFEAF2FF))) {
+        Row(Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+            Icon(icon, null, tint = Color(0xFF2475E8), modifier = Modifier.size(28.dp))
+            Spacer(Modifier.width(9.dp))
+            Column(Modifier.weight(1f)) {
+                Text(title, style = MaterialTheme.typography.titleSmall)
+                Text(subtitle, style = MaterialTheme.typography.labelSmall, color = Color.Gray, maxLines = 2)
+            }
+        }
+    }
+}
 
 private data class BrowserItem(val doc: DocumentFile, val isDirectory: Boolean, val size: Long, val modified: Long, val mimeType: String? = null) {
     val name: String get() = doc.name ?: "Unnamed"
@@ -120,6 +142,7 @@ private fun ProFileManagerApp() {
     var newFolderName by remember { mutableStateOf("") }
     var favoriteUris by remember { mutableStateOf<Set<String>>(emptySet()) }
     var favoritesOnly by remember { mutableStateOf(false) }
+    var converterCategory by remember { mutableStateOf("All") }
 
     fun updatePane(which: Pane, value: PaneState) {
         if (which == Pane.SOURCE) source = value else phone = value
@@ -128,9 +151,6 @@ private fun ProFileManagerApp() {
         val token = if (which == Pane.SOURCE) ++sourceScanToken else ++phoneScanToken
         val currentPane = if (which == Pane.SOURCE) source else phone
         updatePane(which, currentPane.copy(root = root, stack = stack, loading = true))
-        val shortcut = LayerShortcut(which, folder, root, stack.toList(), shortcutLabel)
-        activeLayerLabel = shortcutLabel
-        layerShortcuts = (listOf(shortcut) + layerShortcuts.filterNot { it.pane == which && it.folder.uri == folder.uri && it.label == shortcutLabel }).take(8)
         scope.launch {
             val result = withContext(Dispatchers.IO) {
                 runCatching {
@@ -511,9 +531,20 @@ private fun ProFileManagerApp() {
                                 IconButton(onClick = {
                                     val current = activeState.stack.lastOrNull() ?: activeState.root
                                     if (current != null) {
-                                        val copies = layerShortcuts.count { it.pane == activePane && it.folder.uri == current.uri }
-                                        val label = (current.name ?: "Folder") + " (Copy " + (copies + 1) + ")"
-                                        scan(activePane, current, activeState.root ?: current, activeState.stack, label)
+                                        if (layerShortcuts.size >= 8) {
+                                            message = "Maximum 8 layers are supported. Close a layer before duplicating."
+                                        } else {
+                                            val sameFolder = layerShortcuts.filter { it.pane == activePane && it.folder.uri == current.uri }
+                                            val base = if (sameFolder.isEmpty()) listOf(
+                                                LayerShortcut(activePane, current, activeState.root ?: current, activeState.stack.toList(), current.name ?: "Folder")
+                                            ) else emptyList()
+                                            val copyNumber = sameFolder.count { it.label.contains("(Copy ") } + 1
+                                            val copy = LayerShortcut(activePane, current, activeState.root ?: current, activeState.stack.toList(), (current.name ?: "Folder") + " (Copy $copyNumber)")
+                                            layerShortcuts = (layerShortcuts + base + copy).take(8)
+                                            activeLayerLabel = copy.label
+                                            scan(activePane, current, activeState.root ?: current, activeState.stack, copy.label)
+                                            message = "Layer duplicated: ${copy.label}"
+                                        }
                                     }
                                 }, modifier = Modifier.size(40.dp)) {
                                     Icon(Icons.Default.Add, contentDescription = "Duplicate current layer", tint = Color.White)
@@ -576,7 +607,7 @@ private fun ProFileManagerApp() {
                             }
                         }
                         // Dedicated layer strip: contains only open layers, never the current path.
-                        Surface(color = Color(0xFF104B98)) {
+                        if (layerShortcuts.size > 1) Surface(color = Color(0xFF104B98)) {
                             Row(
                                 Modifier.fillMaxWidth().height(38.dp).padding(horizontal = 8.dp).horizontalScroll(rememberScrollState()),
                                 verticalAlignment = Alignment.CenterVertically,
@@ -614,17 +645,15 @@ private fun ProFileManagerApp() {
                                         }
                                         IconButton(
                                             onClick = {
-                                                if (layerShortcuts.size <= 1) {
-                                                    message = "At least one folder layer must remain open."
-                                                } else {
-                                                    val remaining = layerShortcuts.filterNot { it == shortcut }
-                                                    layerShortcuts = remaining
-                                                    if (selected) {
-                                                        val next = remaining.first()
-                                                        activePane = next.pane
-                                                        activeLayerLabel = next.label
-                                                        scan(next.pane, next.folder, next.root, next.stack, next.label)
-                                                    }
+                                                val remaining = layerShortcuts.filterNot { it == shortcut }
+                                                layerShortcuts = remaining
+                                                if (selected && remaining.isNotEmpty()) {
+                                                    val next = remaining.first()
+                                                    activePane = next.pane
+                                                    activeLayerLabel = next.label
+                                                    scan(next.pane, next.folder, next.root, next.stack, next.label)
+                                                } else if (remaining.isEmpty()) {
+                                                    activeLayerLabel = ""
                                                 }
                                             },
                                             modifier = Modifier.size(25.dp)
@@ -640,7 +669,7 @@ private fun ProFileManagerApp() {
             },
         ) { padding ->
             if (selectedTab == 2) {
-                ConverterCenter(Modifier.fillMaxSize().padding(padding))
+                ConverterCenter(Modifier.fillMaxSize().padding(padding), converterCategory)
             } else if (selectedTab == 1) {
                 LazyColumn(Modifier.fillMaxSize().padding(padding).padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     item {
@@ -729,6 +758,23 @@ private fun ProFileManagerApp() {
                         }
                     }
                     Text("USB access may require selecting the drive once using Android's folder picker.", style = MaterialTheme.typography.bodySmall, color = Color.Gray)
+                    Text("Converters", style = MaterialTheme.typography.titleLarge, modifier = Modifier.padding(top = 4.dp))
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        ConverterShortcutCard("Image", "JPG • PNG • WEBP", Icons.Default.Image, Modifier.weight(1f)) {
+                            converterCategory = "Image"; selectedTab = 2; homeScreen = false
+                        }
+                        ConverterShortcutCard("PDF", "Merge • Export pages", Icons.Default.PictureAsPdf, Modifier.weight(1f)) {
+                            converterCategory = "PDF"; selectedTab = 2; homeScreen = false
+                        }
+                    }
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        ConverterShortcutCard("Audio", "Format conversion", Icons.Default.AudioFile, Modifier.weight(1f)) {
+                            converterCategory = "Audio"; selectedTab = 2; homeScreen = false
+                        }
+                        ConverterShortcutCard("Video", "Format conversion", Icons.Default.Movie, Modifier.weight(1f)) {
+                            converterCategory = "Video"; selectedTab = 2; homeScreen = false
+                        }
+                    }
                 }
             } else {
                 Column(Modifier.fillMaxSize().padding(padding), verticalArrangement = Arrangement.spacedBy(0.dp)) {
