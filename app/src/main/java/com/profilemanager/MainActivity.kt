@@ -505,7 +505,7 @@ private fun ProFileManagerApp() {
                                 Icon(Icons.Default.Home, contentDescription = "Home", tint = Color.White)
                             }
                             Text(
-                                if (homeScreen) "Pro File Manager" else (activeState.stack.lastOrNull()?.name ?: if (activePane == Pane.PHONE) "Internal Storage" else "USB / SD"),
+                                if (selectedTab == 2) "Converter Center" else if (homeScreen) "Pro File Manager" else (activeState.stack.lastOrNull()?.name ?: if (activePane == Pane.PHONE) "Internal Storage" else "USB / SD"),
                                 modifier = Modifier.weight(1f),
                                 color = Color.White,
                                 maxLines = 1,
@@ -536,13 +536,14 @@ private fun ProFileManagerApp() {
                                     Icon(Icons.Default.MoreVert, contentDescription = "More", tint = Color.White)
                                 }
                                 DropdownMenu(expanded = overflowExpanded, onDismissRequest = { overflowExpanded = false }) {
-                                    listOf("New folder", "Refresh", "Transfers").forEach { action ->
+                                    listOf("New folder", "Refresh", "Transfers", "Converter Center").forEach { action ->
                                         DropdownMenuItem(text = { Text(action) }, onClick = {
                                             overflowExpanded = false
                                             when (action) {
                                                 "New folder" -> { newFolderName = ""; newFolderDialog = true }
                                                 "Refresh" -> activeState.stack.lastOrNull()?.let { scan(activePane, it, activeState.root ?: it, activeState.stack) }
                                                 "Transfers" -> selectedTab = 1
+                                                "Converter Center" -> { selectedTab = 2; homeScreen = false }
                                             }
                                         })
                                     }
@@ -606,7 +607,9 @@ private fun ProFileManagerApp() {
                 }
             },
         ) { padding ->
-            if (selectedTab == 1) {
+            if (selectedTab == 2) {
+                ConverterCenter(Modifier.fillMaxSize().padding(padding))
+            } else if (selectedTab == 1) {
                 LazyColumn(Modifier.fillMaxSize().padding(padding).padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     item {
                         val activeJobs = history.filter { it.state in setOf("Queued", "Running", "Interrupted", "Finalizing", "DestinationVerified") }
