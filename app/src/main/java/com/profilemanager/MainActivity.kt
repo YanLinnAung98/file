@@ -649,7 +649,10 @@ private fun ProFileManagerApp() {
                                         ) {
                                             Icon(if (shortcut.pane == Pane.SOURCE) Icons.Default.Usb else Icons.Default.Folder, null, tint = Color.White, modifier = Modifier.size(13.dp))
                                             Spacer(Modifier.width(4.dp))
-                                            Column {\n                                                Text(shortcut.label, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelSmall)\n                                                Text(shortcut.folder.name ?: "Folder", color = Color.White.copy(alpha = 0.72f), maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelSmall)\n                                            }
+                                            Column {
+                                                Text(shortcut.label, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelSmall)
+                                                Text(shortcut.folder.name ?: "Folder", color = Color.White.copy(alpha = 0.72f), maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelSmall)
+                                            }
                                         }
                                         IconButton(
                                             onClick = {
