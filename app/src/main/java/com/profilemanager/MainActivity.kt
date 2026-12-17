@@ -43,7 +43,6 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.awaitLongPressOrCancellation
-import androidx.compose.ui.input.pointer.awaitPointerEvent
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
@@ -882,7 +881,7 @@ private fun PaneBrowser(
                 modifier = Modifier.weight(1f).fillMaxWidth().onGloballyPositioned { gridBounds = it.boundsInRoot() }.pointerInput(visible, gridBounds) {
                     awaitEachGesture {
                         val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
-                        val longPress = awaitLongPressOrCancellation(down.id, pass = PointerEventPass.Initial)
+                        val longPress = awaitLongPressOrCancellation(down.id)
                         if (longPress != null) {
                             selectAt(longPress.position)
                             while (true) {
