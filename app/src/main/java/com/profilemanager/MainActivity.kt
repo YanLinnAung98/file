@@ -487,7 +487,7 @@ private fun ProFileManagerApp() {
         Scaffold(
             topBar = {
                 val activeState = if (activePane == Pane.PHONE) phone else source
-                Column {
+                Column(Modifier.statusBarsPadding()) {
                     Surface(color = Color(0xFF2475E8), shadowElevation = 2.dp) {
                         Row(Modifier.fillMaxWidth().height(48.dp).padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                             IconButton(onClick = { scope.launch { drawerState.open() } }, modifier = Modifier.size(40.dp)) {
