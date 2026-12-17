@@ -555,9 +555,10 @@ internal fun MediaCenter(uri: android.net.Uri, fileName: String, fileSize: Long,
                                     context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { reader ->
                                         val buffer = CharArray(8192)
                                         val output = StringBuilder()
-                                        var count: Int
-                                        while (output.length < 1_000_000 && reader.read(buffer).also { count = it } > 0) {
+                                        var count = reader.read(buffer)
+                                        while (output.length < 1_000_000 && count > 0) {
                                             output.append(buffer, 0, minOf(count, 1_000_000 - output.length))
+                                            if (output.length < 1_000_000) count = reader.read(buffer)
                                         }
                                         output.toString()
                                     } ?: "Cannot read this document."
