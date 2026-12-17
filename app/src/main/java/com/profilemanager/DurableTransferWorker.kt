@@ -59,8 +59,17 @@ class DurableTransferWorker(
             var destination = DocumentFile.fromTreeUri(applicationContext, destinationUri)
                 ?: throw IllegalStateException("Destination folder is no longer accessible")
             for (folderName in job.destinationPath) {
-                destination = destination.findFile(folderName)?.takeIf { it.isDirectory }
-                    ?: throw IllegalStateException("Destination subfolder is no longer accessible: $folderName")
+                if (folderName.isBlank() || folderName == "." || folderName == ".." ||
+                    folderName.contains("/") || folderName.contains(92.toChar())) {
+                    throw IllegalStateException("Unsafe destination folder name")
+                }
+                val existingFolder = destination.findFile(folderName)
+                destination = when {
+                    existingFolder == null -> destination.createDirectory(folderName)
+                        ?: throw IllegalStateException("Cannot create destination subfolder: $folderName")
+                    existingFolder.isDirectory -> existingFolder
+                    else -> throw IllegalStateException("A file already exists where a destination folder is required: $folderName")
+                }
                 if (isProtectedDocumentUri(destination.uri)) throw SecurityException("Android/data and Android/obb are restricted destinations.")
             }
             if (TransferQueue.get(applicationContext, jobId)?.state == "Cancelled") {
@@ -273,10 +282,17 @@ class DurableTransferWorker(
             if (segment.isBlank() || segment == "." || segment == ".." || segment.contains("/") || segment.contains(92.toChar())) {
                 throw IllegalStateException("Invalid destination path segment")
             }
-            destination = File(destination, segment).canonicalFile
-            if (!destination.toPath().startsWith(canonicalRoot.toPath()) || isProtectedAndroidPath(destination)) {
+            val child = File(destination, segment).canonicalFile
+            if (!child.toPath().startsWith(canonicalRoot.toPath()) || isProtectedAndroidPath(child)) {
                 throw IllegalStateException("Android/data and Android/obb are restricted")
             }
+            if (child.exists() && !child.isDirectory) {
+                throw IllegalStateException("A file already exists where a destination folder is required: $segment")
+            }
+            if (!child.exists() && !child.mkdir()) {
+                throw IllegalStateException("Cannot create destination subfolder: $segment")
+            }
+            destination = child
         }
         if (!destination.isDirectory || isProtectedAndroidPath(destination)) throw IllegalStateException("Internal destination folder is unavailable or restricted")
         val finalFile = File(destination, job.fileName)
