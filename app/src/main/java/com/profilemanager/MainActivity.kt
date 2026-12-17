@@ -17,6 +17,8 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.grid.GridCells
@@ -325,14 +327,17 @@ private fun ProFileManagerApp() {
                 TopAppBar(
                     navigationIcon = { IconButton(onClick = { scope.launch { drawerState.open() } }) { Icon(Icons.Default.Menu, contentDescription = "Open navigation") } },
                     title = {
-                      Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Icon(Icons.Default.Home, contentDescription = "Home", tint = Color.White)
-                        Surface(color = Color.White.copy(alpha = 0.16f), shape = MaterialTheme.shapes.large) {
-                          Row(Modifier.padding(horizontal = 12.dp, vertical = 7.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Icon(Icons.Default.Smartphone, null, tint = Color.White, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(6.dp)); Text(if (activePane == Pane.PHONE) "Local" else "USB / SD", color = Color.White)
+                      val activeState = if (activePane == Pane.PHONE) phone else source
+                      Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        IconButton(onClick = { activeState.root?.let { scan(activePane, it, it, listOf(it)) } }) { Icon(Icons.Default.Home, contentDescription = "Storage root", tint = Color.White) }
+                        activeState.stack.forEachIndexed { index, folder ->
+                          Surface(color = if (index == activeState.stack.lastIndex) Color.White.copy(alpha = 0.22f) else Color.Transparent,
+                            shape = MaterialTheme.shapes.large, onClick = { activeState.root?.let { root -> scan(activePane, folder, root, activeState.stack.take(index + 1)) } }) {
+                            Text(folder.name ?: if (index == 0) "Storage" else "Folder", color = Color.White, maxLines = 1, modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp))
                           }
+                          if (index < activeState.stack.lastIndex) Icon(Icons.Default.ChevronRight, null, tint = Color.White.copy(alpha = 0.8f), modifier = Modifier.size(16.dp))
                         }
+                        if (activeState.stack.isEmpty()) Text(if (activePane == Pane.PHONE) "Internal Storage" else "USB / SD", color = Color.White)
                       }
                     },
                     actions = {
@@ -340,13 +345,15 @@ private fun ProFileManagerApp() {
                       Box {
                         IconButton(onClick = { overflowExpanded = true }) { Icon(Icons.Default.MoreVert, contentDescription = "More") }
                         DropdownMenu(expanded = overflowExpanded, onDismissRequest = { overflowExpanded = false }) {
-                          listOf("New", "Refresh", "View", "Windows", "File Analyzer", "History").forEach { action ->
+                          listOf("Local Storage", "USB / SD", "New", "Refresh", "View", "Windows", "File Analyzer", "Transfers").forEach { action ->
                             DropdownMenuItem(text = { Text(action) }, onClick = {
                               overflowExpanded = false
                               when (action) {
                                 "Refresh" -> { val pane = if (activePane == Pane.PHONE) phone else source; pane.stack.lastOrNull()?.let { scan(activePane, it, pane.root ?: it, pane.stack) } }
                                 "View" -> gridMode = !gridMode
-                                "History" -> selectedTab = 1
+                                "History", "Transfers" -> selectedTab = 1
+                                "USB / SD" -> { selectedTab = 0; activePane = Pane.SOURCE; if (source.root == null) sourcePicker.launch(null) }
+                                "Local Storage" -> { selectedTab = 0; activePane = Pane.PHONE; if (phone.root == null) requestAllFilesAccess() }
                                 "New" -> message = "New folder creation will be added in the next UI pass."
                                 "Windows" -> message = "Dual-pane mode is available in landscape."
                                 "File Analyzer" -> message = "File Analyzer is planned for a later update."
@@ -359,12 +366,6 @@ private fun ProFileManagerApp() {
                     colors = TopAppBarDefaults.topAppBarColors(containerColor = Color(0xFF2475E8), titleContentColor = Color.White, navigationIconContentColor = Color.White, actionIconContentColor = Color.White)
                 )
             },
-            bottomBar = {
-                NavigationBar {
-                    NavigationBarItem(selected = selectedTab == 0, onClick = { selectedTab = 0 }, icon = { Icon(Icons.Default.Folder, null) }, label = { Text("Files") })
-                    NavigationBarItem(selected = selectedTab == 1, onClick = { selectedTab = 1 }, icon = { Icon(Icons.Default.SwapVert, null) }, label = { Text("Transfers") })
-                }
-            }
         ) { padding ->
             if (selectedTab == 1) {
                 LazyColumn(Modifier.fillMaxSize().padding(padding).padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -383,12 +384,8 @@ private fun ProFileManagerApp() {
                     if (history.isEmpty()) item { Text("No transfers yet.") }
                 }
             } else {
-                Column(Modifier.fillMaxSize().padding(padding).padding(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                        OutlinedButton(onClick = { sourcePicker.launch(null) }, modifier = Modifier.weight(1f)) { Icon(Icons.Default.Usb, null); Spacer(Modifier.width(4.dp)); Text("USB / SD", maxLines = 1) }
-                        OutlinedButton(onClick = { requestAllFilesAccess() }, modifier = Modifier.weight(1f)) { Icon(Icons.Default.Smartphone, null); Spacer(Modifier.width(4.dp)); Text(if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && Environment.isExternalStorageManager()) "Refresh Internal" else "Internal Storage", maxLines = 1) }
-                    }
-                    if (activePane == Pane.PHONE && phone.root == null) {
+                Column(Modifier.fillMaxSize().padding(padding), verticalArrangement = Arrangement.spacedBy(0.dp)) {
+                            if (activePane == Pane.PHONE && phone.root == null) {
                         Card(Modifier.fillMaxWidth()) {
                             Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                 Text("Show phone files inside Pro File Manager", style = MaterialTheme.typography.titleSmall)
@@ -406,11 +403,6 @@ private fun ProFileManagerApp() {
                         }
                     }
                     if (searchExpanded) OutlinedTextField(value = search, onValueChange = { search = it }, modifier = Modifier.fillMaxWidth(), singleLine = true, placeholder = { Text("Search this folder") }, leadingIcon = { Icon(Icons.Default.Search, null) }, trailingIcon = { IconButton(onClick = { search = ""; searchExpanded = false }) { Icon(Icons.Default.Close, "Close search") } })
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(if (clipboard.isEmpty()) "Clipboard empty" else "${clipboard.size} item(s) • ${if (cutMode) "Cut" else "Copy"}", Modifier.weight(1f), style = MaterialTheme.typography.labelMedium)
-                        TextButton(onClick = { clipboard = emptyList(); cutMode = false }) { Text("Clear") }
-                        Button(onClick = { pasteTo(Pane.PHONE) }, enabled = clipboard.isNotEmpty() && phone.stack.isNotEmpty()) { Text("Paste to Phone") }
-                    }
                     if (landscape) {
                         Row(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             PaneBrowser("USB / SD", source, Pane.SOURCE, activePane == Pane.SOURCE, gridMode, search,
@@ -427,10 +419,6 @@ private fun ProFileManagerApp() {
                                 onPreview = { preview = it }, onManage = { activePane = Pane.PHONE; manageItem = it; renameText = it.name }, modifier = Modifier.weight(1f))
                         }
                     } else {
-                        TabRow(selectedTabIndex = if (activePane == Pane.SOURCE) 0 else 1) {
-                            Tab(selected = activePane == Pane.SOURCE, onClick = { activePane = Pane.SOURCE }, text = { Text("USB / SD") })
-                            Tab(selected = activePane == Pane.PHONE, onClick = { activePane = Pane.PHONE }, text = { Text("Phone Storage") })
-                        }
                         val pane = if (activePane == Pane.SOURCE) source else phone
                         PaneBrowser(if (activePane == Pane.SOURCE) "USB / SD" else "PHONE STORAGE", pane, activePane, true, gridMode, search,
                             onActivate = {}, onOpen = { doc -> val p = if (activePane == Pane.SOURCE) source else phone; scan(activePane, doc, p.root ?: doc, p.stack + doc) },
@@ -439,7 +427,7 @@ private fun ProFileManagerApp() {
                             onCut = { clipboard = it; clipboardRootUri = pane.root?.uri; cutMode = true; message = "Cut selection staged for verified move." },
                             onPreview = { preview = it }, onManage = { manageItem = it; renameText = it.name }, modifier = Modifier.weight(1f))
                     }
-                    Text("Internal free: ${formatBytes(freeBytes)} • ${message}", style = MaterialTheme.typography.labelSmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    if (message.startsWith("Cannot") || message.contains("failed", true) || message.contains("denied", true)) Text(message, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp))
                 }
             }
         }
