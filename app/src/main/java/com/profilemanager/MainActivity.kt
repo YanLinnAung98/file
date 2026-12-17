@@ -153,20 +153,20 @@ private fun ProFileManagerApp() {
                     val selection: String
                     val args: Array<String>
                     when (category) {
-                        "Video" -> { selection = "\${MediaStore.Files.FileColumns.MEDIA_TYPE}=?"; args = arrayOf(MediaStore.Files.FileColumns.MEDIA_TYPE_VIDEO.toString()) }
-                        "Images" -> { selection = "\${MediaStore.Files.FileColumns.MEDIA_TYPE}=?"; args = arrayOf(MediaStore.Files.FileColumns.MEDIA_TYPE_IMAGE.toString()) }
+                        "Video" -> { selection = "${MediaStore.Files.FileColumns.MEDIA_TYPE}=?"; args = arrayOf(MediaStore.Files.FileColumns.MEDIA_TYPE_VIDEO.toString()) }
+                        "Images" -> { selection = "${MediaStore.Files.FileColumns.MEDIA_TYPE}=?"; args = arrayOf(MediaStore.Files.FileColumns.MEDIA_TYPE_IMAGE.toString()) }
                         "Documents" -> {
-                            selection = "(\${MediaStore.Files.FileColumns.MIME_TYPE} LIKE ? OR \${MediaStore.Files.FileColumns.MIME_TYPE} LIKE ? OR \${MediaStore.Files.FileColumns.MIME_TYPE} IN (?,?,?,?))"
+                            selection = "(${MediaStore.Files.FileColumns.MIME_TYPE} LIKE ? OR ${MediaStore.Files.FileColumns.MIME_TYPE} LIKE ? OR ${MediaStore.Files.FileColumns.MIME_TYPE} IN (?,?,?,?))"
                             args = arrayOf("application/%", "text/%", "application/pdf", "application/msword", "application/rtf", "application/vnd.oasis.opendocument.text")
                         }
                         "Downloads" -> {
-                            selection = "\${MediaStore.Files.FileColumns.RELATIVE_PATH} LIKE ?"
+                            selection = "${MediaStore.Files.FileColumns.RELATIVE_PATH} LIKE ?"
                             args = arrayOf("Download/%")
                         }
                         else -> { selection = "1"; args = emptyArray() }
                     }
                     val found = mutableListOf<BrowserItem>()
-                    context.contentResolver.query(collection, columns, selection, args, "\${MediaStore.Files.FileColumns.DISPLAY_NAME} COLLATE NOCASE ASC")?.use { cursor ->
+                    context.contentResolver.query(collection, columns, selection, args, "${MediaStore.Files.FileColumns.DISPLAY_NAME} COLLATE NOCASE ASC")?.use { cursor ->
                         val idCol = cursor.getColumnIndexOrThrow(MediaStore.Files.FileColumns._ID)
                         val nameCol = cursor.getColumnIndexOrThrow(MediaStore.Files.FileColumns.DISPLAY_NAME)
                         val sizeCol = cursor.getColumnIndexOrThrow(MediaStore.Files.FileColumns.SIZE)
@@ -185,7 +185,7 @@ private fun ProFileManagerApp() {
             val root = phone.root ?: DocumentFile.fromFile(Environment.getExternalStorageDirectory())
             phone = PaneState(root, listOf(root), result.getOrDefault(emptyList()), false)
             activePane = Pane.PHONE
-            message = result.fold({ "\$category: \${it.size} files found" }, { "Cannot load \$category: \${it.message}" })
+            message = result.fold({ "\$category: ${it.size} files found" }, { "Cannot load \$category: ${it.message}" })
         }
     }
 
@@ -504,8 +504,8 @@ private fun ProFileManagerApp() {
                         Card(Modifier.fillMaxWidth()) {
                             Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                 Text("Transfer Queue", style = MaterialTheme.typography.titleLarge)
-                                Text("\${activeJobs.size} active • $completedJobs completed • $failedJobs failed / skipped", style = MaterialTheme.typography.bodySmall)
-                                Text("Active data: \${formatBytes(activeJobs.sumOf { it.size })}", style = MaterialTheme.typography.labelMedium)
+                                Text("${activeJobs.size} active • $completedJobs completed • $failedJobs failed / skipped", style = MaterialTheme.typography.bodySmall)
+                                Text("Active data: ${formatBytes(activeJobs.sumOf { it.size })}", style = MaterialTheme.typography.labelMedium)
                                 Text(message, style = MaterialTheme.typography.bodySmall)
                             }
                         }
@@ -657,7 +657,7 @@ private fun ProFileManagerApp() {
     manageItem?.let { item ->
         AlertDialog(
             onDismissRequest = { manageItem = null },
-            title = { Text("Manage \${item.name}", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+            title = { Text("Manage ${item.name}", maxLines = 1, overflow = TextOverflow.Ellipsis) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(if (item.isDirectory) "Folder" else "File")
@@ -733,7 +733,7 @@ private fun ProFileManagerApp() {
                             val ok = withContext(Dispatchers.IO) {
                                 runCatching { target.doc.exists() && target.doc.delete() }.getOrDefault(false)
                             }
-                            message = if (ok) "Deleted \${target.name}" else "Delete failed; item may be protected, unavailable, or in use."
+                            message = if (ok) "Deleted ${target.name}" else "Delete failed; item may be protected, unavailable, or in use."
                             val paneState = if (activePane == Pane.SOURCE) source else phone
                             paneState.stack.lastOrNull()?.let { scan(activePane, it, paneState.root ?: it, paneState.stack) }
                         }
@@ -783,7 +783,7 @@ private fun ProFileManagerApp() {
                                         if (!created) throw IllegalStateException("Storage provider refused to create the folder.")
                                     }
                                 }
-                                message = outcome.fold({ "Folder created: $name" }, { "Create folder failed: \${it.message}" })
+                                message = outcome.fold({ "Folder created: $name" }, { "Create folder failed: ${it.message}" })
                                 val state = if (activePane == Pane.PHONE) phone else source
                                 state.stack.lastOrNull()?.let { scan(activePane, it, state.root ?: it, state.stack) }
                             }
