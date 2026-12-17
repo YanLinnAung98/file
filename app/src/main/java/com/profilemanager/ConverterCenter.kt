@@ -554,7 +554,8 @@ private fun saveToConverterFolder(context: Context, name: String, mime: String, 
         val uri = context.contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values) ?: throw IOException("Cannot create export")
         try {
             context.contentResolver.openOutputStream(uri)?.use(writer) ?: throw IOException("Cannot open export output")
-            context.contentResolver.update(uri, ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) }, null, null)
+            val published = context.contentResolver.update(uri, ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) }, null, null)
+            if (published <= 0) throw IOException("Cannot publish converted file")
             rememberConverterExport(context, name, uri.toString())
             return uri
         } catch (error: Throwable) {
@@ -670,6 +671,8 @@ private fun startMediaConversion(
         val listener = object : Transformer.Listener {
             override fun onCompleted(composition: Composition, exportResult: ExportResult) {
                 conversionFinished.set(true)
+                setCancel(null)
+                setTransformer(null)
                 if (conversionCancelled.get()) {
                     temp.delete()
                     setProgress(0f)
