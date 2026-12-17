@@ -110,6 +110,8 @@ private fun ProFileManagerApp() {
     var manageItem by remember { mutableStateOf<BrowserItem?>(null) }
     var deleteConfirmItem by remember { mutableStateOf<BrowserItem?>(null) }
     var renameText by remember { mutableStateOf("") }
+    var newFolderDialog by remember { mutableStateOf(false) }
+    var newFolderName by remember { mutableStateOf("") }
 
     fun updatePane(which: Pane, value: PaneState) {
         if (which == Pane.SOURCE) source = value else phone = value
@@ -135,7 +137,6 @@ private fun ProFileManagerApp() {
     }
 
     fun scanCategory(category: String) {
-        if (category == "All") { openInternalRoot(); return }
         val token = ++phoneScanToken
         phone = phone.copy(loading = true)
         scope.launch {
@@ -185,20 +186,6 @@ private fun ProFileManagerApp() {
             phone = PaneState(root, listOf(root), result.getOrDefault(emptyList()), false)
             activePane = Pane.PHONE
             message = result.fold({ "\$category: \${it.size} files found" }, { "Cannot load \$category: \${it.message}" })
-        }
-    }
-
-    fun openHomeCategory(category: String) {
-        homeScreen = false
-        categoryFilter = category
-        activePane = Pane.PHONE
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && !Environment.isExternalStorageManager()) {
-            requestAllFilesAccess()
-        } else if (Build.VERSION.SDK_INT <= Build.VERSION_CODES.P &&
-            context.checkSelfPermission(android.Manifest.permission.READ_EXTERNAL_STORAGE) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
-            requestAllFilesAccess()
-        } else {
-            scanCategory(category)
         }
     }
 
@@ -281,6 +268,20 @@ private fun ProFileManagerApp() {
                 message = "Android 10 uses scoped storage. Choose an accessible folder once to browse it inside this app."
                 phonePicker.launch(null)
             }
+        }
+    }
+
+    fun openHomeCategory(category: String) {
+        homeScreen = false
+        categoryFilter = category
+        activePane = Pane.PHONE
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && !Environment.isExternalStorageManager()) {
+            requestAllFilesAccess()
+        } else if (Build.VERSION.SDK_INT <= Build.VERSION_CODES.P &&
+            context.checkSelfPermission(android.Manifest.permission.READ_EXTERNAL_STORAGE) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+            requestAllFilesAccess()
+        } else {
+            scanCategory(category)
         }
     }
 
@@ -477,10 +478,11 @@ private fun ProFileManagerApp() {
                       Box {
                         IconButton(onClick = { overflowExpanded = true }) { Icon(Icons.Default.MoreVert, contentDescription = "More") }
                         DropdownMenu(expanded = overflowExpanded, onDismissRequest = { overflowExpanded = false }) {
-                          listOf("Refresh", "Transfers").forEach { action ->
+                          listOf("New folder", "Refresh", "Transfers").forEach { action ->
                             DropdownMenuItem(text = { Text(action) }, onClick = {
                               overflowExpanded = false
                               when (action) {
+                                "New folder" -> { newFolderName = ""; newFolderDialog = true }
                                 "Refresh" -> { val pane = if (activePane == Pane.PHONE) phone else source; pane.stack.lastOrNull()?.let { scan(activePane, it, pane.root ?: it, pane.stack) } }
                                 "Transfers" -> selectedTab = 1
                               }
@@ -495,7 +497,19 @@ private fun ProFileManagerApp() {
         ) { padding ->
             if (selectedTab == 1) {
                 LazyColumn(Modifier.fillMaxSize().padding(padding).padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    item { Text("Transfer Queue", style = MaterialTheme.typography.titleLarge); Text(message, style = MaterialTheme.typography.bodySmall) }
+                    item {
+                        val activeJobs = history.filter { it.state in setOf("Queued", "Running", "Interrupted", "Finalizing", "DestinationVerified") }
+                        val completedJobs = history.count { it.state == "Completed" }
+                        val failedJobs = history.count { it.state in setOf("Failed", "Skipped") }
+                        Card(Modifier.fillMaxWidth()) {
+                            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text("Transfer Queue", style = MaterialTheme.typography.titleLarge)
+                                Text("\${activeJobs.size} active • $completedJobs completed • $failedJobs failed / skipped", style = MaterialTheme.typography.bodySmall)
+                                Text("Active data: \${formatBytes(activeJobs.sumOf { it.size })}", style = MaterialTheme.typography.labelMedium)
+                                Text(message, style = MaterialTheme.typography.bodySmall)
+                            }
+                        }
+                    }
                     items(history, key = { it.id }) { job ->
                         Card(Modifier.fillMaxWidth().clickable { details = job }) {
                             Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -729,6 +743,55 @@ private fun ProFileManagerApp() {
             dismissButton = {
                 TextButton(onClick = { deleteConfirmItem = null }) { Text("Keep item") }
             }
+        )
+    }
+
+    if (newFolderDialog) {
+        AlertDialog(
+            onDismissRequest = { newFolderDialog = false },
+            title = { Text("Create new folder") },
+            text = {
+                OutlinedTextField(
+                    value = newFolderName,
+                    onValueChange = { newFolderName = it },
+                    label = { Text("Folder name") },
+                    singleLine = true
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    val name = newFolderName.trim()
+                    val invalid = name.isBlank() || name == "." || name == ".." ||
+                        name.contains("/") || name.contains(92.toChar()) || name.any { it.code < 32 }
+                    if (invalid) {
+                        message = "Enter a valid folder name."
+                    } else {
+                        val current = (if (activePane == Pane.PHONE) phone else source).stack.lastOrNull()
+                        if (current == null || !current.isDirectory) {
+                            message = "Open a destination folder first."
+                        } else {
+                            newFolderDialog = false
+                            scope.launch {
+                                val outcome = withContext(Dispatchers.IO) {
+                                    runCatching {
+                                        if (current.findFile(name) != null) throw IllegalStateException("A file or folder with this name already exists.")
+                                        val created = if (current.uri.scheme == "file") {
+                                            val target = File(current.uri.path ?: error("Invalid folder path"), name)
+                                            if (!target.mkdir()) throw IllegalStateException("Could not create folder.")
+                                            true
+                                        } else current.createDirectory(name) != null
+                                        if (!created) throw IllegalStateException("Storage provider refused to create the folder.")
+                                    }
+                                }
+                                message = outcome.fold({ "Folder created: $name" }, { "Create folder failed: \${it.message}" })
+                                val state = if (activePane == Pane.PHONE) phone else source
+                                state.stack.lastOrNull()?.let { scan(activePane, it, state.root ?: it, state.stack) }
+                            }
+                        }
+                    }
+                }) { Text("Create") }
+            },
+            dismissButton = { TextButton(onClick = { newFolderDialog = false }) { Text("Cancel") } }
         )
     }
 
