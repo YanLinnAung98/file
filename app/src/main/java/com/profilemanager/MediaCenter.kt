@@ -110,8 +110,10 @@ internal fun MediaCenter(uri: android.net.Uri, fileName: String, fileSize: Long,
     var brightness by remember(uri) { mutableFloatStateOf(activity?.window?.attributes?.screenBrightness?.takeIf { it >= 0f } ?: 0.5f) }
     DisposableEffect(activity) {
         val originalBrightness = activity?.window?.attributes?.screenBrightness ?: -1f
+        val originalOrientation = activity?.requestedOrientation ?: ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
         onDispose {
             activity?.window?.attributes = activity.window.attributes.apply { screenBrightness = originalBrightness }
+            activity?.requestedOrientation = originalOrientation
         }
     }
     val prefs = remember(context) { context.getSharedPreferences("media_resume", android.content.Context.MODE_PRIVATE) }
