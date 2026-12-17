@@ -930,7 +930,7 @@ private fun PaneBrowser(
                             },
                             onLongClick = { selected = selected + item.doc.uri.toString(); anchorIndex = index }
                         ).padding(horizontal = 14.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-                        if (!item.isDirectory && showThumbnails && (item.mimeType ?: item.doc.type)?.startsWith("video/") == true) MediaFileThumbnail(item.doc.uri, Modifier.size(52.dp), (item.mimeType ?: item.doc.type).orEmpty())
+                        if (!item.isDirectory && showThumbnails && ((item.mimeType ?: item.doc.type)?.startsWith("video/") == true || (item.mimeType ?: item.doc.type)?.startsWith("image/") == true)) MediaFileThumbnail(item.doc.uri, Modifier.size(52.dp), (item.mimeType ?: item.doc.type).orEmpty())
                         else Icon(if (item.isDirectory) Icons.Default.Folder else Icons.Default.InsertDriveFile, null, tint = Color(0xFF78AEF5), modifier = Modifier.size(34.dp))
                         Spacer(Modifier.width(12.dp))
                         Column(Modifier.weight(1f)) {
