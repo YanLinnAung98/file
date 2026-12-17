@@ -83,6 +83,8 @@ private fun ProFileManagerApp() {
     var phone by remember { mutableStateOf(PaneState()) }
     var activePane by remember { mutableStateOf(Pane.PHONE) }
     var selectedTab by remember { mutableStateOf(0) }
+    var homeScreen by remember { mutableStateOf(true) }
+    var categoryFilter by remember { mutableStateOf("All") }
     var gridMode by remember { mutableStateOf(true) }
     var viewStyle by remember { mutableStateOf("Medium icons") }
     var sortBy by remember { mutableStateOf("Name") }
@@ -324,9 +326,10 @@ private fun ProFileManagerApp() {
         }
     }
 
-    BackHandler(enabled = preview != null || selectedTab != 0 || searchExpanded || (if (activePane == Pane.PHONE) phone.stack.size > 1 else source.stack.size > 1) || drawerState.isOpen) {
+    BackHandler(enabled = preview != null || homeScreen.not() || selectedTab != 0 || searchExpanded || (if (activePane == Pane.PHONE) phone.stack.size > 1 else source.stack.size > 1) || drawerState.isOpen) {
         when {
             preview != null -> preview = null
+            homeScreen.not() && selectedTab == 0 && (if (activePane == Pane.PHONE) phone.stack.size <= 1 else source.stack.size <= 1) -> { homeScreen = true; categoryFilter = "All" }
             drawerState.isOpen -> scope.launch { drawerState.close() }
             selectedTab != 0 -> selectedTab = 0
             searchExpanded -> { search = ""; searchExpanded = false }
@@ -353,8 +356,8 @@ private fun ProFileManagerApp() {
                   (entry == "Transfers" && selectedTab == 1),
                 onClick = {
                   when (entry) {
-                    "Local" -> { selectedTab = 0; activePane = Pane.PHONE }
-                    "USB / SD" -> { selectedTab = 0; activePane = Pane.SOURCE; if (source.root == null) sourcePicker.launch(null) }
+                    "Local" -> { selectedTab = 0; activePane = Pane.PHONE; homeScreen = false; categoryFilter = "All" }
+                    "USB / SD" -> { selectedTab = 0; activePane = Pane.SOURCE; homeScreen = false; categoryFilter = "All"; if (source.root == null) sourcePicker.launch(null) }
                     "Transfers" -> selectedTab = 1
                   }
                   scope.launch { drawerState.close() }
@@ -368,7 +371,7 @@ private fun ProFileManagerApp() {
         Scaffold(
             topBar = {
                 TopAppBar(
-                    navigationIcon = { IconButton(onClick = { scope.launch { drawerState.open() } }) { Icon(Icons.Default.Menu, contentDescription = "Open navigation") } },
+                    navigationIcon = { IconButton(onClick = { homeScreen = true; scope.launch { drawerState.open() } }) { Icon(Icons.Default.Menu, contentDescription = "Open navigation") } },
                     title = {
                       val activeState = if (activePane == Pane.PHONE) phone else source
                       Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -440,6 +443,77 @@ private fun ProFileManagerApp() {
                     }
                     if (history.isEmpty()) item { Text("No transfers yet.") }
                 }
+            } else if (homeScreen) {
+                val stats = remember { runCatching { StatFs(Environment.getExternalStorageDirectory().absolutePath) }.getOrNull() }
+                val totalBytes = stats?.totalBytes ?: 0L
+                val availableBytes = stats?.availableBytes ?: freeBytes
+                val usedBytes = (totalBytes - availableBytes).coerceAtLeast(0L)
+                Column(Modifier.fillMaxSize().padding(padding).padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                    Text("Storage", style = MaterialTheme.typography.titleLarge, modifier = Modifier.padding(top = 16.dp))
+                    Card(Modifier.fillMaxWidth().clickable {
+                        homeScreen = false; categoryFilter = "All"; activePane = Pane.PHONE
+                        if (phone.root == null) requestAllFilesAccess() else phone.root?.let { scan(Pane.PHONE, it, it, listOf(it)) }
+                    }, colors = CardDefaults.cardColors(containerColor = Color(0xFFEAF2FF))) {
+                        Column(Modifier.fillMaxWidth().padding(18.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Icon(Icons.Default.Smartphone, null, tint = Color(0xFF2475E8), modifier = Modifier.size(34.dp))
+                                Spacer(Modifier.width(12.dp))
+                                Column(Modifier.weight(1f)) {
+                                    Text("Internal Storage", style = MaterialTheme.typography.titleMedium)
+                                    Text("Phone storage", style = MaterialTheme.typography.bodySmall, color = Color.Gray)
+                                }
+                                Icon(Icons.Default.ChevronRight, null)
+                            }
+                            if (totalBytes > 0L) {
+                                LinearProgressIndicator(progress = { (usedBytes.toFloat() / totalBytes.toFloat()).coerceIn(0f, 1f) }, modifier = Modifier.fillMaxWidth())
+                                Text("${formatBytes(usedBytes)} used • ${formatBytes(availableBytes)} free of ${formatBytes(totalBytes)}", style = MaterialTheme.typography.labelSmall)
+                            } else Text("Tap to open phone files", style = MaterialTheme.typography.bodySmall)
+                        }
+                    }
+                    Card(Modifier.fillMaxWidth().clickable {
+                        homeScreen = false; categoryFilter = "All"; activePane = Pane.SOURCE
+                        if (source.root == null || !source.root!!.exists()) sourcePicker.launch(null)
+                        else source.root?.let { scan(Pane.SOURCE, it, it, listOf(it)) }
+                    }) {
+                        Row(Modifier.fillMaxWidth().padding(18.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Default.Usb, null, tint = Color(0xFF2475E8), modifier = Modifier.size(34.dp))
+                            Spacer(Modifier.width(12.dp))
+                            Column(Modifier.weight(1f)) {
+                                Text("USB / OTG Storage", style = MaterialTheme.typography.titleMedium)
+                                Text(if (source.root?.exists() == true) "Connected drive • Tap to browse" else "Connect USB OTG, then tap to select drive", style = MaterialTheme.typography.bodySmall, color = Color.Gray)
+                            }
+                            Icon(Icons.Default.ChevronRight, null)
+                        }
+                    }
+                    Text("Categories", style = MaterialTheme.typography.titleLarge)
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        listOf(Triple("Video", Icons.Default.VideoLibrary, Color(0xFFEAF2FF)), Triple("Images", Icons.Default.Image, Color(0xFFFFF0E8))).forEach { (label, icon, tint) ->
+                            Card(Modifier.weight(1f).clickable {
+                                homeScreen = false; categoryFilter = label; activePane = Pane.PHONE
+                                if (phone.root == null) requestAllFilesAccess() else phone.root?.let { scan(Pane.PHONE, it, it, listOf(it)) }
+                            }, colors = CardDefaults.cardColors(containerColor = tint)) {
+                                Column(Modifier.fillMaxWidth().padding(vertical = 20.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                                    Icon(icon, null, tint = Color(0xFF2475E8), modifier = Modifier.size(32.dp))
+                                    Text(label, style = MaterialTheme.typography.labelLarge)
+                                }
+                            }
+                        }
+                    }
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        listOf(Triple("Documents", Icons.Default.Description, Color(0xFFEAF7EF)), Triple("Downloads", Icons.Default.Download, Color(0xFFFFF7DF))).forEach { (label, icon, tint) ->
+                            Card(Modifier.weight(1f).clickable {
+                                homeScreen = false; categoryFilter = label; activePane = Pane.PHONE
+                                if (phone.root == null) requestAllFilesAccess() else phone.root?.let { scan(Pane.PHONE, it, it, listOf(it)) }
+                            }, colors = CardDefaults.cardColors(containerColor = tint)) {
+                                Column(Modifier.fillMaxWidth().padding(vertical = 20.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                                    Icon(icon, null, tint = Color(0xFF2475E8), modifier = Modifier.size(32.dp))
+                                    Text(label, style = MaterialTheme.typography.labelLarge)
+                                }
+                            }
+                        }
+                    }
+                    Text("USB access may require selecting the drive once using Android's folder picker.", style = MaterialTheme.typography.bodySmall, color = Color.Gray)
+                }
             } else {
                 Column(Modifier.fillMaxSize().padding(padding), verticalArrangement = Arrangement.spacedBy(0.dp)) {
                             if (activePane == Pane.PHONE && phone.root == null) {
@@ -469,7 +543,7 @@ private fun ProFileManagerApp() {
                     }
                     if (landscape) {
                         Row(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            PaneBrowser("USB / SD", source, Pane.SOURCE, activePane == Pane.SOURCE, viewStyle, search, sortBy, sortAscending, showThumbnails,
+                            PaneBrowser("USB / SD", source, Pane.SOURCE, activePane == Pane.SOURCE, viewStyle, search, sortBy, sortAscending, showThumbnails, categoryFilter,
                                 onActivate = { activePane = Pane.SOURCE }, onOpen = { scan(Pane.SOURCE, it, source.root ?: it, source.stack + it) },
                                 onUp = { if (source.stack.size > 1) scan(Pane.SOURCE, source.stack[source.stack.lastIndex - 1], source.root!!, source.stack.dropLast(1)) },
                                 onCopy = { clipboard = it; clipboardRootUri = source.root?.uri; cutMode = false; message = "${it.size} item(s) copied" },
@@ -608,14 +682,24 @@ private fun ProFileManagerApp() {
 @Composable
 private fun PaneBrowser(
     title: String, pane: PaneState, which: Pane, active: Boolean, viewStyle: String, search: String,
-    sortBy: String, sortAscending: Boolean, showThumbnails: Boolean,
+    sortBy: String, sortAscending: Boolean, showThumbnails: Boolean, categoryFilter: String,
     onActivate: () -> Unit, onOpen: (DocumentFile) -> Unit, onUp: () -> Unit,
     onCopy: (List<Uri>) -> Unit, onCut: (List<Uri>) -> Unit, onPreview: (BrowserItem) -> Unit,
     onManage: (BrowserItem) -> Unit = {}, modifier: Modifier = Modifier
 ) {
     var selected by remember(which, pane.stack.lastOrNull()?.uri?.toString()) { mutableStateOf(setOf<String>()) }
     var anchorIndex by remember(which, pane.stack.lastOrNull()?.uri?.toString()) { mutableIntStateOf(-1) }
-    val filtered = pane.items.filter { it.name.contains(search, true) }
+    val filtered = pane.items.filter { item ->
+        val mime = item.doc.type.orEmpty().lowercase()
+        val matchesCategory = when (categoryFilter) {
+            "Video" -> mime.startsWith("video/")
+            "Images" -> mime.startsWith("image/")
+            "Documents" -> mime.startsWith("text/") || mime == "application/pdf" || mime.contains("document") || mime.contains("word") || mime.contains("spreadsheet") || mime.contains("presentation")
+            "Downloads" -> item.doc.uri.toString().contains("/Download", true) || item.name.contains("download", true)
+            else -> true
+        }
+        matchesCategory && item.name.contains(search, true)
+    }
     val comparator = when (sortBy) {
         "Type" -> compareBy<BrowserItem> { it.doc.type ?: "application/octet-stream" }.thenBy { it.name.lowercase() }
         "Size" -> compareBy<BrowserItem> { it.size }.thenBy { it.name.lowercase() }
