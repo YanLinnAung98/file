@@ -1187,6 +1187,7 @@ private fun PaneBrowser(
     val context = LocalContext.current
     var selected by remember(which, pane.stack.lastOrNull()?.uri?.toString()) { mutableStateOf(setOf<String>()) }
     var anchorIndex by remember(which, pane.stack.lastOrNull()?.uri?.toString()) { mutableIntStateOf(-1) }
+    var selectedMoreExpanded by remember { mutableStateOf(false) }
     BackHandler(enabled = active && selected.isNotEmpty()) { selected = emptySet(); anchorIndex = -1 }
     val visible = remember(pane.items, search, categoryFilter, sortBy, sortAscending, favoritesOnly, favoriteUris, showHiddenSystemFiles) {
         val filtered = pane.items.filter { item ->
@@ -1337,28 +1338,53 @@ private fun PaneBrowser(
             }
         }
         if (selected.isNotEmpty()) {
-            Surface(Modifier.fillMaxWidth(), color = Color(0xFFF4F5F8), shadowElevation = 8.dp) {
-                Column {
-                    Text(
-                        "${selectedItems.size} visible selected • ${formatBytes(selectedItems.filterNot { it.isDirectory }.sumOf { it.size })} total files",
-                        Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 3.dp),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = Color(0xFF536174)
-                    )
-                    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 4.dp, vertical = 2.dp),
-                        verticalAlignment = Alignment.CenterVertically) {
-                        Text("${selected.size}", style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(horizontal = 8.dp))
-                        TextButton(onClick = { selected = visible.map { it.doc.uri.toString() }.toSet() }) { Icon(Icons.Default.SelectAll, null); Text("Select All") }
-                        TextButton(onClick = { selectInterval() }, enabled = selected.size > 1) { Icon(Icons.Default.SwapHoriz, null); Text("Interval") }
-                        TextButton(onClick = { selected = emptySet(); anchorIndex = -1 }) { Icon(Icons.Default.Close, null); Text("Cancel") }
+            Surface(Modifier.fillMaxWidth(), color = Color(0xFF2475E8), shadowElevation = 5.dp) {
+                Row(Modifier.fillMaxWidth().height(58.dp).padding(horizontal = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("${selectedItems.size} selected", color = Color.White, style = MaterialTheme.typography.titleMedium)
+                        Text("${formatBytes(selectedItems.filterNot { it.isDirectory }.sumOf { it.size })} • ${selectedItems.count { it.isDirectory }} folders",
+                            color = Color.White.copy(alpha = 0.78f), style = MaterialTheme.typography.labelSmall)
                     }
-                    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 4.dp, vertical = 3.dp),
-                        horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically) {
-                        TextButton(onClick = { onCopy(selectedItems.map { it.doc.uri }) }) { Icon(Icons.Default.ContentCopy, null); Text("Copy") }
-                        TextButton(onClick = { onCut(selectedItems.map { it.doc.uri }) }) { Icon(Icons.Default.ContentCut, null); Text("Cut") }
-                        TextButton(
-                            enabled = selectedItems.isNotEmpty() && selectedItems.none { it.isDirectory },
-                            onClick = {
+                    TextButton(onClick = { selected = visible.map { it.doc.uri.toString() }.toSet() }) {
+                        Icon(Icons.Default.SelectAll, null, tint = Color.White); Spacer(Modifier.width(4.dp)); Text("All", color = Color.White)
+                    }
+                    TextButton(onClick = { selectInterval() }, enabled = selected.size > 1) {
+                        Icon(Icons.Default.SwapHoriz, null, tint = Color.White); Spacer(Modifier.width(4.dp)); Text("Range", color = Color.White)
+                    }
+                    IconButton(onClick = { selected = emptySet(); anchorIndex = -1; selectedMoreExpanded = false }) {
+                        Icon(Icons.Default.Close, "Cancel selection", tint = Color.White)
+                    }
+                }
+            }
+            Surface(Modifier.fillMaxWidth(), color = MaterialTheme.colorScheme.surface, shadowElevation = 8.dp) {
+                Row(Modifier.fillMaxWidth().height(68.dp).padding(horizontal = 5.dp),
+                    horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically) {
+                    @Composable fun SelectionAction(icon: ImageVector, label: String, enabled: Boolean = true, onClick: () -> Unit) {
+                        Column(Modifier.weight(1f).fillMaxHeight().clickable(enabled = enabled, onClick = onClick).padding(vertical = 7.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
+                            Icon(icon, null, tint = if (enabled) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.28f), modifier = Modifier.size(23.dp))
+                            Spacer(Modifier.height(3.dp))
+                            Text(label, style = MaterialTheme.typography.labelSmall, color = if (enabled) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.28f))
+                        }
+                    }
+                    SelectionAction(Icons.Default.ContentCopy, "Copy") { onCopy(selectedItems.map { it.doc.uri }) }
+                    SelectionAction(Icons.Default.ContentCut, "Cut") { onCut(selectedItems.map { it.doc.uri }) }
+                    SelectionAction(Icons.Default.DeleteOutline, "Delete", selectedItems.size == 1) {
+                        selectedItems.singleOrNull()?.let(onManage)
+                    }
+                    SelectionAction(Icons.Default.DriveFileRenameOutline, "Rename", selectedItems.size == 1) {
+                        selectedItems.singleOrNull()?.let(onManage)
+                    }
+                    Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
+                        Column(Modifier.fillMaxWidth().clickable { selectedMoreExpanded = true }.padding(vertical = 7.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally) {
+                            Icon(Icons.Default.MoreVert, null, modifier = Modifier.size(23.dp))
+                            Spacer(Modifier.height(3.dp))
+                            Text("More", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        DropdownMenu(expanded = selectedMoreExpanded, onDismissRequest = { selectedMoreExpanded = false }) {
+                            DropdownMenuItem(text = { Text("Share") }, leadingIcon = { Icon(Icons.Default.Share, null) }, enabled = selectedItems.isNotEmpty() && selectedItems.none { it.isDirectory }, onClick = {
+                                selectedMoreExpanded = false
                                 val uris = selectedItems.map { it.doc.uri }
                                 runCatching {
                                     val shareIntent = Intent(Intent.ACTION_SEND_MULTIPLE).apply {
@@ -1370,12 +1396,24 @@ private fun PaneBrowser(
                                         addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                                     }
                                     context.startActivity(Intent.createChooser(shareIntent, "Share ${uris.size} files"))
-                                }.onFailure {
-                                    android.widget.Toast.makeText(context, "Unable to share selected files: ${it.message ?: "Unknown error"}", android.widget.Toast.LENGTH_SHORT).show()
-                                }
-                            }
-                        ) { Icon(Icons.Default.Share, null); Text("Share") }
-                        TextButton(enabled = selectedItems.size == 1, onClick = { selectedItems.singleOrNull()?.let(onManage) }) { Icon(Icons.Default.MoreVert, null); Text("More") }
+                                }.onFailure { android.widget.Toast.makeText(context, "Share failed: ${it.message ?: "Unknown error"}", android.widget.Toast.LENGTH_SHORT).show() }
+                            })
+                            DropdownMenuItem(text = { Text("Open / Play") }, leadingIcon = { Icon(Icons.Default.PlayArrow, null) }, enabled = selectedItems.size == 1 && !selectedItems.single().isDirectory, onClick = {
+                                selectedMoreExpanded = false; selectedItems.singleOrNull()?.let(onPreview)
+                            })
+                            DropdownMenuItem(text = { Text("Properties") }, leadingIcon = { Icon(Icons.Default.Info, null) }, enabled = selectedItems.size == 1, onClick = {
+                                selectedMoreExpanded = false; selectedItems.singleOrNull()?.let(onManage)
+                            })
+                            DropdownMenuItem(text = { Text("Add to favorites") }, leadingIcon = { Icon(Icons.Default.Star, null) }, onClick = {
+                                selectedMoreExpanded = false
+                                // Favorites are managed by the parent More menu; keep multi-selection intact.
+                                selectedItems.forEach { onManage(it) }
+                            })
+                            DropdownMenuItem(text = { Text("Invert selection") }, leadingIcon = { Icon(Icons.Default.Flip, null) }, onClick = {
+                                selectedMoreExpanded = false
+                                selected = visible.map { it.doc.uri.toString() }.filterNot { it in selected }.toSet()
+                            })
+                        }
                     }
                 }
             }
