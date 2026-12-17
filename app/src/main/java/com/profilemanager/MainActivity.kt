@@ -1275,7 +1275,22 @@ private fun PaneBrowser(
                     ) {
                         Box(Modifier.size(when (viewStyle) { "Large icons" -> 104.dp; "Small icons" -> 54.dp; else -> 80.dp }), contentAlignment = Alignment.Center) {
                             if (!item.isDirectory && showThumbnails && ((item.mimeType ?: item.doc.type)?.startsWith("video/") == true || (item.mimeType ?: item.doc.type)?.startsWith("image/") == true)) MediaFileThumbnail(item.doc.uri, Modifier.fillMaxSize(), (item.mimeType ?: item.doc.type).orEmpty())
-                            else Icon(if (item.isDirectory) Icons.Default.Folder else Icons.Default.InsertDriveFile, null, modifier = Modifier.fillMaxSize(), tint = Color(0xFF78AEF5))
+                            else {
+                                val mime = (item.mimeType ?: item.doc.type).orEmpty().lowercase()
+                                val iconTint = when {
+                                    item.isDirectory -> Color(0xFF438BE8)
+                                    mime.startsWith("image/") -> Color(0xFF16A085)
+                                    mime.startsWith("video/") -> Color(0xFF8E63CE)
+                                    mime.startsWith("audio/") -> Color(0xFFE39A32)
+                                    mime == "application/pdf" -> Color(0xFFE15B64)
+                                    mime.contains("zip") || mime.contains("rar") || mime.contains("archive") -> Color(0xFF9A7B55)
+                                    else -> Color(0xFF64748B)
+                                }
+                                Box(Modifier.size(62.dp).background(iconTint.copy(alpha = 0.12f), MaterialTheme.shapes.large), contentAlignment = Alignment.Center) {
+                                    Icon(if (item.isDirectory) Icons.Default.Folder else Icons.Default.InsertDriveFile, null,
+                                        modifier = Modifier.size(if (item.isDirectory) 48.dp else 38.dp), tint = iconTint)
+                                }
+                            }
                             if (checked) Icon(Icons.Default.CheckCircle, "Selected", tint = Color(0xFF2475E8), modifier = Modifier.align(Alignment.BottomEnd).size(22.dp))
                         }
                         Text(item.name, maxLines = 2, overflow = TextOverflow.Ellipsis,
@@ -1321,7 +1336,22 @@ private fun PaneBrowser(
                             onLongClick = { selected = selected + item.doc.uri.toString(); anchorIndex = index }
                         ).padding(horizontal = 14.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
                         if (!item.isDirectory && showThumbnails && ((item.mimeType ?: item.doc.type)?.startsWith("video/") == true || (item.mimeType ?: item.doc.type)?.startsWith("image/") == true)) MediaFileThumbnail(item.doc.uri, Modifier.size(52.dp), (item.mimeType ?: item.doc.type).orEmpty())
-                        else Icon(if (item.isDirectory) Icons.Default.Folder else Icons.Default.InsertDriveFile, null, tint = Color(0xFF78AEF5), modifier = Modifier.size(34.dp))
+                        else {
+                            val mime = (item.mimeType ?: item.doc.type).orEmpty().lowercase()
+                            val iconTint = when {
+                                item.isDirectory -> Color(0xFF438BE8)
+                                mime.startsWith("image/") -> Color(0xFF16A085)
+                                mime.startsWith("video/") -> Color(0xFF8E63CE)
+                                mime.startsWith("audio/") -> Color(0xFFE39A32)
+                                mime == "application/pdf" -> Color(0xFFE15B64)
+                                mime.contains("zip") || mime.contains("rar") || mime.contains("archive") -> Color(0xFF9A7B55)
+                                else -> Color(0xFF64748B)
+                            }
+                            Box(Modifier.size(44.dp).background(iconTint.copy(alpha = 0.12f), MaterialTheme.shapes.medium), contentAlignment = Alignment.Center) {
+                                Icon(if (item.isDirectory) Icons.Default.Folder else Icons.Default.InsertDriveFile, null,
+                                    tint = iconTint, modifier = Modifier.size(if (item.isDirectory) 34.dp else 28.dp))
+                            }
+                        }
                         Spacer(Modifier.width(12.dp))
                         Column(Modifier.weight(1f)) {
                             Text(item.name, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -1404,11 +1434,8 @@ private fun PaneBrowser(
                             DropdownMenuItem(text = { Text("Properties") }, leadingIcon = { Icon(Icons.Default.Info, null) }, enabled = selectedItems.size == 1, onClick = {
                                 selectedMoreExpanded = false; selectedItems.singleOrNull()?.let(onManage)
                             })
-                            DropdownMenuItem(text = { Text("Add to favorites") }, leadingIcon = { Icon(Icons.Default.Star, null) }, onClick = {
-                                selectedMoreExpanded = false
-                                // Favorites are managed by the parent More menu; keep multi-selection intact.
-                                selectedItems.forEach { onManage(it) }
-                            })
+                            DropdownMenuItem(text = { Text("Copy to clipboard") }, leadingIcon = { Icon(Icons.Default.ContentCopy, null) }, onClick = { selectedMoreExpanded = false; onCopy(selectedItems.map { it.doc.uri }) })
+                            DropdownMenuItem(text = { Text("Move to clipboard") }, leadingIcon = { Icon(Icons.Default.DriveFileMove, null) }, onClick = { selectedMoreExpanded = false; onCut(selectedItems.map { it.doc.uri }) })
                             DropdownMenuItem(text = { Text("Invert selection") }, leadingIcon = { Icon(Icons.Default.Flip, null) }, onClick = {
                                 selectedMoreExpanded = false
                                 selected = visible.map { it.doc.uri.toString() }.filterNot { it in selected }.toSet()
