@@ -336,6 +336,28 @@ internal fun MediaCenter(uri: android.net.Uri, fileName: String, fileSize: Long,
                                 }
                             }
                             Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                                if (isLandscape) {
+                                    IconButton(onClick = onClose) { Icon(Icons.Default.Close, "Close player", tint = Color.White) }
+                                    IconButton(onClick = { controlsLocked = !controlsLocked }) {
+                                        Icon(if (controlsLocked) Icons.Default.Lock else Icons.Default.LockOpen, "Lock controls", tint = Color.White)
+                                    }
+                                    IconButton(onClick = { rotationDegrees = (rotationDegrees + 90) % 360 }) {
+                                        Icon(Icons.Default.ScreenRotation, "Rotate video", tint = Color.White)
+                                    }
+                                    IconButton(onClick = {
+                                        orientationLocked = !orientationLocked
+                                        activity?.requestedOrientation = if (orientationLocked) ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE else ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+                                    }) {
+                                        Icon(Icons.Default.ScreenLockRotation, "Lock orientation", tint = Color.White)
+                                    }
+                                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                                        TextButton(onClick = {
+                                            runCatching {
+                                                activity?.enterPictureInPictureMode(PictureInPictureParams.Builder().setAspectRatio(Rational(16, 9)).build())
+                                            }
+                                        }) { Text("PiP", color = Color.White) }
+                                    }
+                                }
                                 TextButton(onClick = { player?.seekToPreviousMediaItem() }, enabled = (player?.mediaItemCount ?: 0) > 1) { Text("Prev", color = Color.White) }
                                 TextButton(onClick = { player?.seekToNextMediaItem() }, enabled = (player?.mediaItemCount ?: 0) > 1) { Text("Next", color = Color.White) }
                                 IconButton(onClick = { player?.let { it.seekTo((it.currentPosition - 10_000).coerceAtLeast(0)) } }) { Icon(Icons.Default.FastRewind, "Back 10 seconds", tint = Color.White) }
