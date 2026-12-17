@@ -96,6 +96,8 @@ internal fun MediaCenter(uri: android.net.Uri, fileName: String, fileSize: Long,
     var fitMode by remember(uri) { mutableIntStateOf(AspectRatioFrameLayout.RESIZE_MODE_FIT) }
     var rotationDegrees by remember(uri) { mutableIntStateOf(0) }
     var orientationLocked by remember(uri) { mutableStateOf(false) }
+    var controlsLocked by remember(uri) { mutableStateOf(false) }
+    var playlistMenu by remember(uri) { mutableStateOf(false) }
     var draggingSeek by remember(uri) { mutableStateOf(false) }
     var seekPreviewPosition by remember(uri) { mutableLongStateOf(0L) }
     var seekDragOffset by remember(uri) { mutableFloatStateOf(0f) }
@@ -259,6 +261,9 @@ internal fun MediaCenter(uri: android.net.Uri, fileName: String, fileSize: Long,
                         Text("${kind.name} • ${mediaFormatBytes(fileSize)}", color = Color.LightGray, style = MaterialTheme.typography.labelSmall)
                     }
                     if (kind == MediaKind.VIDEO) {
+                        IconButton(onClick = { controlsLocked = !controlsLocked }) {
+                            Icon(if (controlsLocked) Icons.Default.Lock else Icons.Default.LockOpen, if (controlsLocked) "Unlock controls" else "Lock controls", tint = Color.White)
+                        }
                         IconButton(onClick = { rotationDegrees = (rotationDegrees + 90) % 360 }) {
                             Icon(Icons.Default.ScreenRotation, "Rotate video", tint = Color.White)
                         }
@@ -279,6 +284,17 @@ internal fun MediaCenter(uri: android.net.Uri, fileName: String, fileSize: Long,
                         }) { Text("PiP", color = Color.White) }
                     }
                     if (kind == MediaKind.VIDEO || kind == MediaKind.AUDIO) {
+                        Box {
+                            TextButton(onClick = { playlistMenu = true }) { Text("List " + playlist.size, color = Color.White) }
+                            DropdownMenu(expanded = playlistMenu, onDismissRequest = { playlistMenu = false }) {
+                                playlist.forEachIndexed { index, itemUri ->
+                                    DropdownMenuItem(
+                                        text = { Text(itemUri.lastPathSegment?.substringAfterLast('/') ?: "Track " + (index + 1), maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                                        onClick = { player?.seekTo(index, 0L); player?.play(); playlistMenu = false }
+                                    )
+                                }
+                            }
+                        }
                         Box {
                             TextButton(onClick = { sleepMenu = true }) { Text(if (sleepRemaining > 0) "Sleep " + sleepRemaining + "m" else "Timer", color = Color.White) }
                             DropdownMenu(expanded = sleepMenu, onDismissRequest = { sleepMenu = false }) {
@@ -306,14 +322,15 @@ internal fun MediaCenter(uri: android.net.Uri, fileName: String, fileSize: Long,
                             AndroidView(factory = { viewContext ->
                                 PlayerView(viewContext).apply {
                                     this.player = player
-                                    useController = true
+                                    useController = !controlsLocked
                                     controllerShowTimeoutMs = 4000
                                     setShowSubtitleButton(true)
                                     setShowBuffering(PlayerView.SHOW_BUFFERING_WHEN_PLAYING)
                                     resizeMode = fitMode
                                     keepScreenOn = true
                                 }
-                            }, update = { it.player = player; it.resizeMode = fitMode }, modifier = Modifier.fillMaxSize().graphicsLayer { rotationZ = rotationDegrees.toFloat() })
+                            }, update = { it.player = player; it.resizeMode = fitMode; it.useController = !controlsLocked }, modifier = Modifier.fillMaxSize().graphicsLayer { rotationZ = rotationDegrees.toFloat() })
+                            if (!controlsLocked) {
                             Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.SpaceBetween) {
                                 Box(Modifier.fillMaxHeight().fillMaxWidth(0.22f).pointerInput(uri) {
                                     detectVerticalDragGestures { change, dragAmount ->
@@ -359,6 +376,16 @@ internal fun MediaCenter(uri: android.net.Uri, fileName: String, fileSize: Long,
                                     }
                                 })
                             }
+                            }
+                            }
+                            if (controlsLocked) {
+                                Surface(modifier = Modifier.align(Alignment.Center), color = Color.Black.copy(alpha = 0.55f), shape = MaterialTheme.shapes.extraLarge, onClick = { controlsLocked = false }) {
+                                    Row(Modifier.padding(horizontal = 16.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                                        Icon(Icons.Default.Lock, null, tint = Color.White)
+                                        Spacer(Modifier.width(8.dp))
+                                        Text("Controls locked • Tap to unlock", color = Color.White, style = MaterialTheme.typography.labelLarge)
+                                    }
+                                }
                             }
                             Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
                                 TextButton(onClick = { player?.seekToPreviousMediaItem() }, enabled = (player?.mediaItemCount ?: 0) > 1) { Text("Prev", color = Color.White) }
