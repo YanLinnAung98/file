@@ -546,7 +546,7 @@ private fun ProFileManagerApp() {
                                                 val first = LayerShortcut(activePane, current, activeState.root ?: current, activeState.stack.toList(), "Page 1")
                                                 layerShortcuts = listOf(first)
                                             }
-                                            val nextNumber = (layerShortcuts.size + 1).coerceAtMost(8)
+                                            val nextNumber = (layerShortcuts.mapNotNull { it.label.removePrefix("Page ").toIntOrNull() }.maxOrNull() ?: 0) + 1
                                             val page = LayerShortcut(activePane, current, activeState.root ?: current, activeState.stack.toList(), "Page $nextNumber")
                                             layerShortcuts = (layerShortcuts + page).take(8)
                                             activeLayerLabel = page.label
