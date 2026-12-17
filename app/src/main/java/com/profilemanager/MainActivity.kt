@@ -679,11 +679,16 @@ private fun PaneBrowser(
                             },
                             onLongClick = { selected = selected + item.doc.uri.toString(); anchorIndex = index }
                         ).padding(horizontal = 14.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Icon(if (item.isDirectory) Icons.Default.Folder else Icons.Default.InsertDriveFile, null, tint = Color(0xFF78AEF5), modifier = Modifier.size(34.dp))
+                        if (!item.isDirectory && showThumbnails && item.doc.type?.startsWith("video/") == true) VideoFileThumbnail(item.doc.uri, Modifier.size(52.dp))
+                        else Icon(if (item.isDirectory) Icons.Default.Folder else Icons.Default.InsertDriveFile, null, tint = Color(0xFF78AEF5), modifier = Modifier.size(34.dp))
                         Spacer(Modifier.width(12.dp))
                         Column(Modifier.weight(1f)) {
                             Text(item.name, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             if (!item.isDirectory) Text(formatBytes(item.size), style = MaterialTheme.typography.labelSmall)
+                            if (viewStyle == "Details") {
+                                Text("Type: " + (item.doc.type ?: "Folder") + "  •  Size: " + formatBytes(item.size), style = MaterialTheme.typography.labelSmall, color = Color.Gray, maxLines = 1)
+                                Text("Modified: " + java.text.SimpleDateFormat("yyyy-MM-dd HH:mm", java.util.Locale.getDefault()).format(java.util.Date(item.modified)), style = MaterialTheme.typography.labelSmall, color = Color.Gray, maxLines = 1)
+                            }
                         }
                         if (checked) Icon(Icons.Default.CheckCircle, "Selected", tint = Color(0xFF2475E8))
                     }
