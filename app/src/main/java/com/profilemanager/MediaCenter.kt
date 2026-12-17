@@ -108,6 +108,10 @@ internal fun MediaCenter(uri: android.net.Uri, fileName: String, fileSize: Long,
     var sleepMenu by remember(uri) { mutableStateOf(false) }
     var gestureHint by remember(uri) { mutableStateOf("Left: brightness • Right: volume") }
     var showEqualizer by remember(uri) { mutableStateOf(false) }
+    var shuffleEnabled by remember(uri) { mutableStateOf(false) }
+    var repeatMode by remember(uri) { mutableIntStateOf(androidx.media3.common.Player.REPEAT_MODE_OFF) }
+    var audioIsPlaying by remember(uri) { mutableStateOf(false) }
+    var audioTitle by remember(uri) { mutableStateOf(fileName.substringBeforeLast(".")) }
     val audioManager = remember(context) { context.getSystemService(Context.AUDIO_SERVICE) as AudioManager }
     val activity = remember(context) { context.findActivity() }
     var brightness by remember(uri) { mutableFloatStateOf(activity?.window?.attributes?.screenBrightness?.takeIf { it >= 0f } ?: 0.5f) }
@@ -199,6 +203,8 @@ internal fun MediaCenter(uri: android.net.Uri, fileName: String, fileSize: Long,
             while (true) {
                 audioDuration = (player?.duration ?: 0L).coerceAtLeast(0L)
                 audioPosition = (player?.currentPosition ?: 0L).coerceAtLeast(0L)
+                audioIsPlaying = player?.isPlaying == true
+                audioTitle = player?.currentMediaItem?.mediaMetadata?.title?.toString()?.takeIf { it.isNotBlank() } ?: fileName.substringBeforeLast(".")
                 kotlinx.coroutines.delay(500)
             }
         }
@@ -384,24 +390,24 @@ internal fun MediaCenter(uri: android.net.Uri, fileName: String, fileSize: Long,
                             }
                             Text(if (draggingSeek) "Seeking • " + (seekPreviewPosition / 1000L) + "s" else gestureHint, color = Color.LightGray, style = MaterialTheme.typography.labelSmall, modifier = Modifier.padding(horizontal = 16.dp))
                         } else {
-                            Spacer(Modifier.weight(1f))
+                            Spacer(Modifier.weight(0.6f))
                             Surface(
-                                modifier = Modifier.size(184.dp).align(Alignment.CenterHorizontally),
+                                modifier = Modifier.size(196.dp).align(Alignment.CenterHorizontally),
                                 shape = MaterialTheme.shapes.extraLarge,
                                 color = Color(0xFF17243A)
                             ) {
                                 Box(contentAlignment = Alignment.Center) {
-                                    Icon(Icons.Default.Album, null, tint = Color(0xFF8CB8FF), modifier = Modifier.size(112.dp))
-                                    Icon(Icons.Default.MusicNote, null, tint = Color.White, modifier = Modifier.size(46.dp))
+                                    Icon(Icons.Default.Album, null, tint = Color(0xFF8CB8FF), modifier = Modifier.size(132.dp))
+                                    Icon(Icons.Default.MusicNote, null, tint = Color.White, modifier = Modifier.size(52.dp))
                                 }
                             }
-                            Spacer(Modifier.height(24.dp))
-                            Text(fileName, color = Color.White, modifier = Modifier.align(Alignment.CenterHorizontally).padding(horizontal = 20.dp), maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleMedium)
+                            Spacer(Modifier.height(20.dp))
+                            Text(audioTitle, color = Color.White, modifier = Modifier.align(Alignment.CenterHorizontally).padding(horizontal = 20.dp), maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleLarge)
                             Text(
-                                player?.currentMediaItem?.mediaMetadata?.artist?.toString() ?: "Local audio",
+                                player?.currentMediaItem?.mediaMetadata?.artist?.toString()?.takeIf { it.isNotBlank() } ?: "Local audio",
                                 color = Color.LightGray, modifier = Modifier.align(Alignment.CenterHorizontally), style = MaterialTheme.typography.bodySmall
                             )
-                            Spacer(Modifier.height(22.dp))
+                            Spacer(Modifier.height(18.dp))
                             Slider(
                                 value = if (audioDuration > 0L) audioPosition.coerceAtMost(audioDuration).toFloat() else 0f,
                                 onValueChange = { audioPosition = it.toLong() },
@@ -413,8 +419,11 @@ internal fun MediaCenter(uri: android.net.Uri, fileName: String, fileSize: Long,
                                 Text(mediaClock(audioPosition), color = Color.LightGray, style = MaterialTheme.typography.labelSmall)
                                 Text("-" + mediaClock((audioDuration - audioPosition).coerceAtLeast(0L)), color = Color.LightGray, style = MaterialTheme.typography.labelSmall)
                             }
-                            Spacer(Modifier.height(12.dp))
+                            Spacer(Modifier.height(8.dp))
                             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
+                                IconButton(onClick = { shuffleEnabled = !shuffleEnabled; player?.shuffleModeEnabled = shuffleEnabled }) {
+                                    Icon(Icons.Default.Shuffle, "Toggle shuffle", tint = if (shuffleEnabled) Color(0xFF8CB8FF) else Color.LightGray)
+                                }
                                 IconButton(onClick = { player?.seekToPreviousMediaItem() }, enabled = (player?.mediaItemCount ?: 0) > 1) {
                                     Icon(Icons.Default.SkipPrevious, "Previous track", tint = Color.White, modifier = Modifier.size(34.dp))
                                 }
@@ -424,7 +433,7 @@ internal fun MediaCenter(uri: android.net.Uri, fileName: String, fileSize: Long,
                                 FilledIconButton(onClick = {
                                     player?.let { if (it.isPlaying) it.pause() else it.play() }
                                 }, modifier = Modifier.size(66.dp)) {
-                                    Icon(if (player?.isPlaying == true) Icons.Default.Pause else Icons.Default.PlayArrow, "Play or pause", modifier = Modifier.size(38.dp))
+                                    Icon(if (audioIsPlaying) Icons.Default.Pause else Icons.Default.PlayArrow, "Play or pause", modifier = Modifier.size(38.dp))
                                 }
                                 IconButton(onClick = {
                                     val duration = (player?.duration ?: 0L).coerceAtLeast(0L)
@@ -435,8 +444,27 @@ internal fun MediaCenter(uri: android.net.Uri, fileName: String, fileSize: Long,
                                 IconButton(onClick = { player?.seekToNextMediaItem() }, enabled = (player?.mediaItemCount ?: 0) > 1) {
                                     Icon(Icons.Default.SkipNext, "Next track", tint = Color.White, modifier = Modifier.size(34.dp))
                                 }
+                                IconButton(onClick = {
+                                    repeatMode = when (repeatMode) {
+                                        androidx.media3.common.Player.REPEAT_MODE_OFF -> androidx.media3.common.Player.REPEAT_MODE_ALL
+                                        androidx.media3.common.Player.REPEAT_MODE_ALL -> androidx.media3.common.Player.REPEAT_MODE_ONE
+                                        else -> androidx.media3.common.Player.REPEAT_MODE_OFF
+                                    }
+                                    player?.repeatMode = repeatMode
+                                }) {
+                                    Icon(Icons.Default.Repeat, "Change repeat mode", tint = if (repeatMode == androidx.media3.common.Player.REPEAT_MODE_OFF) Color.LightGray else Color(0xFF8CB8FF))
+                                }
                             }
-                            Spacer(Modifier.weight(1f))
+                            Text(
+                                when (repeatMode) {
+                                    androidx.media3.common.Player.REPEAT_MODE_ONE -> "Repeat one"
+                                    androidx.media3.common.Player.REPEAT_MODE_ALL -> "Repeat all"
+                                    else -> if (shuffleEnabled) "Shuffle on" else "Playing from folder"
+                                },
+                                color = Color.LightGray, style = MaterialTheme.typography.labelSmall,
+                                modifier = Modifier.align(Alignment.CenterHorizontally)
+                            )
+                            Spacer(Modifier.weight(0.6f))
                         }
                         Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                             Icon(Icons.Default.VolumeUp, null, tint = Color.White)
@@ -463,6 +491,9 @@ internal fun MediaCenter(uri: android.net.Uri, fileName: String, fileSize: Long,
                     }
                     MediaKind.PDF -> {
                         var pageIndex by remember(uri) { mutableIntStateOf(0) }
+                        var pdfScale by remember(uri) { mutableFloatStateOf(1f) }
+                        var pdfOffsetX by remember(uri) { mutableFloatStateOf(0f) }
+                        var pdfOffsetY by remember(uri) { mutableFloatStateOf(0f) }
                         val pdfState by produceState<Pair<Bitmap, Int>?>(initialValue = null, uri, pageIndex) {
                             value = withContext(Dispatchers.IO) {
                                 runCatching {
@@ -471,7 +502,8 @@ internal fun MediaCenter(uri: android.net.Uri, fileName: String, fileSize: Long,
                                             if (renderer.pageCount == 0) null else {
                                                 val index = pageIndex.coerceIn(0, renderer.pageCount - 1)
                                                 renderer.openPage(index).use { page ->
-                                                    val bitmap = Bitmap.createBitmap((page.width * 2).coerceAtLeast(1), (page.height * 2).coerceAtLeast(1), Bitmap.Config.ARGB_8888)
+                                                    val factor = minOf(2f, 2400f / maxOf(page.width, page.height).toFloat()).coerceAtLeast(0.5f)
+                                                    val bitmap = Bitmap.createBitmap((page.width * factor).toInt().coerceAtLeast(1), (page.height * factor).toInt().coerceAtLeast(1), Bitmap.Config.ARGB_8888)
                                                     page.render(bitmap, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
                                                     bitmap to renderer.pageCount
                                                 }
@@ -482,24 +514,67 @@ internal fun MediaCenter(uri: android.net.Uri, fileName: String, fileSize: Long,
                             }
                         }
                         val rendered = pdfState
+                        DisposableEffect(rendered?.first) {
+                            val pageBitmap = rendered?.first
+                            onDispose { pageBitmap?.takeIf { !it.isRecycled }?.recycle() }
+                        }
                         if (rendered != null) {
-                            Image(rendered.first.asImageBitmap(), contentDescription = "PDF page", contentScale = ContentScale.Fit, modifier = Modifier.fillMaxWidth().weight(1f))
-                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically) {
-                                TextButton(onClick = { pageIndex = (pageIndex - 1).coerceAtLeast(0) }, enabled = pageIndex > 0) { Text("Previous", color = Color.White) }
-                                Text("${pageIndex + 1} / ${rendered.second}", color = Color.White)
-                                TextButton(onClick = { pageIndex = (pageIndex + 1).coerceAtMost(rendered.second - 1) }, enabled = pageIndex < rendered.second - 1) { Text("Next", color = Color.White) }
+                            Box(Modifier.fillMaxWidth().weight(1f).pointerInput(uri, pageIndex) {
+                                detectTransformGestures { _, pan, zoomChange, _ ->
+                                    pdfScale = (pdfScale * zoomChange).coerceIn(1f, 5f)
+                                    pdfOffsetX += pan.x
+                                    pdfOffsetY += pan.y
+                                }
+                            }, contentAlignment = Alignment.Center) {
+                                Image(rendered.first.asImageBitmap(), contentDescription = "PDF page ${pageIndex + 1}",
+                                    contentScale = ContentScale.Fit,
+                                    modifier = Modifier.fillMaxSize().graphicsLayer {
+                                        scaleX = pdfScale; scaleY = pdfScale
+                                        translationX = pdfOffsetX; translationY = pdfOffsetY
+                                    })
                             }
-                        } else Text("PDF cannot be rendered. It may be encrypted or damaged.", color = Color.White, modifier = Modifier.padding(24.dp))
-                    }
-                    MediaKind.TEXT -> {
-                        val textContent by produceState(initialValue = "Loading text…", uri) {
-                            value = withContext(Dispatchers.IO) {
-                                runCatching { context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText().take(1_000_000) } ?: "Cannot read this document." }
-                                    .getOrElse { "Cannot read document: ${it.message}" }
+                            Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                TextButton(onClick = { pageIndex = (pageIndex - 1).coerceAtLeast(0); pdfScale = 1f; pdfOffsetX = 0f; pdfOffsetY = 0f }, enabled = pageIndex > 0) { Text("Previous", color = Color.White) }
+                                Text("${pageIndex + 1} / ${rendered.second}", color = Color.White)
+                                TextButton(onClick = { pageIndex = (pageIndex + 1).coerceAtMost(rendered.second - 1); pdfScale = 1f; pdfOffsetX = 0f; pdfOffsetY = 0f }, enabled = pageIndex < rendered.second - 1) { Text("Next", color = Color.White) }
+                                TextButton(onClick = { pdfScale = 1f; pdfOffsetX = 0f; pdfOffsetY = 0f }) { Text("Fit", color = Color.White) }
+                            }
+                        } else {
+                            Column(Modifier.fillMaxSize().padding(24.dp), verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
+                                Icon(Icons.Default.PictureAsPdf, null, tint = Color(0xFF8CB8FF), modifier = Modifier.size(56.dp))
+                                Spacer(Modifier.height(12.dp))
+                                Text("PDF cannot be rendered", color = Color.White, style = MaterialTheme.typography.titleMedium)
+                                Text("The file may be encrypted, damaged, or unavailable.", color = Color.LightGray)
                             }
                         }
-                        Text(textContent, color = Color(0xFFE5E7EB), fontFamily = FontFamily.Monospace,
-                            modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp))
+                    }
+                    MediaKind.TEXT -> {
+                        val textContent by produceState(initialValue = "Loading document…", uri) {
+                            value = withContext(Dispatchers.IO) {
+                                runCatching {
+                                    context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { reader ->
+                                        val buffer = CharArray(8192)
+                                        val output = StringBuilder()
+                                        var count: Int
+                                        while (output.length < 1_000_000 && reader.read(buffer).also { count = it } > 0) {
+                                            output.append(buffer, 0, minOf(count, 1_000_000 - output.length))
+                                        }
+                                        output.toString()
+                                    } ?: "Cannot read this document."
+                                }.getOrElse { "Cannot read document: ${it.message}" }
+                            }
+                        }
+                        val lineCount = remember(textContent) { textContent.count { it == '\\n' } + 1 }
+                        Column(Modifier.fillMaxSize()) {
+                            Row(Modifier.fillMaxWidth().background(Color(0xFF111827)).padding(horizontal = 14.dp, vertical = 8.dp), horizontalArrangement = Arrangement.SpaceBetween) {
+                                Text("$lineCount lines", color = Color.LightGray, style = MaterialTheme.typography.labelSmall)
+                                Text(if (textContent.length >= 1_000_000) "Preview limited to 1 MB" else "${textContent.length} characters", color = Color.LightGray, style = MaterialTheme.typography.labelSmall)
+                            }
+                            androidx.compose.foundation.text.selection.SelectionContainer {
+                                Text(textContent, color = Color(0xFFE5E7EB), fontFamily = FontFamily.Monospace,
+                                    modifier = Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(16.dp))
+                            }
+                        }
                     }
                     MediaKind.ARCHIVE -> {
                         val entries by produceState(initialValue = "Reading archive…", uri) {
