@@ -939,7 +939,7 @@ private fun PaneBrowser(
                     .pointerInput(visible, gridBounds) {
                     awaitEachGesture {
                         val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
-                        val longPress = awaitLongPressOrCancellation(down.id, pass = PointerEventPass.Initial)
+                        val longPress = awaitLongPressOrCancellation(down.id)
                         if (longPress != null) {
                             selectAt(longPress.position)
                             while (true) {
