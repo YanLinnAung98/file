@@ -643,6 +643,7 @@ private fun startMediaConversion(
     val extension = if (audioOnly) "m4a" else "mp4"
     val mime = if (audioOnly) "audio/mp4" else "video/mp4"
     val temp = File(context.cacheDir, "media_convert_" + System.currentTimeMillis() + "." + extension)
+    val conversionFinished = java.util.concurrent.atomic.AtomicBoolean(false)
     try {
         val mediaItem = MediaItem.fromUri(source)
         val editedBuilder = EditedMediaItem.Builder(mediaItem)
@@ -663,7 +664,6 @@ private fun startMediaConversion(
                 editedBuilder.setEffects(Effects(emptyList(), listOf(effect)))
             }
         }
-        val conversionFinished = java.util.concurrent.atomic.AtomicBoolean(false)
         val listener = object : Transformer.Listener {
             override fun onCompleted(composition: Composition, exportResult: ExportResult) {
                 conversionFinished.set(true)
