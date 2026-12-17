@@ -639,7 +639,7 @@ private fun PaneBrowser(
     }
     Column(modifier.fillMaxSize()) {
         if (pane.loading) LinearProgressIndicator(Modifier.fillMaxWidth())
-        if (grid) {
+        if (viewStyle.endsWith("icons")) {
             LazyVerticalGrid(
                 columns = GridCells.Fixed(when (viewStyle) { "Large icons" -> 3; "Small icons" -> 6; else -> 4 }),
                 modifier = Modifier.weight(1f).fillMaxWidth().onGloballyPositioned { gridBounds = it.boundsInRoot() }.pointerInput(visible, selected, gridBounds) {
