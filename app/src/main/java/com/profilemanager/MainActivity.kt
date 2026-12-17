@@ -377,7 +377,7 @@ private fun ProFileManagerApp() {
                         .onFailure { message = "Cannot open All files access settings. Use Choose Folder for limited access." }
                 }
             }
-            Build.VERSION.SDK_INT <= Build.VERSION_CODES.P -> {
+            !restoredPagesFound && Build.VERSION.SDK_INT <= Build.VERSION_CODES.P -> {
                 val required = arrayOf(android.Manifest.permission.READ_EXTERNAL_STORAGE, android.Manifest.permission.WRITE_EXTERNAL_STORAGE)
                 if (required.all { context.checkSelfPermission(it) == android.content.pm.PackageManager.PERMISSION_GRANTED }) {
                     openInternalRoot()
@@ -419,7 +419,8 @@ private fun ProFileManagerApp() {
         favoriteUris = prefs.getStringSet("favorite_uris", emptySet())?.toSet() ?: emptySet()
 
         // Restore open pages and their independent folder/back/forward stacks.
-        runCatching {
+        var restoredPagesFound = false
+        try {
             val saved = prefs.getString("open_pages_v1", null)
             if (!saved.isNullOrBlank()) {
                 val array = JSONArray(saved)
@@ -455,6 +456,7 @@ private fun ProFileManagerApp() {
                     restored.add(LayerShortcut(pane, stack.last(), root, stack, item.optString("label"), historyStacks("back"), historyStacks("forward")))
                 }
                 if (restored.isNotEmpty()) {
+                    restoredPagesFound = true
                     layerShortcuts = restored.take(8)
                     activeLayerLabel = prefs.getString("active_page_label", restored.first().label) ?: restored.first().label
                     activePane = if (prefs.getString("active_page_pane", "PHONE") == "SOURCE") Pane.SOURCE else Pane.PHONE
@@ -465,24 +467,24 @@ private fun ProFileManagerApp() {
                     scan(page.pane, page.folder, page.root, page.stack, page.label)
                 }
             }
-        }
+        } catch (_: Throwable) { }
         pagesRestored = true
         when {
-            Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && Environment.isExternalStorageManager() -> openInternalRoot()
+            !restoredPagesFound && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && Environment.isExternalStorageManager() -> openInternalRoot()
             Build.VERSION.SDK_INT <= Build.VERSION_CODES.P -> {
                 val granted = context.checkSelfPermission(android.Manifest.permission.READ_EXTERNAL_STORAGE) == android.content.pm.PackageManager.PERMISSION_GRANTED &&
                     context.checkSelfPermission(android.Manifest.permission.WRITE_EXTERNAL_STORAGE) == android.content.pm.PackageManager.PERMISSION_GRANTED
                 if (granted) openInternalRoot()
             }
         }
-        prefs.getString("source_tree_uri", null)?.let { saved ->
+        if (!restoredPagesFound) prefs.getString("source_tree_uri", null)?.let { saved ->
             runCatching {
                 val uri = Uri.parse(saved)
                 val root = DocumentFile.fromTreeUri(context, uri) ?: error("Saved source folder is unavailable")
                 scan(Pane.SOURCE, root, root, listOf(root))
             }.onFailure { message = "Reconnect/select USB or SD folder: ${it.message}" }
         }
-        if (phone.root == null) {
+        if (!restoredPagesFound && phone.root == null) {
             prefs.getString("phone_tree_uri", null)?.let { saved ->
                 runCatching {
                 val uri = Uri.parse(saved)
