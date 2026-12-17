@@ -896,7 +896,17 @@ private fun PaneBrowser(
                 }
             }
         } else {
-            LazyColumn(Modifier.weight(1f).fillMaxWidth().onGloballyPositioned { gridBounds = it.boundsInRoot() }.pointerInput(visible, selected, gridBounds) {\n                detectDragGesturesAfterLongPress(onDragStart = { point -> selectAt(point) }, onDrag = { change, _ -> selectAt(change.position); change.consume() })\n            }, contentPadding = PaddingValues(vertical = 4.dp)) {
+            LazyColumn(
+                Modifier.weight(1f).fillMaxWidth()
+                    .onGloballyPositioned { gridBounds = it.boundsInRoot() }
+                    .pointerInput(visible, selected, gridBounds) {
+                        detectDragGesturesAfterLongPress(
+                            onDragStart = { point -> selectAt(point) },
+                            onDrag = { change, _ -> selectAt(change.position); change.consume() }
+                        )
+                    },
+                contentPadding = PaddingValues(vertical = 4.dp)
+            ) {
                 items(visible, key = { it.doc.uri.toString() }) { item ->
                     val index = visible.indexOf(item)
                     val checked = item.doc.uri.toString() in selected
