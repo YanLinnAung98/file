@@ -40,7 +40,11 @@ import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.awaitLongPressOrCancellation
+import androidx.compose.ui.input.pointer.awaitPointerEvent
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
@@ -876,7 +880,20 @@ private fun PaneBrowser(
             LazyVerticalGrid(
                 columns = GridCells.Fixed(when (viewStyle) { "Large icons" -> 3; "Small icons" -> 6; else -> 4 }),
                 modifier = Modifier.weight(1f).fillMaxWidth().onGloballyPositioned { gridBounds = it.boundsInRoot() }.pointerInput(visible, gridBounds) {
-                    detectDragGesturesAfterLongPress(onDragStart = { point -> selectAt(point) }, onDrag = { change, _ -> selectAt(change.position); change.consume() })
+                    awaitEachGesture {
+                        val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                        val longPress = awaitLongPressOrCancellation(down.id, pass = PointerEventPass.Initial)
+                        if (longPress != null) {
+                            selectAt(longPress.position)
+                            while (true) {
+                                val event = awaitPointerEvent(PointerEventPass.Initial)
+                                val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                                if (!change.pressed) break
+                                selectAt(change.position)
+                                change.consume()
+                            }
+                        }
+                    }
                 },
                 contentPadding = PaddingValues(start = 8.dp, end = 8.dp, top = 12.dp, bottom = 16.dp),
                 verticalArrangement = Arrangement.spacedBy(18.dp),
@@ -921,11 +938,21 @@ private fun PaneBrowser(
                 Modifier.weight(1f).fillMaxWidth()
                     .onGloballyPositioned { gridBounds = it.boundsInRoot() }
                     .pointerInput(visible, gridBounds) {
-                        detectDragGesturesAfterLongPress(
-                            onDragStart = { point -> selectAt(point) },
-                            onDrag = { change, _ -> selectAt(change.position); change.consume() }
-                        )
-                    },
+                    awaitEachGesture {
+                        val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                        val longPress = awaitLongPressOrCancellation(down.id, pass = PointerEventPass.Initial)
+                        if (longPress != null) {
+                            selectAt(longPress.position)
+                            while (true) {
+                                val event = awaitPointerEvent(PointerEventPass.Initial)
+                                val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                                if (!change.pressed) break
+                                selectAt(change.position)
+                                change.consume()
+                            }
+                        }
+                    }
+                },
                 contentPadding = PaddingValues(vertical = 4.dp)
             ) {
                 items(visible, key = { it.doc.uri.toString() }) { item ->
