@@ -16,6 +16,7 @@ import android.os.Build
 import android.os.Environment
 import android.os.StatFs
 import android.content.Intent
+import android.content.ClipData
 import android.provider.Settings
 import android.widget.MediaController
 import androidx.activity.ComponentActivity
@@ -1010,6 +1011,7 @@ private fun PaneBrowser(
     onCopy: (List<Uri>) -> Unit, onCut: (List<Uri>) -> Unit, onPreview: (BrowserItem) -> Unit,
     onManage: (BrowserItem) -> Unit = {}, modifier: Modifier = Modifier
 ) {
+    val context = LocalContext.current
     var selected by remember(which, pane.stack.lastOrNull()?.uri?.toString()) { mutableStateOf(setOf<String>()) }
     var anchorIndex by remember(which, pane.stack.lastOrNull()?.uri?.toString()) { mutableIntStateOf(-1) }
     BackHandler(enabled = active && selected.isNotEmpty()) { selected = emptySet(); anchorIndex = -1 }
@@ -1172,7 +1174,26 @@ private fun PaneBrowser(
                         horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically) {
                         TextButton(onClick = { onCopy(selectedItems.map { it.doc.uri }) }) { Icon(Icons.Default.ContentCopy, null); Text("Copy") }
                         TextButton(onClick = { onCut(selectedItems.map { it.doc.uri }) }) { Icon(Icons.Default.ContentCut, null); Text("Cut") }
-                        TextButton(onClick = { selectedItems.lastOrNull()?.let(onManage) }) { Icon(Icons.Default.MoreVert, null); Text("More") }
+                        TextButton(
+                            enabled = selectedItems.isNotEmpty() && selectedItems.none { it.isDirectory },
+                            onClick = {
+                                val uris = selectedItems.map { it.doc.uri }
+                                runCatching {
+                                    val shareIntent = Intent(Intent.ACTION_SEND_MULTIPLE).apply {
+                                        type = "*/*"
+                                        putParcelableArrayListExtra(Intent.EXTRA_STREAM, ArrayList(uris))
+                                        clipData = ClipData.newUri(context.contentResolver, "Shared files", uris.first()).apply {
+                                            uris.drop(1).forEach { addItem(ClipData.Item(it)) }
+                                        }
+                                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                    }
+                                    context.startActivity(Intent.createChooser(shareIntent, "Share ${uris.size} files"))
+                                }.onFailure {
+                                    android.widget.Toast.makeText(context, "Unable to share selected files: ${it.message ?: "Unknown error"}", android.widget.Toast.LENGTH_SHORT).show()
+                                }
+                            }
+                        ) { Icon(Icons.Default.Share, null); Text("Share") }
+                        TextButton(enabled = selectedItems.size == 1, onClick = { selectedItems.singleOrNull()?.let(onManage) }) { Icon(Icons.Default.MoreVert, null); Text("More") }
                     }
                 }
             }
