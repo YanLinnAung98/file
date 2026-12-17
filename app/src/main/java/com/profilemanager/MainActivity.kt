@@ -207,6 +207,11 @@ private fun ProFileManagerApp() {
 
     LaunchedEffect(Unit) {
         val prefs = context.getSharedPreferences("file_manager_settings", android.content.Context.MODE_PRIVATE)
+        viewStyle = prefs.getString("view_style", "Medium icons") ?: "Medium icons"
+        gridMode = viewStyle.endsWith("icons")
+        sortBy = prefs.getString("sort_by", "Name") ?: "Name"
+        sortAscending = prefs.getBoolean("sort_ascending", true)
+        showThumbnails = prefs.getBoolean("show_video_thumbnails", true)
         when {
             Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && Environment.isExternalStorageManager() -> openInternalRoot()
             Build.VERSION.SDK_INT <= Build.VERSION_CODES.P -> {
@@ -236,6 +241,15 @@ private fun ProFileManagerApp() {
             freeBytes = runCatching { StatFs(Environment.getDataDirectory().absolutePath).availableBytes }.getOrDefault(0L)
             delay(1200)
         }
+    }
+
+    LaunchedEffect(viewStyle, sortBy, sortAscending, showThumbnails) {
+        context.getSharedPreferences("file_manager_settings", android.content.Context.MODE_PRIVATE).edit()
+            .putString("view_style", viewStyle)
+            .putString("sort_by", sortBy)
+            .putBoolean("sort_ascending", sortAscending)
+            .putBoolean("show_video_thumbnails", showThumbnails)
+            .apply()
     }
 
     fun pasteTo(which: Pane) {
