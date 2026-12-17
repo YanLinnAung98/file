@@ -146,6 +146,14 @@ internal fun MediaCenter(uri: android.net.Uri, fileName: String, fileSize: Long,
             player = null
         }
     }
+    LaunchedEffect(player, speed, shuffleEnabled, repeatMode) {
+        player?.let { controller ->
+            controller.setPlaybackSpeed(speed)
+            controller.shuffleModeEnabled = shuffleEnabled
+            controller.repeatMode = repeatMode
+        }
+    }
+
     val currentItemKey = remember(uri) { "current-item:" + uri.toString() }
     fun savePlaybackState(controller: MediaController?) {
         if (controller == null || controller.currentMediaItem == null) return
