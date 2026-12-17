@@ -93,7 +93,7 @@ internal fun MediaCenter(uri: android.net.Uri, fileName: String, fileSize: Long,
     val kind = remember(fileName, mime) { mediaKind(fileName, mime) }
     var speed by remember(uri) { mutableFloatStateOf(mediaSettings.getFloat("playback_speed", 1f).coerceIn(0.5f, 2f)) }
     var speedMenu by remember(uri) { mutableStateOf(false) }
-    var volume by remember(uri) { mutableFloatStateOf(1f) }
+    var volume by remember(uri) { mutableFloatStateOf(mediaSettings.getFloat("player_volume", 1f).coerceIn(0f, 1f)) }
     var audioPosition by remember(uri) { mutableLongStateOf(0L) }
     var audioDuration by remember(uri) { mutableLongStateOf(0L) }
     var fitMode by remember(uri) { mutableIntStateOf(AspectRatioFrameLayout.RESIZE_MODE_FIT) }
@@ -146,9 +146,10 @@ internal fun MediaCenter(uri: android.net.Uri, fileName: String, fileSize: Long,
             player = null
         }
     }
-    LaunchedEffect(player, speed, shuffleEnabled, repeatMode) {
+    LaunchedEffect(player, speed, shuffleEnabled, repeatMode, volume) {
         player?.let { controller ->
             controller.setPlaybackSpeed(speed)
+            controller.volume = volume
             controller.shuffleModeEnabled = shuffleEnabled
             controller.repeatMode = repeatMode
         }
@@ -479,7 +480,7 @@ internal fun MediaCenter(uri: android.net.Uri, fileName: String, fileSize: Long,
                         }
                         Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                             Icon(Icons.Default.VolumeUp, null, tint = Color.White)
-                            Slider(value = volume, onValueChange = { volume = it; player?.volume = it }, valueRange = 0f..1f, modifier = Modifier.weight(1f))
+                            Slider(value = volume, onValueChange = { volume = it; mediaSettings.edit().putFloat("player_volume", it).apply(); player?.volume = it }, valueRange = 0f..1f, modifier = Modifier.weight(1f))
                             Text("${(volume * 100).toInt()}%", color = Color.White, style = MaterialTheme.typography.labelSmall)
                         }
                     }
