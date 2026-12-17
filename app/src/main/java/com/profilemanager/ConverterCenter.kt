@@ -131,11 +131,12 @@ private data class ConverterExport(val name: String, val uri: String)
 internal fun ConverterCenter(modifier: Modifier = Modifier, initialCategory: String = "All") {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val converterSettings = remember(context) { context.getSharedPreferences("converter_settings", Context.MODE_PRIVATE) }
     var imageUri by remember { mutableStateOf<Uri?>(null) }
     var batchImages by remember { mutableStateOf<List<Uri>>(emptyList()) }
     var pdfUri by remember { mutableStateOf<Uri?>(null) }
-    var imageFormat by remember { mutableStateOf("JPEG") }
-    var jpegQuality by remember { mutableFloatStateOf(92f) }
+    var imageFormat by remember { mutableStateOf(converterSettings.getString("image_format", "JPEG") ?: "JPEG") }
+    var jpegQuality by remember { mutableFloatStateOf(converterSettings.getFloat("jpeg_quality", 92f).coerceIn(40f, 100f)) }
     var status by remember { mutableStateOf("Choose a conversion task to get started.") }
     var working by remember { mutableStateOf(false) }
     var exports by remember { mutableStateOf(loadConverterExports(context)) }
@@ -145,7 +146,7 @@ internal fun ConverterCenter(modifier: Modifier = Modifier, initialCategory: Str
     var batchImageNames by remember { mutableStateOf<List<String>>(emptyList()) }
     var batchPdfUris by remember { mutableStateOf<List<Uri>>(emptyList()) }
     var batchPdfNames by remember { mutableStateOf<List<String>>(emptyList()) }
-    var maxImageDimension by remember { mutableIntStateOf(3000) }
+    var maxImageDimension by remember { mutableIntStateOf(converterSettings.getInt("max_image_dimension", 3000).let { if (it in setOf(1200, 1600, 2048, 3000)) it else 3000 }) }
     var rotationDegrees by remember { mutableIntStateOf(0) }
     var flipHorizontal by remember { mutableStateOf(false) }
     var pdfPageRange by remember { mutableStateOf("1-3") }
@@ -153,7 +154,7 @@ internal fun ConverterCenter(modifier: Modifier = Modifier, initialCategory: Str
     var audioName by remember { mutableStateOf<String?>(null) }
     var videoUri by remember { mutableStateOf<Uri?>(null) }
     var videoName by remember { mutableStateOf<String?>(null) }
-    var videoResolution by remember { mutableIntStateOf(1080) }
+    var videoResolution by remember { mutableIntStateOf(converterSettings.getInt("video_resolution", 1080).let { if (it in setOf(480, 720, 1080)) it else 1080 }) }
     var activeTransformer by remember { mutableStateOf<Transformer?>(null) }
 
     fun runConversion(label: String, block: suspend () -> String) {
@@ -334,17 +335,17 @@ internal fun ConverterCenter(modifier: Modifier = Modifier, initialCategory: Str
                 Text("Maximum output dimension", style = MaterialTheme.typography.labelMedium)
                 SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
                     listOf(3000 to "Original", 2048 to "2K", 1600 to "1600", 1200 to "1200").forEachIndexed { index, option ->
-                        SegmentedButton(selected = maxImageDimension == option.first, onClick = { maxImageDimension = option.first }, shape = SegmentedButtonDefaults.itemShape(index, 4), enabled = !working) { Text(option.second) }
+                        SegmentedButton(selected = maxImageDimension == option.first, onClick = { maxImageDimension = option.first; converterSettings.edit().putInt("max_image_dimension", option.first).apply() }, shape = SegmentedButtonDefaults.itemShape(index, 4), enabled = !working) { Text(option.second) }
                     }
                 }
                 SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
                     listOf("JPEG", "PNG", "WEBP").forEachIndexed { index, format ->
-                        SegmentedButton(selected = imageFormat == format, onClick = { imageFormat = format }, shape = SegmentedButtonDefaults.itemShape(index, 3), enabled = !working) { Text(format) }
+                        SegmentedButton(selected = imageFormat == format, onClick = { imageFormat = format; converterSettings.edit().putString("image_format", format).apply() }, shape = SegmentedButtonDefaults.itemShape(index, 3), enabled = !working) { Text(format) }
                     }
                 }
                 if (imageFormat == "JPEG" || imageFormat == "WEBP") {
                     Text("Output quality: " + jpegQuality.toInt() + "%", style = MaterialTheme.typography.labelMedium)
-                    Slider(value = jpegQuality, onValueChange = { jpegQuality = it }, valueRange = 40f..100f, enabled = !working)
+                    Slider(value = jpegQuality, onValueChange = { jpegQuality = it; converterSettings.edit().putFloat("jpeg_quality", it).apply() }, valueRange = 40f..100f, enabled = !working)
                 }
                 Text("Rotate image", style = MaterialTheme.typography.labelMedium)
                 SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
@@ -437,7 +438,7 @@ internal fun ConverterCenter(modifier: Modifier = Modifier, initialCategory: Str
                 Text("Maximum output resolution", style = MaterialTheme.typography.labelMedium)
                 SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
                     listOf(1080, 720, 480).forEachIndexed { index, size ->
-                        SegmentedButton(selected = videoResolution == size, onClick = { videoResolution = size }, shape = SegmentedButtonDefaults.itemShape(index, 3), enabled = !working) { Text(size.toString() + "p") }
+                        SegmentedButton(selected = videoResolution == size, onClick = { videoResolution = size; converterSettings.edit().putInt("video_resolution", size).apply() }, shape = SegmentedButtonDefaults.itemShape(index, 3), enabled = !working) { Text(size.toString() + "p") }
                     }
                 }
                 Button(onClick = { videoUri?.let { startMediaConversion(context, scope, it, "video", videoResolution, { working = it }, { status = it }, { exports = loadConverterExports(context) }, { activeTransformer = it }) } }, enabled = videoUri != null && !working, modifier = Modifier.fillMaxWidth()) { Text("Convert to H.264 MP4") }
