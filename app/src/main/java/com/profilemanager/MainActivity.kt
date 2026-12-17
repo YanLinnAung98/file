@@ -150,6 +150,10 @@ private fun ProFileManagerApp() {
     }
     fun scan(which: Pane, folder: DocumentFile, root: DocumentFile, stack: List<DocumentFile>, shortcutLabel: String = folder.name ?: "Folder") {
         val token = if (which == Pane.SOURCE) ++sourceScanToken else ++phoneScanToken
+        // Capture the owning page before the asynchronous scan starts. Reading the
+        // mutable activeLayerLabel after the scan can update the wrong page if the
+        // user switches tabs while the folder is loading.
+        val pageLabelAtStart = activeLayerLabel
         val currentPane = if (which == Pane.SOURCE) source else phone
         updatePane(which, currentPane.copy(root = root, stack = stack, loading = true))
         scope.launch {
@@ -165,9 +169,9 @@ private fun ProFileManagerApp() {
             if (token != latestToken) return@launch
             val current = PaneState(root, stack, result.getOrDefault(emptyList()), false)
             updatePane(which, current)
-            if (activeLayerLabel.isNotBlank()) {
+            if (pageLabelAtStart.isNotBlank()) {
                 layerShortcuts = layerShortcuts.map { page ->
-                    if (page.pane == which && page.label == activeLayerLabel) {
+                    if (page.pane == which && page.label == pageLabelAtStart) {
                         page.copy(folder = folder, root = root, stack = stack.toList())
                     } else page
                 }
@@ -407,17 +411,32 @@ private fun ProFileManagerApp() {
     }
 
     fun pasteTo(which: Pane) {
-        val target = if (which == Pane.SOURCE) source.stack.lastOrNull() else phone.stack.lastOrNull()
+        val destinationState = if (which == Pane.SOURCE) source else phone
+        val target = destinationState.stack.lastOrNull()
         if (target == null || clipboard.isEmpty()) {
-            message = "Choose a destination folder and copy/cut files first."
+            message = "Choose a destination page and copy/cut files first."
             return
         }
         if (isProtectedInternalUri(target.uri)) {
             message = "Android/data and Android/obb are restricted destinations."
             return
         }
-        if (which != Pane.PHONE) {
-            message = "Transfers are currently directed to Phone Storage to preserve verified-copy safety."
+        val destinationRootUri = destinationState.root?.uri ?: run {
+            message = "Choose the destination storage again; its root folder is unavailable."
+            return
+        }
+        val destinationTreeUri = if (destinationRootUri.scheme == "file") destinationRootUri else {
+            runCatching {
+                val authority = destinationRootUri.authority ?: error("Destination provider is unavailable.")
+                DocumentsContract.buildTreeDocumentUri(authority, DocumentsContract.getTreeDocumentId(destinationRootUri))
+            }.getOrElse {
+                message = "Cannot resolve destination storage permission: ${it.message}"
+                return
+            }
+        }
+        val destinationPath = destinationState.stack.drop(1).map { it.name ?: "" }
+        if (destinationPath.any { it.isBlank() }) {
+            message = "Cannot resolve the selected destination folder path."
             return
         }
         val items = clipboard.toList()
@@ -433,38 +452,26 @@ private fun ProFileManagerApp() {
             val requiredBytes = files.fold(0L) { total, file ->
                 if (Long.MAX_VALUE - total < file.size) Long.MAX_VALUE else total + file.size
             }
-            val availableBytes = runCatching {
-                withContext(Dispatchers.IO) { StatFs(Environment.getDataDirectory().absolutePath).availableBytes }
-            }.getOrDefault(0L)
-            val reserveBytes = 128L * 1024L * 1024L
-            val requiredWithReserve = if (requiredBytes > Long.MAX_VALUE - reserveBytes) Long.MAX_VALUE else requiredBytes + reserveBytes
-            if (availableBytes <= reserveBytes || requiredBytes > availableBytes - reserveBytes) {
-                message = "Not enough phone storage for this batch. Need ${formatBytes(requiredWithReserve)} including safety reserve; available ${formatBytes(availableBytes)}."
-                return@launch
-            }
-            val rootUri = phone.root?.uri ?: run {
-                message = "Choose Phone Storage again; its root folder is unavailable."
-                return@launch
-            }
-            val grantedTreeUri = if (rootUri.scheme == "file") rootUri else {
-                val authority = rootUri.authority ?: run {
-                    message = "Destination provider is unavailable."
+            // Internal storage has a known free-space API. SAF-backed USB/SD
+            // providers may not expose capacity consistently, so do not guess it.
+            if (which == Pane.PHONE) {
+                val availableBytes = runCatching {
+                    withContext(Dispatchers.IO) { StatFs(Environment.getDataDirectory().absolutePath).availableBytes }
+                }.getOrDefault(0L)
+                val reserveBytes = 128L * 1024L * 1024L
+                val requiredWithReserve = if (requiredBytes > Long.MAX_VALUE - reserveBytes) Long.MAX_VALUE else requiredBytes + reserveBytes
+                if (availableBytes <= reserveBytes || requiredBytes > availableBytes - reserveBytes) {
+                    message = "Not enough phone storage for this batch. Need ${formatBytes(requiredWithReserve)} including safety reserve; available ${formatBytes(availableBytes)}."
                     return@launch
                 }
-                DocumentsContract.buildTreeDocumentUri(authority, DocumentsContract.getTreeDocumentId(rootUri))
-            }
-            val destinationPath = phone.stack.drop(1).map { it.name ?: "" }
-            if (destinationPath.any { it.isBlank() }) {
-                message = "Cannot resolve the selected destination folder path."
-                return@launch
             }
             var added = 0
             for (file in files) {
                 runCatching {
-                    TransferQueue.enqueue(context, file.uri, grantedTreeUri, destinationPath + file.relativePath, file.name, file.size, moveAfterCopy = move)
+                    TransferQueue.enqueue(context, file.uri, destinationTreeUri, destinationPath + file.relativePath, file.name, file.size, moveAfterCopy = move)
                 }.onSuccess { added++ }
             }
-            message = "$added file(s) queued. Folder structure is preserved; SHA-256 verification runs before finalizing."
+            message = "$added file(s) queued to ${if (which == Pane.SOURCE) "USB / SD" else "Phone Storage"}. Folder structure is preserved; SHA-256 verification runs before finalizing."
             clipboard = emptyList()
             clipboardRootUri = null
             cutMode = false
@@ -777,7 +784,12 @@ private fun ProFileManagerApp() {
                         Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 3.dp), verticalAlignment = Alignment.CenterVertically) {
                             Text("${clipboard.size} selected • ${if (cutMode) "Cut" else "Copy"}", Modifier.weight(1f), style = MaterialTheme.typography.labelSmall)
                             TextButton(onClick = { clipboard = emptyList(); clipboardRootUri = null; cutMode = false }) { Text("Clear") }
-                            Button(onClick = { pasteTo(Pane.PHONE) }, enabled = phone.stack.isNotEmpty()) { Text("Paste to Phone") }
+                            if (phone.stack.isNotEmpty()) {
+                                Button(onClick = { pasteTo(Pane.PHONE) }) { Text("Paste to Phone") }
+                            }
+                            if (source.stack.isNotEmpty()) {
+                                OutlinedButton(onClick = { pasteTo(Pane.SOURCE) }) { Text("Paste to USB / SD") }
+                            }
                         }
                     }
                     if (landscape) {
