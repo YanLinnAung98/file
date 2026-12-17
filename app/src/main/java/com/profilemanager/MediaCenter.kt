@@ -93,6 +93,8 @@ internal fun MediaCenter(uri: android.net.Uri, fileName: String, fileSize: Long,
     var speed by remember(uri) { mutableFloatStateOf(1f) }
     var speedMenu by remember(uri) { mutableStateOf(false) }
     var volume by remember(uri) { mutableFloatStateOf(1f) }
+    var audioPosition by remember(uri) { mutableLongStateOf(0L) }
+    var audioDuration by remember(uri) { mutableLongStateOf(0L) }
     var fitMode by remember(uri) { mutableIntStateOf(AspectRatioFrameLayout.RESIZE_MODE_FIT) }
     var rotationDegrees by remember(uri) { mutableIntStateOf(0) }
     var orientationLocked by remember(uri) { mutableStateOf(false) }
@@ -192,8 +194,18 @@ internal fun MediaCenter(uri: android.net.Uri, fileName: String, fileSize: Long,
         }
     }
 
+    LaunchedEffect(player, kind) {
+        if (kind == MediaKind.AUDIO) {
+            while (true) {
+                audioDuration = (player?.duration ?: 0L).coerceAtLeast(0L)
+                audioPosition = (player?.currentPosition ?: 0L).coerceAtLeast(0L)
+                kotlinx.coroutines.delay(500)
+            }
+        }
+    }
+
     Dialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
-        Surface(Modifier.fillMaxSize(), color = Color(0xFF080B12)) {
+        Surface(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding(), color = Color(0xFF080B12)) {
             Column(Modifier.fillMaxSize()) {
                 if (!isLandscape || kind != MediaKind.VIDEO) {
                 Row(Modifier.fillMaxWidth().background(Color(0xFF111827)).padding(horizontal = 8.dp, vertical = 5.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -373,10 +385,57 @@ internal fun MediaCenter(uri: android.net.Uri, fileName: String, fileSize: Long,
                             Text(if (draggingSeek) "Seeking • " + (seekPreviewPosition / 1000L) + "s" else gestureHint, color = Color.LightGray, style = MaterialTheme.typography.labelSmall, modifier = Modifier.padding(horizontal = 16.dp))
                         } else {
                             Spacer(Modifier.weight(1f))
-                            Icon(Icons.Default.MusicNote, null, tint = Color.White, modifier = Modifier.size(76.dp).align(Alignment.CenterHorizontally))
-                            Text(fileName, color = Color.White, modifier = Modifier.align(Alignment.CenterHorizontally), maxLines = 1)
-                            AndroidView(factory = { viewContext -> PlayerView(viewContext).apply { this.player = player; useController = true; controllerShowTimeoutMs = 5000 } },
-                                update = { it.player = player }, modifier = Modifier.fillMaxWidth().height(150.dp))
+                            Surface(
+                                modifier = Modifier.size(184.dp).align(Alignment.CenterHorizontally),
+                                shape = MaterialTheme.shapes.extraLarge,
+                                color = Color(0xFF17243A)
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(Icons.Default.Album, null, tint = Color(0xFF8CB8FF), modifier = Modifier.size(112.dp))
+                                    Icon(Icons.Default.MusicNote, null, tint = Color.White, modifier = Modifier.size(46.dp))
+                                }
+                            }
+                            Spacer(Modifier.height(24.dp))
+                            Text(fileName, color = Color.White, modifier = Modifier.align(Alignment.CenterHorizontally).padding(horizontal = 20.dp), maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleMedium)
+                            Text(
+                                player?.currentMediaItem?.mediaMetadata?.artist?.toString() ?: "Local audio",
+                                color = Color.LightGray, modifier = Modifier.align(Alignment.CenterHorizontally), style = MaterialTheme.typography.bodySmall
+                            )
+                            Spacer(Modifier.height(22.dp))
+                            Slider(
+                                value = if (audioDuration > 0L) audioPosition.coerceAtMost(audioDuration).toFloat() else 0f,
+                                onValueChange = { audioPosition = it.toLong() },
+                                onValueChangeFinished = { player?.seekTo(audioPosition) },
+                                valueRange = 0f..audioDuration.coerceAtLeast(1L).toFloat(),
+                                modifier = Modifier.fillMaxWidth().padding(horizontal = 18.dp)
+                            )
+                            Row(Modifier.fillMaxWidth().padding(horizontal = 22.dp), horizontalArrangement = Arrangement.SpaceBetween) {
+                                Text(mediaClock(audioPosition), color = Color.LightGray, style = MaterialTheme.typography.labelSmall)
+                                Text("-" + mediaClock((audioDuration - audioPosition).coerceAtLeast(0L)), color = Color.LightGray, style = MaterialTheme.typography.labelSmall)
+                            }
+                            Spacer(Modifier.height(12.dp))
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
+                                IconButton(onClick = { player?.seekToPreviousMediaItem() }, enabled = (player?.mediaItemCount ?: 0) > 1) {
+                                    Icon(Icons.Default.SkipPrevious, "Previous track", tint = Color.White, modifier = Modifier.size(34.dp))
+                                }
+                                IconButton(onClick = { player?.seekTo((player?.currentPosition ?: 0L).minus(10_000L).coerceAtLeast(0L)) }) {
+                                    Icon(Icons.Default.Replay10, "Back 10 seconds", tint = Color.White, modifier = Modifier.size(30.dp))
+                                }
+                                FilledIconButton(onClick = {
+                                    player?.let { if (it.isPlaying) it.pause() else it.play() }
+                                }, modifier = Modifier.size(66.dp)) {
+                                    Icon(if (player?.isPlaying == true) Icons.Default.Pause else Icons.Default.PlayArrow, "Play or pause", modifier = Modifier.size(38.dp))
+                                }
+                                IconButton(onClick = {
+                                    val duration = (player?.duration ?: 0L).coerceAtLeast(0L)
+                                    player?.seekTo(((player?.currentPosition ?: 0L) + 10_000L).coerceAtMost(duration))
+                                }) {
+                                    Icon(Icons.Default.Forward10, "Forward 10 seconds", tint = Color.White, modifier = Modifier.size(30.dp))
+                                }
+                                IconButton(onClick = { player?.seekToNextMediaItem() }, enabled = (player?.mediaItemCount ?: 0) > 1) {
+                                    Icon(Icons.Default.SkipNext, "Next track", tint = Color.White, modifier = Modifier.size(34.dp))
+                                }
+                            }
                             Spacer(Modifier.weight(1f))
                         }
                         Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -464,15 +523,40 @@ internal fun MediaCenter(uri: android.net.Uri, fileName: String, fileSize: Long,
                     }
                     MediaKind.OTHER -> {
                         Column(Modifier.fillMaxSize().padding(24.dp), verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
-                            Text("This file type does not have an in-app renderer yet.", color = Color.White)
-                            Text(mime ?: "Unknown MIME type", color = Color.LightGray, style = MaterialTheme.typography.labelSmall)
-                            Text("The original file is unchanged.", color = Color.LightGray, style = MaterialTheme.typography.labelSmall)
+                            Icon(Icons.Default.Description, null, tint = Color(0xFF8CB8FF), modifier = Modifier.size(72.dp))
+                            Spacer(Modifier.height(16.dp))
+                            Text(fileName, color = Color.White, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                            Text(mime ?: "Unknown document type", color = Color.LightGray, style = MaterialTheme.typography.labelSmall)
+                            Spacer(Modifier.height(20.dp))
+                            Button(onClick = {
+                                runCatching {
+                                    val viewIntent = Intent(Intent.ACTION_VIEW).setDataAndType(uri, mime ?: "*/*")
+                                        .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                    context.startActivity(Intent.createChooser(viewIntent, "Open document with"))
+                                }.onFailure {
+                                    android.widget.Toast.makeText(context, "No compatible app found to open this file.", android.widget.Toast.LENGTH_LONG).show()
+                                }
+                            }) {
+                                Icon(Icons.Default.OpenInNew, null)
+                                Spacer(Modifier.width(8.dp))
+                                Text("Open with another app")
+                            }
+                            Text("Your original file will not be modified.", color = Color.LightGray, style = MaterialTheme.typography.labelSmall)
                         }
                     }
                 }
             }
         }
     }
+}
+
+private fun mediaClock(ms: Long): String {
+    val totalSeconds = (ms / 1000L).coerceAtLeast(0L)
+    val hours = totalSeconds / 3600L
+    val minutes = (totalSeconds % 3600L) / 60L
+    val seconds = totalSeconds % 60L
+    return if (hours > 0L) String.format(java.util.Locale.getDefault(), "%d:%02d:%02d", hours, minutes, seconds)
+    else String.format(java.util.Locale.getDefault(), "%02d:%02d", minutes, seconds)
 }
 
 private fun mediaFormatBytes(bytes: Long): String {
