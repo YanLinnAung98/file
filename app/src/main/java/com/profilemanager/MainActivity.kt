@@ -403,6 +403,13 @@ private fun ProFileManagerApp() {
                         }
                     }
                     if (searchExpanded) OutlinedTextField(value = search, onValueChange = { search = it }, modifier = Modifier.fillMaxWidth(), singleLine = true, placeholder = { Text("Search this folder") }, leadingIcon = { Icon(Icons.Default.Search, null) }, trailingIcon = { IconButton(onClick = { search = ""; searchExpanded = false }) { Icon(Icons.Default.Close, "Close search") } })
+                    if (clipboard.isNotEmpty()) {
+                        Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 3.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Text("${clipboard.size} selected • ${if (cutMode) "Cut" else "Copy"}", Modifier.weight(1f), style = MaterialTheme.typography.labelSmall)
+                            TextButton(onClick = { clipboard = emptyList(); clipboardRootUri = null; cutMode = false }) { Text("Clear") }
+                            Button(onClick = { pasteTo(Pane.PHONE) }, enabled = phone.stack.isNotEmpty()) { Text("Paste to Phone") }
+                        }
+                    }
                     if (landscape) {
                         Row(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             PaneBrowser("USB / SD", source, Pane.SOURCE, activePane == Pane.SOURCE, gridMode, search,
