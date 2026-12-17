@@ -121,12 +121,12 @@ private fun ProFileManagerApp() {
     fun updatePane(which: Pane, value: PaneState) {
         if (which == Pane.SOURCE) source = value else phone = value
     }
-    fun scan(which: Pane, folder: DocumentFile, root: DocumentFile, stack: List<DocumentFile>) {
+    fun scan(which: Pane, folder: DocumentFile, root: DocumentFile, stack: List<DocumentFile>, shortcutLabel: String = folder.name ?: "Folder") {
         val token = if (which == Pane.SOURCE) ++sourceScanToken else ++phoneScanToken
         val currentPane = if (which == Pane.SOURCE) source else phone
         updatePane(which, currentPane.copy(root = root, stack = stack, loading = true))
-        val shortcut = LayerShortcut(which, folder, root, stack.toList(), folder.name ?: "Folder")
-        layerShortcuts = (listOf(shortcut) + layerShortcuts.filterNot { it.pane == which && it.folder.uri == folder.uri }).take(6)
+        val shortcut = LayerShortcut(which, folder, root, stack.toList(), shortcutLabel)
+        layerShortcuts = (listOf(shortcut) + layerShortcuts.filterNot { it.pane == which && it.folder.uri == folder.uri && it.label == shortcutLabel }).take(8)
         scope.launch {
             val result = withContext(Dispatchers.IO) {
                 runCatching {
@@ -577,7 +577,7 @@ private fun ProFileManagerApp() {
                                             homeScreen = false
                                             selectedTab = 0
                                             categoryFilter = "All"
-                                            scan(shortcut.pane, shortcut.folder, shortcut.root, shortcut.stack)
+                                            scan(shortcut.pane, shortcut.folder, shortcut.root, shortcut.stack, shortcut.label)
                                         }
                                     ) {
                                         Row(Modifier.padding(horizontal = 9.dp, vertical = 5.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -586,6 +586,19 @@ private fun ProFileManagerApp() {
                                             Text(shortcut.label, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelSmall)
                                         }
                                     }
+                                }
+                                IconButton(
+                                    onClick = {
+                                        val current = activeState.stack.lastOrNull() ?: activeState.root
+                                        if (current != null) {
+                                            val copies = layerShortcuts.count { it.pane == activePane && it.folder.uri == current.uri }
+                                            val label = (current.name ?: "Folder") + " (Copy " + (copies + 1) + ")"
+                                            scan(activePane, current, activeState.root ?: current, activeState.stack, label)
+                                        }
+                                    },
+                                    modifier = Modifier.size(32.dp)
+                                ) {
+                                    Icon(Icons.Default.Add, contentDescription = "Duplicate current layer", tint = Color.White)
                                 }
                             }
                         }
