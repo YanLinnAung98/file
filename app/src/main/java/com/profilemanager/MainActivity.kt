@@ -1297,6 +1297,7 @@ private fun PaneBrowser(
         filtered.sortedWith(if (sortAscending) comparator else comparator.reversed())
     }
     val selectedItems = visible.filter { it.doc.uri.toString() in selected }
+    val actionPolicy = selectionActionPolicy(selectedItems.size, selectedItems.count { !it.isDirectory })
     val itemBounds = remember(which, pane.stack.lastOrNull()?.uri?.toString()) { mutableStateMapOf<String, Rect>() }
     var gridBounds by remember(which, pane.stack.lastOrNull()?.uri?.toString()) { mutableStateOf(Rect.Zero) }
     fun selectAt(point: Offset) {
@@ -1484,10 +1485,10 @@ private fun PaneBrowser(
                     }
                     SelectionAction(Icons.Default.ContentCopy, "Copy") { onCopy(selectedItems.map { it.doc.uri }) }
                     SelectionAction(Icons.Default.ContentCut, "Cut") { onCut(selectedItems.map { it.doc.uri }) }
-                    SelectionAction(Icons.Default.DeleteOutline, "Delete", selectedItems.size == 1) {
+                    SelectionAction(Icons.Default.DeleteOutline, "Delete", actionPolicy.canManageSingleItem) {
                         selectedItems.singleOrNull()?.let(onManage)
                     }
-                    SelectionAction(Icons.Default.DriveFileRenameOutline, "Rename", selectedItems.size == 1) {
+                    SelectionAction(Icons.Default.DriveFileRenameOutline, "Rename", actionPolicy.canManageSingleItem) {
                         selectedItems.singleOrNull()?.let(onManage)
                     }
                     Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
@@ -1498,7 +1499,7 @@ private fun PaneBrowser(
                             Text("More", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                         DropdownMenu(expanded = selectedMoreExpanded, onDismissRequest = { selectedMoreExpanded = false }) {
-                            DropdownMenuItem(text = { Text("Share") }, leadingIcon = { Icon(Icons.Default.Share, null) }, enabled = selectedItems.isNotEmpty() && selectedItems.none { it.isDirectory }, onClick = {
+                            DropdownMenuItem(text = { Text("Share") }, leadingIcon = { Icon(Icons.Default.Share, null) }, enabled = actionPolicy.canShare, onClick = {
                                 selectedMoreExpanded = false
                                 val uris = selectedItems.map { it.doc.uri }
                                 runCatching {
@@ -1513,10 +1514,10 @@ private fun PaneBrowser(
                                     context.startActivity(Intent.createChooser(shareIntent, "Share ${uris.size} files"))
                                 }.onFailure { android.widget.Toast.makeText(context, "Share failed: ${it.message ?: "Unknown error"}", android.widget.Toast.LENGTH_SHORT).show() }
                             })
-                            DropdownMenuItem(text = { Text("Open / Play") }, leadingIcon = { Icon(Icons.Default.PlayArrow, null) }, enabled = selectedItems.size == 1 && !selectedItems.single().isDirectory, onClick = {
+                            DropdownMenuItem(text = { Text("Open / Play") }, leadingIcon = { Icon(Icons.Default.PlayArrow, null) }, enabled = actionPolicy.canOpen, onClick = {
                                 selectedMoreExpanded = false; selectedItems.singleOrNull()?.let(onPreview)
                             })
-                            DropdownMenuItem(text = { Text("Properties") }, leadingIcon = { Icon(Icons.Default.Info, null) }, enabled = selectedItems.size == 1, onClick = {
+                            DropdownMenuItem(text = { Text("Properties") }, leadingIcon = { Icon(Icons.Default.Info, null) }, enabled = actionPolicy.canManageSingleItem, onClick = {
                                 selectedMoreExpanded = false; selectedItems.singleOrNull()?.let(onManage)
                             })
                             DropdownMenuItem(text = { Text("Rename") }, leadingIcon = { Icon(Icons.Default.DriveFileRenameOutline, null) }, enabled = selectedItems.size == 1, onClick = {
