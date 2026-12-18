@@ -321,8 +321,18 @@ fun ProTransferNetworkPanel() {
                                 Icon(Icons.Default.PhoneAndroid, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(26.dp))
                                 Spacer(Modifier.width(10.dp))
                                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                    Text(peer.serviceName, fontWeight = FontWeight.SemiBold)
-                                    Text(peer.deviceId, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    val trustedPeer = remember(peer.deviceId) {
+                                        TransferIdentityStore.trusted(context).firstOrNull { it.id == peer.deviceId }
+                                    }
+                                    Text(trustedPeer?.name ?: "Trusted device", fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Text("ID ${peer.deviceId} • ${trustedPeer?.fingerprint?.take(12) ?: "Identity pending"}",
+                                        style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                        Icon(Icons.Default.VerifiedUser, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(13.dp))
+                                        Text("QR-paired identity", style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Medium)
+                                    }
                                 }
                                 Button(enabled = !busy, onClick = {
                                     busy = true
