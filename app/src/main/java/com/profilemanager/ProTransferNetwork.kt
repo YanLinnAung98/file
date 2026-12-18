@@ -33,7 +33,7 @@ class ProTransferNetwork(private val context: Context) {
     data class Session(val socket: Socket, val key: SecretKey, val peer: Peer)
     data class TransferRecord(
         val id: String, val peerId: String, val fileName: String, val bytes: Long,
-        val transferred: Long, val state: String, val updatedAt: Long
+        val transferred: Long, val state: String, val updatedAt: Long, val sourceUri: String? = null
     )
 
     companion object {
@@ -402,7 +402,7 @@ class ProTransferNetwork(private val context: Context) {
             val arr = org.json.JSONArray(raw)
             (0 until arr.length()).map { i -> arr.getJSONObject(i).let {
                 TransferRecord(it.getString("id"), it.getString("peerId"), it.getString("fileName"),
-                    it.getLong("bytes"), it.getLong("transferred"), it.getString("state"), it.getLong("updatedAt"))
+                    it.getLong("bytes"), it.getLong("transferred"), it.getString("state"), it.getLong("updatedAt"), it.optString("sourceUri").takeIf { value -> value.isNotBlank() })
             } }.sortedByDescending { it.updatedAt }
         }.getOrDefault(emptyList())
     }
@@ -412,7 +412,7 @@ class ProTransferNetwork(private val context: Context) {
         val arr = org.json.JSONArray()
         all.forEach { arr.put(JSONObject().put("id", it.id).put("peerId", it.peerId)
             .put("fileName", it.fileName).put("bytes", it.bytes).put("transferred", it.transferred)
-            .put("state", it.state).put("updatedAt", it.updatedAt)) }
+            .put("state", it.state).put("updatedAt", it.updatedAt).put("sourceUri", it.sourceUri ?: "")) }
         check(context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString("records", arr.toString()).commit()) {
             "Could not persist transfer history"
         }
