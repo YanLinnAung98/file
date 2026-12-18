@@ -45,6 +45,7 @@ fun ProTransferNetworkPanel() {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val network = remember(context) { ProTransferNetwork(context.applicationContext) }
+    val latestSession by rememberUpdatedState(session)
     val main = remember { Handler(Looper.getMainLooper()) }
     var mode by remember { mutableStateOf("Send") }
     var peers by remember { mutableStateOf<List<ProTransferNetwork.Peer>>(emptyList()) }
@@ -98,10 +99,14 @@ fun ProTransferNetworkPanel() {
                 }
                 network.persistRecord(ProTransferNetwork.TransferRecord(id, active.peer.deviceId, sourceName, sourceSize, sourceSize, "Completed", System.currentTimeMillis(), uri.toString()))
                 status = "ဖိုင်ပို့ခြင်းပြီးဆုံးပါပြီ • SHA-256 verified"
+                network.closeSession(active)
+                session = null
                 activeRecord = null
                 transferId = UUID.randomUUID().toString()
             } catch (t: Throwable) {
                 network.history().firstOrNull { it.id == id }?.let { network.persistRecord(it.copy(state = "Paused", updatedAt = System.currentTimeMillis(), sourceUri = uri.toString())) }
+                network.closeSession(active)
+                session = null
                 status = "ပို့မှုရပ်ဆိုင်း/မအောင်မြင်ပါ: ${t.message ?: "Connection lost"}"
             } finally { busy = false; refreshHistory() }
         }
@@ -182,7 +187,7 @@ fun ProTransferNetworkPanel() {
     }
 
     DisposableEffect(network) {
-        onDispose { network.stopDiscovery(); network.stopHosting() }
+        onDispose { latestSession?.let(network::closeSession); network.stopDiscovery(); network.stopHosting() }
     }
 
     @Composable
@@ -461,10 +466,13 @@ fun ProTransferNetworkPanel() {
                                         }
                                         status = "${received.fileName} လက်ခံပြီးပါပြီ • SHA-256 verified"
                                         activeRecord = null
+                                        network.closeSession(active)
                                         session = null
                                         refreshHistory()
                                     } catch (t: Throwable) {
                                         activeRecord?.let { network.persistRecord(it.copy(state = "Paused", updatedAt = System.currentTimeMillis())) }
+                                        network.closeSession(active)
+                                        session = null
                                         status = "လက်ခံမှုရပ်ဆိုင်း/မအောင်မြင်ပါ: ${t.message ?: "Connection lost"}။ Partial data ကို resume အတွက် ထိန်းထားပါတယ်။"
                                     } finally { busy = false; refreshHistory() }
                                 }
@@ -473,7 +481,7 @@ fun ProTransferNetworkPanel() {
                             }
                         }
                         OutlinedButton(enabled = !busy, onClick = {
-                            activeRecord?.let { network.pause(active, it) } ?: runCatching { active.socket.close() }
+                            activeRecord?.let { network.pause(active, it) } ?: network.closeSession(active)
                             session = null
                             status = "Session ပိတ်ပြီးပါပြီ။ Partial receive data ကို ထိန်းထားပါတယ်။"
                         }, modifier = Modifier.fillMaxWidth()) { Text("Disconnect / Pause") }
