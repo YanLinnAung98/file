@@ -58,6 +58,7 @@ fun ProTransferNetworkPanel() {
     var activeRecord by remember { mutableStateOf<ProTransferNetwork.TransferRecord?>(null) }
     var pickerOpen by remember { mutableStateOf(false) }
     var pickerFolder by remember { mutableStateOf<DocumentFile?>(null) }
+    var pickerRootUri by remember { mutableStateOf<String?>(null) }
     var pickerItems by remember { mutableStateOf<List<DocumentFile>>(emptyList()) }
     var pickerLoading by remember { mutableStateOf(false) }
 
@@ -124,6 +125,7 @@ fun ProTransferNetworkPanel() {
         }.getOrNull()
         if (root != null && root.exists() && root.isDirectory) {
             pickerFolder = root
+            pickerRootUri = root.uri.toString()
             pickerOpen = true
         } else {
             status = "App ထဲက file browser သုံးရန် Phone Storage access ကို အရင်ခွင့်ပြုပါ။"
@@ -174,7 +176,7 @@ fun ProTransferNetworkPanel() {
             text = {
                 Column(Modifier.fillMaxWidth().heightIn(max = 460.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        OutlinedButton(enabled = pickerFolder?.parentFile != null, onClick = { pickerFolder = pickerFolder?.parentFile }) {
+                        OutlinedButton(enabled = pickerFolder?.parentFile != null && pickerFolder?.uri?.toString() != pickerRootUri, onClick = { pickerFolder = pickerFolder?.parentFile }) {
                             Icon(Icons.Default.ArrowUpward, null); Spacer(Modifier.width(5.dp)); Text("Up")
                         }
                         Spacer(Modifier.weight(1f))
