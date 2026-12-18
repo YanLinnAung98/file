@@ -1839,12 +1839,14 @@ private object ZipArchiveOperations {
                     } else {
                         val target = parent.createFile("application/octet-stream", leaf) ?: error("Cannot create file: $normalized")
                         context.contentResolver.openOutputStream(target.uri, "w")?.use { output ->
+                            var entryBytes = 0L
                             while (true) {
                                 val read = zip.read(buffer)
                                 if (read < 0) break
+                                entryBytes += read
                                 totalBytes += read
+                                require(entryBytes <= MAX_SINGLE_FILE) { "ZIP entry exceeds the 512 MB safety limit." }
                                 require(totalBytes <= MAX_TOTAL_UNCOMPRESSED) { "ZIP expands beyond the 1 GB safety limit." }
-                                require(totalBytes <= MAX_SINGLE_FILE * entries) { "ZIP entry exceeds the safety limit." }
                                 output.write(buffer, 0, read)
                             }
                         } ?: error("Cannot write file: $normalized")
