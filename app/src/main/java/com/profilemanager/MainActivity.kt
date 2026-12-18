@@ -1552,7 +1552,9 @@ private fun PaneBrowser(
                     SelectionAction(Icons.Default.ContentCopy, "Copy") { onCopy(selectedItems.map { it.doc.uri }) }
                     SelectionAction(Icons.Default.ContentCut, "Cut") { onCut(selectedItems.map { it.doc.uri }) }
                     SelectionAction(Icons.Default.DeleteOutline, "Delete", selectedItems.isNotEmpty()) {
-                        onDeleteSelection(selectedItems)
+                        val targets = selectedItems
+                        selected = emptySet(); anchorIndex = -1
+                        onDeleteSelection(targets)
                     }
                     SelectionAction(Icons.Default.DriveFileRenameOutline, "Rename", actionPolicy.canManageSingleItem) {
                         selectedItems.singleOrNull()?.let(onManage)
@@ -1590,7 +1592,10 @@ private fun PaneBrowser(
                                 selectedMoreExpanded = false; selectedItems.singleOrNull()?.let(onManage)
                             })
                             DropdownMenuItem(text = { Text("Delete") }, leadingIcon = { Icon(Icons.Default.DeleteOutline, null, tint = MaterialTheme.colorScheme.error) }, enabled = selectedItems.isNotEmpty(), onClick = {
-                                selectedMoreExpanded = false; onDeleteSelection(selectedItems)
+                                selectedMoreExpanded = false
+                                val targets = selectedItems
+                                selected = emptySet(); anchorIndex = -1
+                                onDeleteSelection(targets)
                             })
                             DropdownMenuItem(text = { Text("Copy to clipboard") }, leadingIcon = { Icon(Icons.Default.ContentCopy, null) }, onClick = { selectedMoreExpanded = false; onCopy(selectedItems.map { it.doc.uri }) })
                             DropdownMenuItem(text = { Text("Move to clipboard") }, leadingIcon = { Icon(Icons.Default.DriveFileMove, null) }, onClick = { selectedMoreExpanded = false; onCut(selectedItems.map { it.doc.uri }) })
