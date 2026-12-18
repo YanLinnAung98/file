@@ -178,7 +178,7 @@ class ProTransferNetwork(private val context: Context) {
     private fun readHello(input: DataInputStream): Hello {
         val json = JSONObject(String(readFrame(input), Charsets.UTF_8))
         val identity = unb64(json.getString("identity"))
-        val fingerprint = MessageDigest.getInstance("SHA-256").digest(identity).hex()
+        val fingerprint = MessageDigest.getInstance("SHA-256").digest(identity).hex().uppercase()
         require(fingerprint == json.getString("fingerprint")) { "Peer identity fingerprint mismatch" }
         require(json.getString("deviceId") == fingerprint.take(12)) { "Peer device ID mismatch" }
         return Hello(json.getString("deviceId"), fingerprint, identity,
