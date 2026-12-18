@@ -69,13 +69,11 @@ internal fun GlobalSearchDialog(
                     val mimeIndex = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns.MIME_TYPE)
                     val sizeIndex = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns.SIZE)
                     val modifiedIndex = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns.DATE_MODIFIED)
-                    val pathIndex = if (hasRelativePath) cursor.getColumnIndex(MediaStore.MediaColumns.RELATIVE_PATH) else -1
                     while (cursor.moveToNext() && found.size < 200) {
                         val id = cursor.getLong(idIndex)
                         val name = cursor.getString(nameIndex) ?: continue
                         val uri = ContentUris.withAppendedId(collection, id)
                         val doc = DocumentFile.fromSingleUri(context, uri) ?: continue
-                        val path = if (pathIndex >= 0) cursor.getString(pathIndex).orEmpty() else "Shared storage"
                         found.add(BrowserItem(doc, false, cursor.getLong(sizeIndex).coerceAtLeast(0L), cursor.getLong(modifiedIndex) * 1000L, cursor.getString(mimeIndex)))
                     }
                 }
