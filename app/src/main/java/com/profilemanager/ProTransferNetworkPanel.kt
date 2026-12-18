@@ -37,6 +37,7 @@ fun ProTransferNetworkPanel() {
     var status by remember { mutableStateOf("Same Wi-Fi network မှာရှိတဲ့ trusted device ကို ရှာနိုင်ပါတယ်။") }
     var busy by remember { mutableStateOf(false) }
     var records by remember { mutableStateOf(network.history()) }
+    var activeRecord by remember { mutableStateOf<ProTransferNetwork.TransferRecord?>(null) }
 
     val sourcePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         val active = session
@@ -46,12 +47,17 @@ fun ProTransferNetworkPanel() {
                 try {
                     val hash = withContext(Dispatchers.IO) {
                         network.sendFile(active, uri, transferId) { done, size ->
-                            main.post { progress = done; total = size; status = "Encrypted send: $done / $size bytes" }
+                            val item = ProTransferNetwork.TransferRecord(transferId, active.peer.deviceId,
+                                DocumentFile.fromSingleUri(context, uri)?.name ?: "file", size, done, "Transferring", System.currentTimeMillis())
+                            network.persistRecord(item)
+                            main.post { activeRecord = item; progress = done; total = size; status = "Encrypted send: $done / $size bytes" }
                         }
                     }
                     status = "Transfer complete • SHA-256 $hash"
+                    activeRecord = null
                     transferId = UUID.randomUUID().toString()
                 } catch (t: Throwable) {
+                    activeRecord?.let { network.persistRecord(it.copy(state = "Paused", updatedAt = System.currentTimeMillis())) }
                     status = "Transfer paused/failed: ${t.message ?: "connection lost"}. Same transfer ID ကို ပြန်သုံးပြီး reconnect လုပ်နိုင်ပါတယ်။"
                 } finally {
                     busy = false; records = network.history()
@@ -139,19 +145,22 @@ fun ProTransferNetworkPanel() {
                             try {
                                 val received = withContext(Dispatchers.IO) {
                                     network.receiveFileToTree(active, target) { done, size ->
-                                        main.post { progress = done; total = size; status = "Encrypted receive: $done / $size bytes" }
+                                        val item = network.history().firstOrNull { it.state == "Transferring" && it.bytes == size }
+                                        main.post { activeRecord = item; progress = done; total = size; status = "Encrypted receive: $done / $size bytes" }
                                     }
                                 }
                                 status = "Received ${received.fileName} • ${received.bytes} bytes • SHA-256 verified"
+                                activeRecord = null
                                 session = null
                             } catch (t: Throwable) {
+                                activeRecord?.let { network.persistRecord(it.copy(state = "Paused", updatedAt = System.currentTimeMillis())) }
                                 status = "Receive paused/failed: ${t.message ?: "connection lost"}. Partial encrypted transfer ကို staging ထဲမှာ ထိန်းထားပါတယ်။"
                             } finally { busy = false; records = network.history() }
                         }
                     }, modifier = Modifier.weight(1f)) { Icon(Icons.Default.Download, null); Spacer(Modifier.width(5.dp)); Text("Receive") }
                 }
                 OutlinedButton(enabled = !busy, onClick = {
-                    runCatching { active.socket.close() }
+                    activeRecord?.let { network.pause(active, it) } ?: runCatching { active.socket.close() }
                     session = null
                     status = "Session closed. Partial receive data is retained for resume."
                 }, modifier = Modifier.fillMaxWidth()) { Text("Disconnect / Pause") }
