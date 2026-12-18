@@ -107,6 +107,44 @@ private fun ConverterShortcutCard(
 private data class BrowserItem(val doc: DocumentFile, val isDirectory: Boolean, val size: Long, val modified: Long, val mimeType: String? = null) {
     val name: String get() = doc.name ?: "Unnamed"
 }
+
+private fun browserItemIcon(item: BrowserItem): Pair<ImageVector, Color> {
+    val name = item.name.substringAfterLast('/').trim().lowercase()
+    if (item.isDirectory) {
+        return when (name) {
+            "dcim", "camera" -> Icons.Default.CameraAlt to Color(0xFF16A085)
+            "download", "downloads" -> Icons.Default.Download to Color(0xFF2878D0)
+            "android" -> Icons.Default.Android to Color(0xFF3A9B62)
+            "music", "audio", "ringtones", "podcasts" -> Icons.Default.MusicNote to Color(0xFFE39A32)
+            "pictures", "picture", "photos", "images", "screenshots" -> Icons.Default.PhotoLibrary to Color(0xFF16A085)
+            "movies", "videos" -> Icons.Default.Movie to Color(0xFF8E63CE)
+            "documents", "document" -> Icons.Default.Description to Color(0xFF3977C5)
+            "alarms" -> Icons.Default.Alarm to Color(0xFFD97736)
+            "notifications" -> Icons.Default.Notifications to Color(0xFFB7791F)
+            "podcasts" -> Icons.Default.Podcasts to Color(0xFF8B5CF6)
+            "recordings", "record" -> Icons.Default.Mic to Color(0xFF0F9D8A)
+            "whatsapp" -> Icons.Default.Chat to Color(0xFF229B62)
+            else -> Icons.Default.FolderSpecial to Color(0xFF438BE8)
+        }
+    }
+    val mime = (item.mimeType ?: item.doc.type).orEmpty().lowercase()
+    val ext = name.substringAfterLast('.', "").lowercase()
+    return when {
+        mime == "application/pdf" || ext == "pdf" -> Icons.Default.PictureAsPdf to Color(0xFFE15B64)
+        mime.startsWith("image/") || ext in setOf("jpg", "jpeg", "png", "gif", "webp", "bmp", "heic", "svg") -> Icons.Default.Image to Color(0xFF16A085)
+        mime.startsWith("video/") || ext in setOf("mp4", "mkv", "mov", "avi", "webm", "3gp") -> Icons.Default.Movie to Color(0xFF8E63CE)
+        mime.startsWith("audio/") || ext in setOf("mp3", "wav", "aac", "m4a", "flac", "ogg", "opus") -> Icons.Default.AudioFile to Color(0xFFE39A32)
+        ext in setOf("zip", "rar", "7z", "tar", "gz", "bz2") || mime.contains("zip") || mime.contains("archive") -> Icons.Default.FolderZip to Color(0xFF9A7B55)
+        ext == "apk" || mime == "application/vnd.android.package-archive" -> Icons.Default.Android to Color(0xFF3A9B62)
+        ext in setOf("doc", "docx", "odt", "rtf") || mime.contains("word") || mime.contains("document") -> Icons.Default.Description to Color(0xFF3977C5)
+        ext in setOf("xls", "xlsx", "csv", "ods") || mime.contains("spreadsheet") || mime.contains("excel") -> Icons.Default.TableChart to Color(0xFF269B65)
+        ext in setOf("ppt", "pptx", "odp") || mime.contains("presentation") || mime.contains("powerpoint") -> Icons.Default.Slideshow to Color(0xFFE17B37)
+        ext in setOf("html", "htm", "js", "kt", "java", "py", "json", "xml", "css", "cpp", "c", "h") -> Icons.Default.Code to Color(0xFF64748B)
+        ext in setOf("txt", "md", "log") || mime.startsWith("text/") -> Icons.Default.TextSnippet to Color(0xFF64748B)
+        else -> Icons.Default.InsertDriveFile to Color(0xFF64748B)
+    }
+}
+
 private data class PaneState(val root: DocumentFile? = null, val stack: List<DocumentFile> = emptyList(), val items: List<BrowserItem> = emptyList(), val loading: Boolean = false)
 private enum class Pane { SOURCE, PHONE }
 private data class LayerShortcut(val pane: Pane, val folder: DocumentFile, val root: DocumentFile, val stack: List<DocumentFile>, val label: String, val backStack: List<List<DocumentFile>> = emptyList(), val forwardStack: List<List<DocumentFile>> = emptyList())
@@ -1141,14 +1179,8 @@ private fun ProFileManagerApp() {
                             } else {
                                 Surface(shape = MaterialTheme.shapes.extraLarge, color = MaterialTheme.colorScheme.primaryContainer, modifier = Modifier.size(76.dp)) {
                                     Box(contentAlignment = Alignment.Center) {
-                                        Icon(if (item.isDirectory) Icons.Default.Folder else when {
-                                            mime.startsWith("image/") -> Icons.Default.Image
-                                            mime.startsWith("video/") -> Icons.Default.Movie
-                                            mime.startsWith("audio/") -> Icons.Default.AudioFile
-                                            mime.contains("pdf") -> Icons.Default.PictureAsPdf
-                                            mime.contains("zip") || mime.contains("archive") -> Icons.Default.InsertDriveFile
-                                            else -> Icons.Default.InsertDriveFile
-                                        }, null, tint = MaterialTheme.colorScheme.onPrimaryContainer, modifier = Modifier.size(42.dp))
+                                        val (detailIcon, _) = browserItemIcon(item)
+                                        Icon(detailIcon, null, tint = MaterialTheme.colorScheme.onPrimaryContainer, modifier = Modifier.size(42.dp))
                                     }
                                 }
                             }
@@ -1383,16 +1415,109 @@ private fun PaneBrowser(
     }
     val selectedItems = visible.filter { it.doc.uri.toString() in selected }
     val zipScope = rememberCoroutineScope()
-    val zipCreateLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/zip")) { targetUri ->
-        if (targetUri != null) {
-            val snapshot = selectedItems.toList()
-            val folder = pane.stack.lastOrNull()
-            zipScope.launch {
-                val result = withContext(Dispatchers.IO) { runCatching { ZipArchiveOperations.create(context, snapshot, targetUri) } }
-                onMessage(result.fold({ "ZIP created: $it files" }, { "ZIP creation failed: ${it.message ?: "Unknown error"}" }))
-                folder?.let { onRefresh() }
-            }
+    var zipCreateOpen by remember { mutableStateOf(false) }
+    var zipArchiveName by remember { mutableStateOf("Archive.zip") }
+    var zipItems by remember { mutableStateOf<List<BrowserItem>>(emptyList()) }
+    var zipDestination by remember { mutableStateOf<DocumentFile?>(null) }
+    var zipDestinationRoot by remember { mutableStateOf<DocumentFile?>(null) }
+    var zipDestinationStack by remember { mutableStateOf<List<DocumentFile>>(emptyList()) }
+    var zipDestinationFolders by remember { mutableStateOf<List<DocumentFile>>(emptyList()) }
+    var zipCreating by remember { mutableStateOf(false) }
+    LaunchedEffect(zipDestination?.uri) {
+        val folder = zipDestination
+        zipDestinationFolders = if (folder == null) emptyList() else withContext(Dispatchers.IO) {
+            runCatching { folder.listFiles().filter { it.isDirectory }.sortedBy { it.name?.lowercase().orEmpty() } }.getOrDefault(emptyList())
         }
+    }
+    if (zipCreateOpen) {
+        val targetFolder = zipDestination
+        AlertDialog(
+            onDismissRequest = { if (!zipCreating) zipCreateOpen = false },
+            title = { Text("Create ZIP inside Pro File Manager") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = zipArchiveName,
+                        onValueChange = { zipArchiveName = it },
+                        label = { Text("Archive name") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                        enabled = !zipCreating
+                    )
+                    Text("Save location", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+                    Text(zipDestinationStack.joinToString("  ›  ") { it.name ?: "Storage" }.ifBlank { targetFolder?.name ?: "Storage" },
+                        style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        TextButton(
+                            enabled = !zipCreating && zipDestinationStack.size > 1,
+                            onClick = {
+                                zipDestinationStack = zipDestinationStack.dropLast(1)
+                                zipDestination = zipDestinationStack.lastOrNull() ?: zipDestinationRoot
+                            }
+                        ) { Icon(Icons.Default.ArrowUpward, null); Spacer(Modifier.width(4.dp)); Text("Up") }
+                        Spacer(Modifier.weight(1f))
+                        Text("${zipDestinationFolders.size} folders", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    if (zipDestinationFolders.isEmpty()) {
+                        Text("No subfolders in this location.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    } else {
+                        LazyColumn(Modifier.fillMaxWidth().heightIn(max = 190.dp)) {
+                            items(zipDestinationFolders, key = { it.uri.toString() }) { folder ->
+                                Row(
+                                    Modifier.fillMaxWidth().clickable(enabled = !zipCreating) {
+                                        zipDestinationStack = zipDestinationStack + folder
+                                        zipDestination = folder
+                                    }.padding(vertical = 9.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Icon(Icons.Default.Folder, null, tint = Color(0xFF438BE8))
+                                    Spacer(Modifier.width(10.dp))
+                                    Text(folder.name ?: "Folder", modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Icon(Icons.Default.ChevronRight, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                            }
+                        }
+                    }
+                    Text("Selected: ${zipItems.size} item(s)", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            },
+            confirmButton = {
+                TextButton(enabled = !zipCreating && targetFolder != null, onClick = {
+                    val cleanName = zipArchiveName.trim().let { if (it.endsWith(".zip", true)) it else "$it.zip" }
+                    val valid = cleanName.isNotBlank() && cleanName.length <= 255 &&
+                        cleanName != "." && cleanName != ".." &&
+                        cleanName.none { it == '/' || it == '\\\\' || it.isISOControl() }
+                    if (!valid) {
+                        onMessage("Enter a valid ZIP file name.")
+                    } else if (targetFolder == null) {
+                        onMessage("Choose a destination folder inside the app.")
+                    } else {
+                        zipCreating = true
+                        zipScope.launch {
+                            val result = withContext(Dispatchers.IO) {
+                                runCatching {
+                                    require(targetFolder.findFile(cleanName) == null) { "A file or folder with this name already exists." }
+                                    val output = targetFolder.createFile("application/zip", cleanName)
+                                        ?: error("Storage provider could not create the ZIP file.")
+                                    try {
+                                        val count = ZipArchiveOperations.create(context, zipItems, output.uri)
+                                        count
+                                    } catch (failure: Throwable) {
+                                        runCatching { output.delete() }
+                                        throw failure
+                                    }
+                                }
+                            }
+                            zipCreating = false
+                            zipCreateOpen = false
+                            onMessage(result.fold({ "ZIP created inside this app: $cleanName • $it files" }, { "ZIP creation failed: ${it.message ?: "Unknown error"}" }))
+                            onRefresh()
+                        }
+                    }
+                }) { Text(if (zipCreating) "Creating…" else "Create ZIP here") }
+            },
+            dismissButton = { TextButton(enabled = !zipCreating, onClick = { zipCreateOpen = false }) { Text("Cancel") } }
+        )
     }
     val actionPolicy = selectionActionPolicy(selectedItems.size, selectedItems.count { !it.isDirectory })
     val itemBounds = remember(which, pageIdentity, pane.stack.lastOrNull()?.uri?.toString()) { mutableStateMapOf<String, Rect>() }
@@ -1458,18 +1583,9 @@ private fun PaneBrowser(
                         Box(Modifier.size(when (viewStyle) { "Large icons" -> 104.dp; "Small icons" -> 54.dp; else -> 80.dp }), contentAlignment = Alignment.Center) {
                             if (!item.isDirectory && showThumbnails && ((item.mimeType ?: item.doc.type)?.startsWith("video/") == true || (item.mimeType ?: item.doc.type)?.startsWith("image/") == true)) MediaFileThumbnail(item.doc.uri, Modifier.fillMaxSize(), (item.mimeType ?: item.doc.type).orEmpty())
                             else {
-                                val mime = (item.mimeType ?: item.doc.type).orEmpty().lowercase()
-                                val iconTint = when {
-                                    item.isDirectory -> Color(0xFF438BE8)
-                                    mime.startsWith("image/") -> Color(0xFF16A085)
-                                    mime.startsWith("video/") -> Color(0xFF8E63CE)
-                                    mime.startsWith("audio/") -> Color(0xFFE39A32)
-                                    mime == "application/pdf" -> Color(0xFFE15B64)
-                                    mime.contains("zip") || mime.contains("rar") || mime.contains("archive") -> Color(0xFF9A7B55)
-                                    else -> Color(0xFF64748B)
-                                }
+                                val (itemIcon, iconTint) = browserItemIcon(item)
                                 Box(Modifier.size(62.dp).background(iconTint.copy(alpha = 0.12f), MaterialTheme.shapes.large), contentAlignment = Alignment.Center) {
-                                    Icon(if (item.isDirectory) Icons.Default.Folder else Icons.Default.InsertDriveFile, null,
+                                    Icon(itemIcon, null,
                                         modifier = Modifier.size(if (item.isDirectory) 48.dp else 38.dp), tint = iconTint)
                                 }
                             }
@@ -1520,18 +1636,9 @@ private fun PaneBrowser(
                         ).padding(horizontal = 14.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
                         if (!item.isDirectory && showThumbnails && ((item.mimeType ?: item.doc.type)?.startsWith("video/") == true || (item.mimeType ?: item.doc.type)?.startsWith("image/") == true)) MediaFileThumbnail(item.doc.uri, Modifier.size(52.dp), (item.mimeType ?: item.doc.type).orEmpty())
                         else {
-                            val mime = (item.mimeType ?: item.doc.type).orEmpty().lowercase()
-                            val iconTint = when {
-                                item.isDirectory -> Color(0xFF438BE8)
-                                mime.startsWith("image/") -> Color(0xFF16A085)
-                                mime.startsWith("video/") -> Color(0xFF8E63CE)
-                                mime.startsWith("audio/") -> Color(0xFFE39A32)
-                                mime == "application/pdf" -> Color(0xFFE15B64)
-                                mime.contains("zip") || mime.contains("rar") || mime.contains("archive") -> Color(0xFF9A7B55)
-                                else -> Color(0xFF64748B)
-                            }
+                            val (itemIcon, iconTint) = browserItemIcon(item)
                             Box(Modifier.size(44.dp).background(iconTint.copy(alpha = 0.12f), MaterialTheme.shapes.medium), contentAlignment = Alignment.Center) {
-                                Icon(if (item.isDirectory) Icons.Default.Folder else Icons.Default.InsertDriveFile, null,
+                                Icon(itemIcon, null,
                                     tint = iconTint, modifier = Modifier.size(if (item.isDirectory) 34.dp else 28.dp))
                             }
                         }
@@ -1640,7 +1747,12 @@ private fun PaneBrowser(
                             })
                             DropdownMenuItem(text = { Text("Create ZIP") }, leadingIcon = { Icon(Icons.Default.FolderZip, null) }, enabled = selectedItems.isNotEmpty(), onClick = {
                                 selectedMoreExpanded = false
-                                zipCreateLauncher.launch("Archive.zip")
+                                zipItems = selectedItems.toList()
+                                zipArchiveName = "Archive.zip"
+                                zipDestination = pane.stack.lastOrNull()
+                                zipDestinationRoot = pane.root ?: pane.stack.firstOrNull()
+                                zipDestinationStack = pane.stack.toList()
+                                zipCreateOpen = true
                             })
                             DropdownMenuItem(text = { Text("Extract ZIP here") }, leadingIcon = { Icon(Icons.Default.Unarchive, null) }, enabled = selectedItems.size == 1 && (selectedItems.singleOrNull()?.name?.endsWith(".zip", true) == true || selectedItems.singleOrNull()?.mimeType?.contains("zip", true) == true), onClick = {
                                 selectedMoreExpanded = false
