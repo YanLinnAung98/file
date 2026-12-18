@@ -1486,7 +1486,7 @@ private fun PaneBrowser(
                     val cleanName = zipArchiveName.trim().let { if (it.endsWith(".zip", true)) it else "$it.zip" }
                     val valid = cleanName.isNotBlank() && cleanName.length <= 255 &&
                         cleanName != "." && cleanName != ".." &&
-                        cleanName.none { it == '/' || it == '\\\\' || it.isISOControl() }
+                        cleanName.none { it == '/' || it == '\\' || it.isISOControl() }
                     if (!valid) {
                         onMessage("Enter a valid ZIP file name.")
                     } else if (targetFolder == null) {
