@@ -313,7 +313,7 @@ internal fun ConverterCenter(modifier: Modifier = Modifier, initialCategory: Str
     fun openConverterPicker(category: String, multiple: Boolean = false) {
         converterPickerCategory = category
         converterPickerMultiple = multiple
-        converterPickerSelected = emptySet()
+        converterPickerSelected = emptyMap()
         val savedTree = context.getSharedPreferences("file_manager_settings", Context.MODE_PRIVATE)
             .getString("phone_tree_uri", null)
         val root = runCatching {
