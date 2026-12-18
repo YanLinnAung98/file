@@ -83,6 +83,16 @@ private fun analyzeStorage(root: File): StorageAnalysis {
     return StorageAnalysis(files.sortedByDescending { it.size }, total, scanned, duplicateGroups, errors)
 }
 
+private fun hasAnalyzerStorageAccess(context: android.content.Context): Boolean {
+    return if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
+        android.os.Environment.isExternalStorageManager()
+    } else {
+        androidx.core.content.ContextCompat.checkSelfPermission(
+            context, android.Manifest.permission.READ_EXTERNAL_STORAGE
+        ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+    }
+}
+
 private fun analyzerBytes(value: Long): String {
     if (value < 1024) return "$value B"
     val units = listOf("KB", "MB", "GB", "TB")
@@ -102,7 +112,7 @@ fun StorageAnalyzerScreen(modifier: Modifier = Modifier) {
     var selectedSection by remember { mutableStateOf("Large files") }
 
     fun startScan() {
-        if (!android.os.Environment.isExternalStorageManager()) {
+        if (!hasAnalyzerStorageAccess(context)) {
             status = "Grant All files access in Android Settings before scanning shared storage."
             return
         }
@@ -139,16 +149,23 @@ fun StorageAnalyzerScreen(modifier: Modifier = Modifier) {
                     Text(if (scanning) "Scanning…" else "Scan storage")
                 }
                 Text(status, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                if (!android.os.Environment.isExternalStorageManager()) {
+                if (!hasAnalyzerStorageAccess(context)) {
                     Text("All files access is required to scan shared storage. Android/data and Android/obb are intentionally skipped.", style = MaterialTheme.typography.labelSmall)
                     OutlinedButton(onClick = {
-                        runCatching {
+                        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
+                            runCatching {
+                                context.startActivity(android.content.Intent(
+                                    android.provider.Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+                                    android.net.Uri.parse("package:" + context.packageName)
+                                ))
+                            }.onFailure {
+                                runCatching { context.startActivity(android.content.Intent(android.provider.Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION)) }
+                            }
+                        } else {
                             context.startActivity(android.content.Intent(
-                                android.provider.Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+                                android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
                                 android.net.Uri.parse("package:" + context.packageName)
                             ))
-                        }.onFailure {
-                            runCatching { context.startActivity(android.content.Intent(android.provider.Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION)) }
                         }
                     }, modifier = Modifier.fillMaxWidth()) { Text("Grant storage access") }
                 }
