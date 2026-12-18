@@ -6,15 +6,16 @@ import android.os.Looper
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.documentfile.provider.DocumentFile
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -29,54 +30,56 @@ fun ProTransferNetworkPanel() {
     val scope = rememberCoroutineScope()
     val network = remember(context) { ProTransferNetwork(context.applicationContext) }
     val main = remember { Handler(Looper.getMainLooper()) }
+    var mode by remember { mutableStateOf("Send") }
     var peers by remember { mutableStateOf<List<ProTransferNetwork.Peer>>(emptyList()) }
     var session by remember { mutableStateOf<ProTransferNetwork.Session?>(null) }
     var destination by remember { mutableStateOf<Uri?>(null) }
     var transferId by remember { mutableStateOf(UUID.randomUUID().toString()) }
     var progress by remember { mutableLongStateOf(0L) }
     var total by remember { mutableLongStateOf(0L) }
-    var status by remember { mutableStateOf("Same Wi-Fi network မှာရှိတဲ့ trusted device ကို ရှာနိုင်ပါတယ်။") }
+    var status by remember { mutableStateOf("ဖိုင်ပို့ရန် Send ကိုရွေးပြီး အနီးအနား Device ကိုရှာပါ။") }
     var busy by remember { mutableStateOf(false) }
+    var hosting by remember { mutableStateOf(false) }
+    var historyExpanded by remember { mutableStateOf(false) }
     var records by remember { mutableStateOf(network.history()) }
     var activeRecord by remember { mutableStateOf<ProTransferNetwork.TransferRecord?>(null) }
+
+    fun refreshHistory() { records = network.history() }
 
     val sourcePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         val active = session
         if (uri != null && active != null) {
-            runCatching {
-                context.contentResolver.takePersistableUriPermission(uri, android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            }
-            val sourceName = DocumentFile.fromSingleUri(context, uri)?.name ?: "file"
-            val sourceSize = DocumentFile.fromSingleUri(context, uri)?.length() ?: 0L
-            network.persistRecord(ProTransferNetwork.TransferRecord(transferId, active.peer.deviceId,
-                sourceName, sourceSize, 0L, "Queued", System.currentTimeMillis(), uri.toString()))
-            busy = true; progress = 0; total = 0
+            runCatching { context.contentResolver.takePersistableUriPermission(uri, android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION) }
+            val sourceDoc = DocumentFile.fromSingleUri(context, uri)
+            val sourceName = sourceDoc?.name ?: "file"
+            val sourceSize = sourceDoc?.length()?.coerceAtLeast(0L) ?: 0L
+            val id = transferId
+            network.persistRecord(ProTransferNetwork.TransferRecord(id, active.peer.deviceId, sourceName, sourceSize, 0L, "Queued", System.currentTimeMillis(), uri.toString()))
+            busy = true
+            progress = 0L
+            total = sourceSize
+            activeRecord = network.history().firstOrNull { it.id == id }
             scope.launch {
                 try {
                     val hash = withContext(Dispatchers.IO) {
-                        network.sendFile(active, uri, transferId) { done, size ->
-                            val item = ProTransferNetwork.TransferRecord(transferId, active.peer.deviceId,
-                                DocumentFile.fromSingleUri(context, uri)?.name ?: "file", size, done, "Transferring", System.currentTimeMillis(), uri.toString())
+                        network.sendFile(active, uri, id) { done, size ->
+                            val item = ProTransferNetwork.TransferRecord(id, active.peer.deviceId, sourceName, size, done, "Transferring", System.currentTimeMillis(), uri.toString())
                             network.persistRecord(item)
-                            main.post { activeRecord = item; progress = done; total = size; status = "Encrypted send: $done / $size bytes" }
+                            main.post { activeRecord = item; progress = done; total = size; status = "ပို့နေသည် • ${done} / ${size} bytes" }
                         }
                     }
-                    status = "Transfer complete • SHA-256 $hash"
-                    network.persistRecord(ProTransferNetwork.TransferRecord(transferId, active.peer.deviceId,
-                        sourceName, sourceSize, sourceSize, "Completed", System.currentTimeMillis(), uri.toString()))
+                    network.persistRecord(ProTransferNetwork.TransferRecord(id, active.peer.deviceId, sourceName, sourceSize, sourceSize, "Completed", System.currentTimeMillis(), uri.toString()))
+                    status = "ဖိုင်ပို့ခြင်းပြီးဆုံးပါပြီ • SHA-256 verified"
                     activeRecord = null
                     transferId = UUID.randomUUID().toString()
                 } catch (t: Throwable) {
-                    activeRecord?.let { network.persistRecord(it.copy(state = "Paused", updatedAt = System.currentTimeMillis(), sourceUri = uri.toString())) }
-                    network.persistRecord(ProTransferNetwork.TransferRecord(transferId, active.peer.deviceId,
-                        sourceName, sourceSize, activeRecord?.transferred ?: 0L, "Paused", System.currentTimeMillis(), uri.toString()))
-                    status = "Transfer paused/failed: ${t.message ?: "connection lost"}. Same transfer ID ကို ပြန်သုံးပြီး reconnect လုပ်နိုင်ပါတယ်။"
-                } finally {
-                    busy = false; records = network.history()
-                }
+                    network.history().firstOrNull { it.id == id }?.let { network.persistRecord(it.copy(state = "Paused", updatedAt = System.currentTimeMillis(), sourceUri = uri.toString())) }
+                    status = "ပို့မှုရပ်ဆိုင်း/မအောင်မြင်ပါ: ${t.message ?: "Connection lost"}"
+                } finally { busy = false; refreshHistory() }
             }
         }
     }
+
     val destinationPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
         if (uri != null) {
             destination = uri
@@ -84,7 +87,7 @@ fun ProTransferNetworkPanel() {
                 context.contentResolver.takePersistableUriPermission(uri,
                     android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION or android.content.Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
             }
-            status = "Receive folder selected."
+            status = "လက်ခံမည့် Folder ရွေးချယ်ပြီးပါပြီ။"
         }
     }
 
@@ -92,134 +95,252 @@ fun ProTransferNetworkPanel() {
         onDispose { network.stopDiscovery(); network.stopHosting() }
     }
 
-    Card(Modifier.fillMaxWidth()) {
-        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+    @Composable
+    fun StatusPill(label: String, good: Boolean) {
+        Surface(color = if (good) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant,
+            shape = RoundedCornerShape(50)) {
+            Row(Modifier.padding(horizontal = 10.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                Icon(if (good) Icons.Default.CheckCircle else Icons.Default.Info, null, modifier = Modifier.size(14.dp),
+                    tint = if (good) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant)
+                Spacer(Modifier.width(5.dp))
+                Text(label, style = MaterialTheme.typography.labelSmall,
+                    color = if (good) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
+    }
+
+    ElevatedCard(Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(Icons.Default.WifiTethering, null, tint = MaterialTheme.colorScheme.primary)
-                Spacer(Modifier.width(8.dp))
-                Text("Local Network Transfer", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-            }
-            Text("Cloud မလိုပါ။ Device နှစ်လုံးလုံး Wi-Fi တစ်ခုတည်းပေါ်ရှိပြီး QR ဖြင့် Trust လုပ်ထားရပါမယ်။", style = MaterialTheme.typography.bodySmall)
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Button(onClick = {
-                    network.startHosting(
-                        onAuthenticated = { incoming -> main.post { session = incoming; status = "Trusted device authenticated • ready to receive" } },
-                        onError = { error -> main.post { status = error } }
-                    )
-                    status = "Receiver ဖွင့်ထားသည်။ Nearby discovery စတင်ပါ။"
-                }, modifier = Modifier.weight(1f)) { Icon(Icons.Default.Wifi, null); Spacer(Modifier.width(5.dp)); Text("Host") }
-                OutlinedButton(onClick = {
-                    peers = emptyList()
-                    network.discover({ peer -> main.post {
-                        if (peers.none { it.host == peer.host && it.port == peer.port }) peers = peers + peer
-                    } }, { error -> main.post { status = error } })
-                    status = "Local network ရှာနေသည်…"
-                }, modifier = Modifier.weight(1f)) { Icon(Icons.Default.Radar, null); Spacer(Modifier.width(5.dp)); Text("Discover") }
-            }
-            if (peers.isEmpty()) Text("Nearby devices မတွေ့သေးပါ။ Host ကို အခြားဖုန်းမှာဖွင့်ပြီး Discover လုပ်ပါ။", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            peers.forEach { peer ->
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f)) {
-                        Text(peer.serviceName, fontWeight = FontWeight.SemiBold)
-                        Text("${peer.host} • port ${peer.port}", style = MaterialTheme.typography.labelSmall)
+                Surface(shape = RoundedCornerShape(14.dp), color = MaterialTheme.colorScheme.primaryContainer, modifier = Modifier.size(46.dp)) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(Icons.Default.FlashOn, null, tint = MaterialTheme.colorScheme.onPrimaryContainer, modifier = Modifier.size(26.dp))
                     }
-                    TextButton(enabled = !busy, onClick = {
-                        busy = true
-                        scope.launch {
-                            try {
-                                session = withContext(Dispatchers.IO) { network.connect(peer) }
-                                status = "Authenticated with trusted device • ready to send"
-                            } catch (t: Throwable) {
-                                status = "Secure connection rejected: ${t.message}"
-                            } finally { busy = false }
+                }
+                Spacer(Modifier.width(12.dp))
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text("Pro Transfer", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                    Text("Private • Encrypted • No cloud required", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                StatusPill(if (session != null) "Connected" else if (hosting) "Receiver on" else "Offline", session != null || hosting)
+            }
+            Text("တူညီသော Wi-Fi ကွန်ရက်ပေါ်ရှိ Pair လုပ်ပြီးသား Trusted Device များအကြား ဖိုင်များကို တိုက်ရိုက်ပို့ပါ။",
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+
+            Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(MaterialTheme.colorScheme.surfaceVariant).padding(4.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                listOf("Send", "Receive").forEach { option ->
+                    val selected = mode == option
+                    Surface(
+                        onClick = { mode = option },
+                        modifier = Modifier.weight(1f),
+                        shape = RoundedCornerShape(11.dp),
+                        color = if (selected) MaterialTheme.colorScheme.surface else MaterialTheme.colorScheme.surfaceVariant,
+                        shadowElevation = if (selected) 1.dp else 0.dp
+                    ) {
+                        Row(Modifier.padding(vertical = 11.dp), horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
+                            Icon(if (option == "Send") Icons.Default.Send else Icons.Default.Download, null, modifier = Modifier.size(17.dp),
+                                tint = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
+                            Spacer(Modifier.width(7.dp))
+                            Text(option, fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal)
                         }
-                    }) { Text("Connect") }
+                    }
                 }
             }
-            session?.let { active ->
-                HorizontalDivider()
-                Text("Secure session: ${active.peer.deviceId}", fontWeight = FontWeight.SemiBold)
-                if (destination == null) {
-                    OutlinedButton(onClick = { destinationPicker.launch(null) }, modifier = Modifier.fillMaxWidth()) {
-                        Icon(Icons.Default.FolderOpen, null); Spacer(Modifier.width(6.dp)); Text("Choose receive folder")
+
+            if (mode == "Send") {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(enabled = !busy, onClick = {
+                        peers = emptyList()
+                        network.discover({ peer -> main.post {
+                            if (peers.none { it.deviceId == peer.deviceId || (it.host == peer.host && it.port == peer.port) }) peers = peers + peer
+                        } }, { error -> main.post { status = error } })
+                        status = "အနီးအနား Device များကို ရှာဖွေနေသည်…"
+                    }, modifier = Modifier.weight(1f)) {
+                        Icon(Icons.Default.Radar, null); Spacer(Modifier.width(7.dp)); Text("Find devices")
+                    }
+                    OutlinedButton(enabled = !busy, onClick = { peers = emptyList(); status = "စာရင်းကိုရှင်းပြီး ထပ်ရှာနိုင်ပါပြီ။" }) {
+                        Icon(Icons.Default.Refresh, null)
+                    }
+                }
+                if (peers.isEmpty()) {
+                    Surface(color = MaterialTheme.colorScheme.surfaceVariant, shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth()) {
+                        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                            Icon(Icons.Default.Devices, null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(28.dp))
+                            Text("Nearby devices မတွေ့သေးပါ", fontWeight = FontWeight.SemiBold)
+                            Text("လက်ခံမည့်ဖုန်းတွင် Receive ကိုဖွင့်ပြီး Host လုပ်ပါ။", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
                     }
                 } else {
-                    Text("Receive folder is selected.", style = MaterialTheme.typography.bodySmall)
-                }
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Button(enabled = !busy, onClick = { sourcePicker.launch(arrayOf("*/*")) }, modifier = Modifier.weight(1f)) {
-                        Icon(Icons.Default.Send, null); Spacer(Modifier.width(5.dp)); Text("Send file")
-                    }
-                    OutlinedButton(enabled = !busy && destination != null, onClick = {
-                        val target = destination ?: return@OutlinedButton
-                        busy = true; progress = 0; total = 0
-                        scope.launch {
-                            try {
-                                val received = withContext(Dispatchers.IO) {
-                                    network.receiveFileToTree(active, target) { done, size ->
-                                        val item = network.history().firstOrNull { it.state == "Transferring" && it.bytes == size }
-                                        main.post { activeRecord = item; progress = done; total = size; status = "Encrypted receive: $done / $size bytes" }
-                                    }
+                    Text("NEARBY DEVICES • ${peers.size}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, fontWeight = FontWeight.Bold)
+                    peers.forEach { peer ->
+                        Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)) {
+                            Row(Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                                Icon(Icons.Default.PhoneAndroid, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(26.dp))
+                                Spacer(Modifier.width(10.dp))
+                                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    Text(peer.serviceName, fontWeight = FontWeight.SemiBold)
+                                    Text(peer.deviceId, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                 }
-                                status = "Received ${received.fileName} • ${received.bytes} bytes • SHA-256 verified"
-                                activeRecord = null
-                                session = null
-                            } catch (t: Throwable) {
-                                activeRecord?.let { network.persistRecord(it.copy(state = "Paused", updatedAt = System.currentTimeMillis())) }
-                                status = "Receive paused/failed: ${t.message ?: "connection lost"}. Partial encrypted transfer ကို staging ထဲမှာ ထိန်းထားပါတယ်။"
-                            } finally { busy = false; records = network.history() }
+                                Button(enabled = !busy, onClick = {
+                                    busy = true
+                                    scope.launch {
+                                        try {
+                                            session = withContext(Dispatchers.IO) { network.connect(peer) }
+                                            status = "Trusted Device နှင့် Secure Connection ချိတ်ဆက်ပြီးပါပြီ။"
+                                        } catch (t: Throwable) { status = "Connection မအောင်မြင်ပါ: ${t.message}" }
+                                        finally { busy = false }
+                                    }
+                                }) { Text("Connect") }
+                            }
                         }
-                    }, modifier = Modifier.weight(1f)) { Icon(Icons.Default.Download, null); Spacer(Modifier.width(5.dp)); Text(if (records.any { it.peerId == active.peer.deviceId && it.state == "Paused" && it.sourceUri == null }) "Resume Receive" else "Receive") }
+                    }
                 }
-                OutlinedButton(onClick = {
-                    activeRecord?.let { network.pause(active, it) } ?: runCatching { active.socket.close() }
-                    session = null
-                    status = "Session closed. Partial receive data is retained for resume."
-                }, modifier = Modifier.fillMaxWidth()) { Text("Disconnect / Pause") }
+            } else {
+                Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)) {
+                    Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Default.WifiTethering, null, tint = MaterialTheme.colorScheme.primary)
+                            Spacer(Modifier.width(8.dp))
+                            Text("Receive mode", fontWeight = FontWeight.SemiBold)
+                            Spacer(Modifier.weight(1f))
+                            StatusPill(if (hosting) "Listening" else "Not started", hosting)
+                        }
+                        Text("ဒီဖုန်းကို လက်ခံမည့်ဖုန်းအဖြစ် ဖွင့်ထားပါ။ အခြားဖုန်းက Find devices လုပ်ပြီး ချိတ်ဆက်နိုင်ပါမယ်။",
+                            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Button(enabled = !busy && !hosting, onClick = {
+                            hosting = true
+                            network.startHosting(
+                                onAuthenticated = { incoming -> main.post { session = incoming; status = "Trusted sender ချိတ်ဆက်ပြီးပါပြီ။ ဖိုင်လက်ခံနိုင်ပါပြီ။" } },
+                                onError = { error -> main.post { status = error; hosting = false } }
+                            )
+                            status = "Receiver ဖွင့်ထားသည်။ Sender ချိတ်ဆက်မှုကို စောင့်နေသည်…"
+                        }, modifier = Modifier.fillMaxWidth()) {
+                            Icon(Icons.Default.Wifi, null); Spacer(Modifier.width(7.dp)); Text(if (hosting) "Receiver is running" else "Start receiving")
+                        }
+                        OutlinedButton(onClick = { destinationPicker.launch(null) }, modifier = Modifier.fillMaxWidth()) {
+                            Icon(Icons.Default.FolderOpen, null); Spacer(Modifier.width(7.dp))
+                            Text(if (destination == null) "Choose destination folder" else "Change destination folder")
+                        }
+                        Text(if (destination == null) "Destination မရွေးရသေးပါ" else "Destination folder ready",
+                            style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
             }
-            if (total > 0) {
-                LinearProgressIndicator(progress = { (progress.toFloat() / total.toFloat()).coerceIn(0f, 1f) }, modifier = Modifier.fillMaxWidth())
-                Text("${progress} / ${total} bytes", style = MaterialTheme.typography.labelSmall)
+
+            session?.let { active ->
+                Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer)) {
+                    Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(9.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Default.VerifiedUser, null, tint = MaterialTheme.colorScheme.onPrimaryContainer)
+                            Spacer(Modifier.width(8.dp))
+                            Column(Modifier.weight(1f)) {
+                                Text("Secure session established", fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onPrimaryContainer)
+                                Text("Device ID • ${active.peer.deviceId}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onPrimaryContainer)
+                            }
+                        }
+                        if (mode == "Send") {
+                            Button(enabled = !busy, onClick = { sourcePicker.launch(arrayOf("*/*")) }, modifier = Modifier.fillMaxWidth()) {
+                                Icon(Icons.Default.Send, null); Spacer(Modifier.width(8.dp)); Text("Choose file to send")
+                            }
+                        } else {
+                            Button(enabled = !busy && destination != null, onClick = {
+                                val target = destination ?: return@Button
+                                busy = true; progress = 0L; total = 0L
+                                scope.launch {
+                                    try {
+                                        val received = withContext(Dispatchers.IO) {
+                                            network.receiveFileToTree(active, target) { done, size ->
+                                                val item = network.history().firstOrNull { it.state == "Transferring" && it.bytes == size }
+                                                main.post { activeRecord = item; progress = done; total = size; status = "လက်ခံနေသည် • ${done} / ${size} bytes" }
+                                            }
+                                        }
+                                        status = "${received.fileName} လက်ခံပြီးပါပြီ • SHA-256 verified"
+                                        activeRecord = null
+                                        session = null
+                                        refreshHistory()
+                                    } catch (t: Throwable) {
+                                        activeRecord?.let { network.persistRecord(it.copy(state = "Paused", updatedAt = System.currentTimeMillis())) }
+                                        status = "လက်ခံမှုရပ်ဆိုင်း/မအောင်မြင်ပါ: ${t.message ?: "Connection lost"}။ Partial data ကို resume အတွက် ထိန်းထားပါတယ်။"
+                                    } finally { busy = false; refreshHistory() }
+                                }
+                            }, modifier = Modifier.fillMaxWidth()) {
+                                Icon(Icons.Default.Download, null); Spacer(Modifier.width(8.dp)); Text("Receive file")
+                            }
+                        }
+                        OutlinedButton(enabled = !busy, onClick = {
+                            activeRecord?.let { network.pause(active, it) } ?: runCatching { active.socket.close() }
+                            session = null
+                            status = "Session ပိတ်ပြီးပါပြီ။ Partial receive data ကို ထိန်းထားပါတယ်။"
+                        }, modifier = Modifier.fillMaxWidth()) { Text("Disconnect / Pause") }
+                    }
+                }
+            }
+
+            if (total > 0L) {
+                Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                    LinearProgressIndicator(progress = { (progress.toFloat() / total.toFloat()).coerceIn(0f, 1f) }, modifier = Modifier.fillMaxWidth())
+                    Text("${progress} / ${total} bytes", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
             }
             Text(status, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+
             HorizontalDivider()
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("Transfer history", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-                Spacer(Modifier.weight(1f))
-                IconButton(onClick = { records = network.history() }) { Icon(Icons.Default.Refresh, "Refresh history") }
-            }
-            if (records.isEmpty()) Text("No transfers yet.", style = MaterialTheme.typography.bodySmall)
-            records.take(20).forEach { record ->
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text(record.fileName, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
-                    Text("${record.state} • ${record.transferred}/${record.bytes} bytes • ${record.peerId}",
-                        style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    if (record.sourceUri != null && record.state in listOf("Paused", "Transferring", "Queued")) {
-                        TextButton(enabled = !busy && session?.peer?.deviceId == record.peerId, onClick = {
-                            val active = session ?: return@TextButton
-                            val uri = Uri.parse(record.sourceUri)
-                            busy = true; progress = record.transferred; total = record.bytes; activeRecord = record
-                            scope.launch {
-                                try {
-                                    val hash = withContext(Dispatchers.IO) {
-                                        network.sendFile(active, uri, record.id) { done, size ->
-                                            val updated = record.copy(bytes = size, transferred = done, state = "Transferring",
-                                                updatedAt = System.currentTimeMillis())
-                                            network.persistRecord(updated)
-                                            main.post { activeRecord = updated; progress = done; total = size }
-                                        }
-                                    }
-                                    status = "Resumed transfer complete • SHA-256 $hash"
-                                    activeRecord = null
-                                } catch (t: Throwable) {
-                                    network.history().firstOrNull { it.id == record.id }?.let { latest -> network.persistRecord(latest.copy(state = "Paused", updatedAt = System.currentTimeMillis())) }
-                                    status = "Resume paused/failed: ${t.message ?: "connection lost"}"
-                                } finally { busy = false; records = network.history() }
-                            }
-                        }) { Icon(Icons.Default.PlayArrow, null); Spacer(Modifier.width(4.dp)); Text("Resume") }
-                    }
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text("Transfer history", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                    Text("${records.size} saved transfers", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
-                HorizontalDivider()
+                IconButton(onClick = { refreshHistory() }) { Icon(Icons.Default.Refresh, "Refresh history") }
+                IconButton(onClick = { historyExpanded = !historyExpanded }) { Icon(if (historyExpanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore, "Toggle history") }
+            }
+            if (historyExpanded) {
+                if (records.isEmpty()) Text("Transfer history မရှိသေးပါ။", style = MaterialTheme.typography.bodySmall)
+                records.take(10).forEach { record ->
+                    Row(Modifier.fillMaxWidth().padding(vertical = 5.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Surface(shape = RoundedCornerShape(10.dp), color = MaterialTheme.colorScheme.surfaceVariant, modifier = Modifier.size(38.dp)) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(when (record.state) {
+                                    "Completed" -> Icons.Default.CheckCircle
+                                    "Paused" -> Icons.Default.PauseCircle
+                                    "Failed" -> Icons.Default.ErrorOutline
+                                    else -> Icons.Default.InsertDriveFile
+                                }, null, tint = MaterialTheme.colorScheme.primary)
+                            }
+                        }
+                        Spacer(Modifier.width(9.dp))
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(record.fileName, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                            Text("${record.state} • ${record.transferred}/${record.bytes} bytes",
+                                style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text("Device • ${record.peerId}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        if (record.sourceUri != null && record.state in listOf("Paused", "Transferring", "Queued")) {
+                            TextButton(enabled = !busy && session?.peer?.deviceId == record.peerId, onClick = {
+                                val active = session ?: return@TextButton
+                                val uri = Uri.parse(record.sourceUri)
+                                busy = true; progress = record.transferred; total = record.bytes; activeRecord = record
+                                scope.launch {
+                                    try {
+                                        val hash = withContext(Dispatchers.IO) {
+                                            network.sendFile(active, uri, record.id) { done, size ->
+                                                val updated = record.copy(bytes = size, transferred = done, state = "Transferring", updatedAt = System.currentTimeMillis())
+                                                network.persistRecord(updated)
+                                                main.post { activeRecord = updated; progress = done; total = size }
+                                            }
+                                        }
+                                        status = "Resume complete • SHA-256 verified"
+                                        activeRecord = null
+                                    } catch (t: Throwable) {
+                                        network.history().firstOrNull { it.id == record.id }?.let { latest -> network.persistRecord(latest.copy(state = "Paused", updatedAt = System.currentTimeMillis())) }
+                                        status = "Resume မအောင်မြင်ပါ: ${t.message}"
+                                    } finally { busy = false; refreshHistory() }
+                                }
+                            }) { Text("Resume") }
+                        }
+                    }
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                }
             }
         }
     }
