@@ -138,8 +138,11 @@ fun ProTransferNetworkPanel() {
             val folder = pickerFolder ?: return@LaunchedEffect
             pickerLoading = true
             pickerItems = withContext(Dispatchers.IO) {
-                runCatching { folder.listFiles().sortedWith(compareBy<DocumentFile> { !it.isDirectory }.thenBy { it.name?.lowercase().orEmpty() }) }
-                    .getOrDefault(emptyArray()).toList()
+                runCatching<List<DocumentFile>> {
+                    folder.listFiles().toList().sortedWith(
+                        compareBy<DocumentFile> { !it.isDirectory }.thenBy { it.name?.lowercase().orEmpty() }
+                    )
+                }.getOrDefault(emptyList())
             }
             pickerLoading = false
         }
