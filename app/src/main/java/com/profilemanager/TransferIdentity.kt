@@ -54,6 +54,7 @@ object TransferIdentityStore {
         generator.generateKeyPair()
     }
     private fun publicKeyBytes():ByteArray { ensureKey(); return keyStore().getCertificate(ALIAS).publicKey.encoded }
+    fun publicKeyEncoded():ByteArray = publicKeyBytes().copyOf()
     fun deviceName(context:Context):String=prefs(context).getString("device_name",android.os.Build.MODEL?.takeIf{it.isNotBlank()}?: "Android device") ?: "Android device"
     fun setDeviceName(context:Context,name:String) { prefs(context).edit().putString("device_name",name.trim().take(32)).apply() }
     fun deviceId(context:Context):String= fingerprint(context).take(12)
