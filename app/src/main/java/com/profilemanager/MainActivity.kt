@@ -149,6 +149,7 @@ private fun ProFileManagerApp() {
     var message by remember { mutableStateOf("Choose a USB/SD folder and an Internal Storage folder.") }
     var details by remember { mutableStateOf<TransferJob?>(null) }
     var manageItem by remember { mutableStateOf<BrowserItem?>(null) }
+    var managePane by remember { mutableStateOf(Pane.PHONE) }
     var deleteConfirmItem by remember { mutableStateOf<BrowserItem?>(null) }
     var renameText by remember { mutableStateOf("") }
     var newFolderDialog by remember { mutableStateOf(false) }
@@ -831,7 +832,7 @@ private fun ProFileManagerApp() {
                                     Spacer(Modifier.width(4.dp))
                                     Text("PAGES", color = Color.White, style = MaterialTheme.typography.labelSmall)
                                 }
-                                layerShortcuts.forEach { shortcut ->
+                                layerShortcuts.forEachIndexed { pageIndex, shortcut ->
                                     val selected = shortcut.pane == activePane && shortcut.label == activeLayerLabel
                                     Row(
                                         Modifier.background(
@@ -858,15 +859,24 @@ private fun ProFileManagerApp() {
                                         }
                                         IconButton(
                                             onClick = {
-                                                val remaining = layerShortcuts.filterNot { it == shortcut }
+                                                // Remove only the tapped tab by index. Data-class equality can match
+                                                // two tabs that point at the same folder and accidentally close both.
+                                                val remaining = layerShortcuts.toMutableList().also {
+                                                    if (pageIndex in it.indices) it.removeAt(pageIndex)
+                                                }
                                                 layerShortcuts = remaining
-                                                if (selected && remaining.isNotEmpty()) {
-                                                    val next = remaining.first()
-                                                    activePane = next.pane
-                                                    activeLayerLabel = next.label
-                                                    scan(next.pane, next.folder, next.root, next.stack, next.label)
-                                                } else if (remaining.isEmpty()) {
-                                                    activeLayerLabel = ""
+                                                if (selected) {
+                                                    if (remaining.isNotEmpty()) {
+                                                        val next = remaining[minOf(pageIndex, remaining.lastIndex)]
+                                                        activePane = next.pane
+                                                        activeLayerLabel = next.label
+                                                        homeScreen = false
+                                                        selectedTab = 0
+                                                        scan(next.pane, next.folder, next.root, next.stack, next.label)
+                                                    } else {
+                                                        activeLayerLabel = ""
+                                                        homeScreen = true
+                                                    }
                                                 }
                                             },
                                             modifier = Modifier.size(25.dp)
@@ -1041,13 +1051,13 @@ private fun ProFileManagerApp() {
                                 onUp = { if (source.stack.size > 1) scan(Pane.SOURCE, source.stack[source.stack.lastIndex - 1], source.root!!, source.stack.dropLast(1)) },
                                 onCopy = { clipboard = it; clipboardRootUri = source.root?.uri; cutMode = false; message = "${it.size} item(s) copied" },
                                 onCut = { clipboard = it; clipboardRootUri = source.root?.uri; cutMode = true; message = "Cut selection staged for verified move." },
-                                onPreview = { preview = it }, onManage = { activePane = Pane.SOURCE; manageItem = it; renameText = it.name },
+                                onPreview = { preview = it }, onManage = { activePane = Pane.SOURCE; managePane = Pane.SOURCE; manageItem = it; renameText = it.name },
                                 modifier = Modifier.weight(1f))
                             PaneBrowser("PHONE STORAGE", phone, Pane.PHONE, activePane == Pane.PHONE, viewStyle, search, sortBy, sortAscending, showThumbnails, showHiddenSystemFiles, categoryFilter, favoritesOnly, favoriteUris,
                                 onActivate = { activePane = Pane.PHONE }, onOpen = { navigatePage(Pane.PHONE, it, phone.root ?: it, phone.stack + it) },
                                 onUp = { if (phone.stack.size > 1) scan(Pane.PHONE, phone.stack[phone.stack.lastIndex - 1], phone.root!!, phone.stack.dropLast(1)) },
                                 onCopy = { clipboard = it; clipboardRootUri = phone.root?.uri; cutMode = false }, onCut = { clipboard = it; clipboardRootUri = phone.root?.uri; cutMode = true },
-                                onPreview = { preview = it }, onManage = { activePane = Pane.PHONE; manageItem = it; renameText = it.name }, modifier = Modifier.weight(1f))
+                                onPreview = { preview = it }, onManage = { activePane = Pane.PHONE; managePane = Pane.PHONE; manageItem = it; renameText = it.name }, modifier = Modifier.weight(1f))
                         }
                     } else {
                         val pane = if (activePane == Pane.SOURCE) source else phone
@@ -1056,7 +1066,7 @@ private fun ProFileManagerApp() {
                             onUp = { val p = if (activePane == Pane.SOURCE) source else phone; if (p.stack.size > 1) scan(activePane, p.stack[p.stack.lastIndex - 1], p.root!!, p.stack.dropLast(1)) },
                             onCopy = { clipboard = it; clipboardRootUri = pane.root?.uri; cutMode = false; message = "${it.size} item(s) copied" },
                             onCut = { clipboard = it; clipboardRootUri = pane.root?.uri; cutMode = true; message = "Cut selection staged for verified move." },
-                            onPreview = { preview = it }, onManage = { manageItem = it; renameText = it.name }, modifier = Modifier.weight(1f))
+                            onPreview = { preview = it }, onManage = { managePane = activePane; manageItem = it; renameText = it.name }, modifier = Modifier.weight(1f))
                     }
                     if (message.startsWith("Cannot") || message.contains("failed", true) || message.contains("denied", true)) Text(message, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp))
                 }
@@ -1097,7 +1107,7 @@ private fun ProFileManagerApp() {
                     } else {
                         scope.launch {
                             val validation = withContext(Dispatchers.IO) {
-                                val parent = if (activePane == Pane.SOURCE) source.stack.lastOrNull() else phone.stack.lastOrNull()
+                                val parent = if (managePane == Pane.SOURCE) source.stack.lastOrNull() else phone.stack.lastOrNull()
                                 val siblingNames = runCatching { parent?.listFiles()?.filter { it.uri != item.doc.uri }?.mapNotNull { it.name }.orEmpty() }.getOrDefault(emptyList())
                                 InternalStoragePolicy.validateRenameName(nextName, item.name, siblingNames)
                             }
@@ -1107,8 +1117,8 @@ private fun ProFileManagerApp() {
                             }
                             val ok = withContext(Dispatchers.IO) { runCatching { item.doc.renameTo(nextName) }.getOrDefault(false) }
                             message = if (ok) "Renamed to $nextName" else "Rename failed; storage provider refused the operation."
-                            val paneState = if (activePane == Pane.SOURCE) source else phone
-                            paneState.stack.lastOrNull()?.let { scan(activePane, it, paneState.root ?: it, paneState.stack) }
+                            val paneState = if (managePane == Pane.SOURCE) source else phone
+                            paneState.stack.lastOrNull()?.let { scan(managePane, it, paneState.root ?: it, paneState.stack) }
                             manageItem = null
                         }
                     }
@@ -1117,7 +1127,7 @@ private fun ProFileManagerApp() {
             },
             dismissButton = {
                 Row {
-                    TextButton(onClick = { clipboard = listOf(item.doc.uri); clipboardRootUri = if (activePane == Pane.SOURCE) source.root?.uri else phone.root?.uri; cutMode = false; message = "Folder/file copied to clipboard"; manageItem = null }) { Text("Copy") }
+                    TextButton(onClick = { clipboard = listOf(item.doc.uri); clipboardRootUri = if (managePane == Pane.SOURCE) source.root?.uri else phone.root?.uri; cutMode = false; message = "Folder/file copied to clipboard"; manageItem = null }) { Text("Copy") }
                     TextButton(onClick = { clipboard = listOf(item.doc.uri); clipboardRootUri = if (activePane == Pane.SOURCE) source.root?.uri else phone.root?.uri; cutMode = true; message = "Folder/file staged for move"; manageItem = null }) { Text("Cut") }
                     TextButton(onClick = {
                         if (isProtectedInternalUri(item.doc.uri)) {
@@ -1489,6 +1499,12 @@ private fun PaneBrowser(
                                 selectedMoreExpanded = false; selectedItems.singleOrNull()?.let(onPreview)
                             })
                             DropdownMenuItem(text = { Text("Properties") }, leadingIcon = { Icon(Icons.Default.Info, null) }, enabled = selectedItems.size == 1, onClick = {
+                                selectedMoreExpanded = false; selectedItems.singleOrNull()?.let(onManage)
+                            })
+                            DropdownMenuItem(text = { Text("Rename") }, leadingIcon = { Icon(Icons.Default.DriveFileRenameOutline, null) }, enabled = selectedItems.size == 1, onClick = {
+                                selectedMoreExpanded = false; selectedItems.singleOrNull()?.let(onManage)
+                            })
+                            DropdownMenuItem(text = { Text("Delete") }, leadingIcon = { Icon(Icons.Default.DeleteOutline, null, tint = MaterialTheme.colorScheme.error) }, enabled = selectedItems.size == 1, onClick = {
                                 selectedMoreExpanded = false; selectedItems.singleOrNull()?.let(onManage)
                             })
                             DropdownMenuItem(text = { Text("Copy to clipboard") }, leadingIcon = { Icon(Icons.Default.ContentCopy, null) }, onClick = { selectedMoreExpanded = false; onCopy(selectedItems.map { it.doc.uri }) })
