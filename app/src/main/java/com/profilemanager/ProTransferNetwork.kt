@@ -4,6 +4,7 @@ import android.content.Context
 import android.net.nsd.NsdManager
 import android.net.nsd.NsdServiceInfo
 import android.util.Base64
+import android.os.StatFs
 import android.net.Uri
 import androidx.documentfile.provider.DocumentFile
 import java.io.BufferedInputStream
@@ -179,6 +180,7 @@ class ProTransferNetwork(private val context: Context) {
         val json = JSONObject(String(readFrame(input), Charsets.UTF_8))
         val identity = unb64(json.getString("identity"))
         val fingerprint = MessageDigest.getInstance("SHA-256").digest(identity).hex().uppercase()
+        require(unb64(json.getString("nonce")).size == 32) { "Invalid peer nonce" }
         require(fingerprint == json.getString("fingerprint")) { "Peer identity fingerprint mismatch" }
         require(json.getString("deviceId") == fingerprint.take(12)) { "Peer device ID mismatch" }
         return Hello(json.getString("deviceId"), fingerprint, identity,
@@ -256,6 +258,7 @@ class ProTransferNetwork(private val context: Context) {
         val name = DocumentFile.fromSingleUri(context, source)?.name ?: "received-file"
         val size = resolver.openAssetFileDescriptor(source, "r")?.use { it.length } ?: -1L
         require(size >= 0) { "Source size is unavailable" }
+        persistRecord(TransferRecord(transferId, session.peer.deviceId, name, size, 0L, "Queued", System.currentTimeMillis()))
         val digest = resolver.openInputStream(source)!!.use { stream ->
             val md = MessageDigest.getInstance("SHA-256")
             val buffer = ByteArray(CHUNK_SIZE)
@@ -316,9 +319,12 @@ class ProTransferNetwork(private val context: Context) {
         val size = meta.getLong("size")
         val expectedHash = meta.getString("sha256")
         require(size >= 0) { "Invalid file size" }
+        val available = StatFs(destinationDirectory.absolutePath).availableBytes
+        require(size <= (available - 128L * 1024L * 1024L).coerceAtLeast(0L)) { "Not enough staging storage (128 MiB reserve required)" }
         validateDestination(name)
         val part = File(destinationDirectory, ".$id.part")
         val offset = if (part.exists()) part.length() else 0L
+        persistRecord(TransferRecord(id, session.peer.deviceId, name, size, offset, "Transferring", System.currentTimeMillis()))
         require(offset <= size) { "Partial file is larger than source" }
         out.writeLong(offset); out.flush()
         RandomAccessFileOutput(part, offset).use { file ->
