@@ -30,6 +30,14 @@ import kotlinx.coroutines.withContext
 import java.util.UUID
 
 @Composable
+private fun formatTransferBytes(bytes: Long): String {
+    if (bytes < 1024) return "$bytes B"
+    val units = listOf("KB", "MB", "GB", "TB")
+    var value = bytes.toDouble(); var index = -1
+    do { value /= 1024.0; index++ } while (value >= 1024 && index < units.lastIndex)
+    return String.format(java.util.Locale.getDefault(), "%.1f %s", value, units[index])
+}
+
 fun ProTransferNetworkPanel() {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -200,7 +208,7 @@ fun ProTransferNetworkPanel() {
                                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                         Text(doc.name ?: "Unnamed", maxLines = 1, overflow = TextOverflow.Ellipsis,
                                             style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
-                                        Text(if (doc.isDirectory) "Folder" else formatBytes(doc.length().coerceAtLeast(0L)),
+                                        Text(if (doc.isDirectory) "Folder" else formatTransferBytes(doc.length().coerceAtLeast(0L)),
                                             style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                     }
                                     Icon(if (doc.isDirectory) Icons.Default.ChevronRight else Icons.Default.Send, null,
