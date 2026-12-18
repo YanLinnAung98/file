@@ -286,13 +286,14 @@ class ProTransferNetwork(private val context: Context) {
                 out.writeLong(index); out.writeLong(sent); out.writeInt(count)
                 writeFrame(out, sealed.nonce); writeFrame(out, sealed.ciphertext); out.flush()
                 sent += count; index++
+                persistRecord(TransferRecord(transferId, session.peer.deviceId, name, size, sent, "Transferring", System.currentTimeMillis()))
                 onProgress(sent, size)
             }
         }
         writeFrame(out, "FILE_END".toByteArray()); out.flush()
         val result = String(readFrame(input), Charsets.UTF_8)
         require(result == digest) { "Receiver SHA-256 mismatch" }
-        saveRecord(TransferRecord(transferId, session.peer.deviceId, name, size, size, "Completed", System.currentTimeMillis()))
+        persistRecord(TransferRecord(transferId, session.peer.deviceId, name, size, size, "Completed", System.currentTimeMillis()))
         return digest
     }
 
@@ -330,6 +331,7 @@ class ProTransferNetwork(private val context: Context) {
                 require(plain.size == plainSize) { "Chunk length mismatch" }
                 file.write(plain)
                 received += plain.size; index++
+                persistRecord(TransferRecord(id, session.peer.deviceId, name, size, received, "Transferring", System.currentTimeMillis()))
                 onProgress(received, size)
             }
             require(String(readFrame(input), Charsets.UTF_8) == "FILE_END") { "Transfer ended unexpectedly" }
@@ -373,7 +375,7 @@ class ProTransferNetwork(private val context: Context) {
 
     fun pause(session: Session, record: TransferRecord) {
         runCatching { session.socket.close() }
-        saveRecord(record.copy(state = "Paused", updatedAt = System.currentTimeMillis()))
+        persistRecord(record.copy(state = "Paused", updatedAt = System.currentTimeMillis()))
     }
 
     fun history(): List<TransferRecord> {
@@ -387,7 +389,7 @@ class ProTransferNetwork(private val context: Context) {
         }.getOrDefault(emptyList())
     }
 
-    private fun saveRecord(record: TransferRecord) {
+    fun persistRecord(record: TransferRecord) {
         val all = (history().filterNot { it.id == record.id } + record).take(100)
         val arr = org.json.JSONArray()
         all.forEach { arr.put(JSONObject().put("id", it.id).put("peerId", it.peerId)
