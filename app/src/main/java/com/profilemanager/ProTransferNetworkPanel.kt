@@ -1,6 +1,8 @@
 package com.profilemanager
 
 import android.net.Uri
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.os.Handler
 import android.os.Looper
 import android.os.Environment
@@ -52,6 +54,7 @@ fun ProTransferNetworkPanel() {
     var total by remember { mutableLongStateOf(0L) }
     var status by remember { mutableStateOf("ဖိုင်ပို့ရန် Send ကိုရွေးပြီး အနီးအနား Device ကိုရှာပါ။") }
     var busy by remember { mutableStateOf(false) }
+    var scanning by remember { mutableStateOf(false) }
     var hosting by remember { mutableStateOf(false) }
     var historyExpanded by remember { mutableStateOf(false) }
     var records by remember { mutableStateOf(network.history()) }
@@ -63,6 +66,13 @@ fun ProTransferNetworkPanel() {
     var pickerLoading by remember { mutableStateOf(false) }
 
     fun refreshHistory() { records = network.history() }
+
+    fun hasWifiNetwork(): Boolean {
+        val connectivity = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+        val active = connectivity.activeNetwork ?: return false
+        val capabilities = connectivity.getNetworkCapabilities(active) ?: return false
+        return capabilities.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
+    }
 
     fun beginSend(uri: Uri, selectedDocument: DocumentFile? = null) {
         val active = session ?: return
@@ -313,16 +323,35 @@ fun ProTransferNetworkPanel() {
 
             if (mode == "Send") {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Button(enabled = !busy, onClick = {
-                        peers = emptyList()
-                        network.discover({ peer -> main.post {
-                            if (peers.none { it.deviceId == peer.deviceId || (it.host == peer.host && it.port == peer.port) }) peers = peers + peer
-                        } }, { error -> main.post { status = error } })
-                        status = "အနီးအနား Device များကို ရှာဖွေနေသည်…"
+                    Button(enabled = !busy && !scanning, onClick = {
+                        if (!hasWifiNetwork()) {
+                            scanning = false
+                            status = "Wi-Fi Network မချိတ်ဆက်ရသေးပါ။ ဖုန်းနှစ်လုံးကို Wi-Fi တစ်ခုတည်း သို့မဟုတ် တစ်ဖုန်း၏ Hotspot တစ်ခုတည်းသို့ ချိတ်ပြီး ထပ်ရှာပါ။ Bluetooth ဖွင့်ရန် မလိုပါ။"
+                        } else {
+                            peers = emptyList()
+                            scanning = true
+                            status = "အနီးအနား Device များကို ရှာဖွေနေသည်…"
+                            network.discover({ peer -> main.post {
+                                if (peers.none { it.deviceId == peer.deviceId || (it.host == peer.host && it.port == peer.port) }) peers = peers + peer
+                            } }, { error -> main.post { scanning = false; status = error } })
+                            main.postDelayed({
+                                if (scanning) {
+                                    network.stopDiscovery()
+                                    scanning = false
+                                    if (peers.isEmpty()) status = "Device မတွေ့ပါ။ ဖုန်းနှစ်လုံး Wi-Fi တစ်ခုတည်းသို့ ချိတ်ထားပြီး Receiver ကိုဖွင့်ထားကြောင်း စစ်ဆေးပါ။"
+                                    else status = "ရှာဖွေမှု ပြီးဆုံးပါပြီ။ ${peers.size} device တွေ့ရှိသည်။"
+                                }
+                            }, 12000L)
+                        }
                     }, modifier = Modifier.weight(1f)) {
-                        Icon(Icons.Default.Radar, null); Spacer(Modifier.width(7.dp)); Text("Find devices")
+                        Icon(Icons.Default.Radar, null); Spacer(Modifier.width(7.dp)); Text(if (scanning) "Searching…" else "Find devices")
                     }
-                    OutlinedButton(enabled = !busy, onClick = { peers = emptyList(); status = "စာရင်းကိုရှင်းပြီး ထပ်ရှာနိုင်ပါပြီ။" }) {
+                    OutlinedButton(enabled = !busy, onClick = {
+                        network.stopDiscovery()
+                        scanning = false
+                        peers = emptyList()
+                        status = "ရှာဖွေမှုရပ်ပြီးပါပြီ။ ထပ်ရှာနိုင်ပါပြီ။"
+                    }) {
                         Icon(Icons.Default.Refresh, null)
                     }
                 }
