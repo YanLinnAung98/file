@@ -1146,7 +1146,7 @@ private fun ProFileManagerApp() {
             dismissButton = {
                 Row {
                     TextButton(onClick = { clipboard = listOf(item.doc.uri); clipboardRootUri = if (managePane == Pane.SOURCE) source.root?.uri else phone.root?.uri; cutMode = false; message = "Folder/file copied to clipboard"; manageItem = null }) { Text("Copy") }
-                    TextButton(onClick = { clipboard = listOf(item.doc.uri); clipboardRootUri = if (activePane == Pane.SOURCE) source.root?.uri else phone.root?.uri; cutMode = true; message = "Folder/file staged for move"; manageItem = null }) { Text("Cut") }
+                    TextButton(onClick = { clipboard = listOf(item.doc.uri); clipboardRootUri = if (managePane == Pane.SOURCE) source.root?.uri else phone.root?.uri; cutMode = true; message = "Folder/file staged for move"; manageItem = null }) { Text("Cut") }
                     TextButton(onClick = {
                         if (isProtectedInternalUri(item.doc.uri)) {
                             message = "Android/data and Android/obb are restricted."
@@ -1188,8 +1188,8 @@ private fun ProFileManagerApp() {
                                 runCatching { target.doc.exists() && target.doc.delete() }.getOrDefault(false)
                             }
                             message = if (ok) "Deleted ${target.name}" else "Delete failed; item may be protected, unavailable, or in use."
-                            val paneState = if (activePane == Pane.SOURCE) source else phone
-                            paneState.stack.lastOrNull()?.let { scan(activePane, it, paneState.root ?: it, paneState.stack) }
+                            val paneState = if (managePane == Pane.SOURCE) source else phone
+                            paneState.stack.lastOrNull()?.let { scan(managePane, it, paneState.root ?: it, paneState.stack) }
                         }
                     }
                 }) { Text("Delete permanently", color = MaterialTheme.colorScheme.error) }
