@@ -114,6 +114,28 @@ fun ProTransferNetworkPanel() {
         }
     }
 
+    val transferStoragePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+        if (uri != null) {
+            runCatching {
+                context.contentResolver.takePersistableUriPermission(uri,
+                    android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION or android.content.Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+            }
+            context.getSharedPreferences("file_manager_settings", android.content.Context.MODE_PRIVATE)
+                .edit().putString("phone_tree_uri", uri.toString()).apply()
+            val root = runCatching { DocumentFile.fromTreeUri(context, uri) }.getOrNull()
+            if (root != null && root.exists() && root.isDirectory) {
+                pickerFolder = root
+                pickerRootUri = root.uri.toString()
+                pickerOpen = true
+                status = "App ရဲ့ File Browser ကို အသုံးပြုနိုင်ပါပြီ။"
+            } else {
+                status = "Storage Folder ကို ဖွင့်မရပါ။ ထပ်မံရွေးချယ်ပါ။"
+            }
+        } else {
+            status = "Storage access မပေးထားပါ။ Pro Transfer အတွက် Folder access လိုအပ်ပါတယ်။"
+        }
+    }
+
     fun openInAppPicker() {
         val prefs = context.getSharedPreferences("file_manager_settings", android.content.Context.MODE_PRIVATE)
         val saved = prefs.getString("phone_tree_uri", null)
@@ -128,8 +150,8 @@ fun ProTransferNetworkPanel() {
             pickerRootUri = root.uri.toString()
             pickerOpen = true
         } else {
-            status = "App ထဲက file browser သုံးရန် Phone Storage access ကို အရင်ခွင့်ပြုပါ။"
-            sourcePicker.launch(arrayOf("*/*"))
+            status = "Pro Transfer ရဲ့ built-in File Browser သုံးရန် Phone Storage ကို တစ်ကြိမ်ရွေးချယ်ပါ။"
+            transferStoragePicker.launch(null)
         }
     }
 
