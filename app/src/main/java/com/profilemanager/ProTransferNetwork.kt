@@ -252,7 +252,7 @@ class ProTransferNetwork(private val context: Context) {
      * resumes from its existing .part file length; no complete file is buffered.
      */
     fun sendFile(session: Session, source: Uri, transferId: String = UUID.randomUUID().toString(),
-                 onProgress: (Long, Long) -> Unit = {}): String {
+                 onProgress: (Long, Long) -> Unit = { _, _ -> }): String {
         require(runCatching { UUID.fromString(transferId) }.isSuccess) { "Invalid transfer ID" }
         val resolver = context.contentResolver
         val name = DocumentFile.fromSingleUri(context, source)?.name ?: "received-file"
@@ -367,7 +367,7 @@ class ProTransferNetwork(private val context: Context) {
 
     /** Receive into a user-granted SAF tree. Interrupted encrypted chunks remain in app-private staging for resume. */
     fun receiveFileToTree(session: Session, destinationTree: Uri,
-                          onProgress: (Long, Long) -> Unit = {}): TransferRecord {
+                          onProgress: (Long, Long) -> Unit = { _, _ -> }): TransferRecord {
         val tree = DocumentFile.fromTreeUri(context, destinationTree)
             ?: throw IllegalArgumentException("Invalid destination folder")
         require(tree.isDirectory && tree.canWrite()) { "Destination folder is not writable" }
