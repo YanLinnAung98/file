@@ -17,6 +17,7 @@ import android.os.ParcelFileDescriptor
 import android.provider.MediaStore
 import android.provider.OpenableColumns
 import androidx.documentfile.provider.DocumentFile
+import androidx.core.content.FileProvider
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.util.UnstableApi
@@ -644,7 +645,7 @@ internal fun ConverterCenter(modifier: Modifier = Modifier, initialCategory: Str
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(item.name, Modifier.weight(1f), maxLines = 1, style = MaterialTheme.typography.bodySmall)
                         IconButton(onClick = { openExport(context, item) }) { Icon(Icons.Default.Transform, "Open export") }
-                        IconButton(onClick = { shareExport(context, item) }, enabled = Build.VERSION.SDK_INT >= 29) { Icon(Icons.Default.Share, "Share export") }
+                        IconButton(onClick = { shareExport(context, item) }) { Icon(Icons.Default.Share, "Share export") }
                         IconButton(onClick = {
                             val deleted = deleteConverterExport(context, item)
                             exports = loadConverterExports(context)
@@ -725,25 +726,44 @@ private fun deleteConverterExport(context: Context, item: ConverterExport): Bool
     return deleted
 }
 
+private fun converterExportContentUri(context: Context, item: ConverterExport): Uri {
+    val storedUri = Uri.parse(item.uri)
+    if (storedUri.scheme != "file") return storedUri
+    val file = File(storedUri.path ?: throw IOException("Converted file path is missing"))
+    if (!file.isFile || !file.exists()) throw IOException("Converted file no longer exists")
+    return FileProvider.getUriForFile(context, context.packageName + ".fileprovider", file)
+}
+
+private fun converterExportMime(name: String): String = when (name.substringAfterLast('.', "").lowercase()) {
+    "pdf" -> "application/pdf"
+    "zip" -> "application/zip"
+    "jpg", "jpeg" -> "image/jpeg"
+    "webp" -> "image/webp"
+    "m4a" -> "audio/mp4"
+    "mp4" -> "video/mp4"
+    else -> "image/png"
+}
+
 private fun openExport(context: Context, item: ConverterExport) {
-    val uri = Uri.parse(item.uri)
-    val mime = when (item.name.substringAfterLast('.', "").lowercase()) {
-        "pdf" -> "application/pdf"; "zip" -> "application/zip"; "jpg", "jpeg" -> "image/jpeg"; "webp" -> "image/webp"; "m4a" -> "audio/mp4"; "mp4" -> "video/mp4"; else -> "image/png"
-    }
     runCatching {
-        context.startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(uri, mime).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK))
+        val uri = converterExportContentUri(context, item)
+        val intent = Intent(Intent.ACTION_VIEW).setDataAndType(uri, converterExportMime(item.name))
+            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+        context.startActivity(intent)
+    }.onFailure { error ->
+        android.widget.Toast.makeText(context, "Cannot open export: ${error.message ?: "No compatible app"}", android.widget.Toast.LENGTH_LONG).show()
     }
 }
 
 private fun shareExport(context: Context, item: ConverterExport) {
-    if (Build.VERSION.SDK_INT < 29) return
-    val uri = Uri.parse(item.uri)
-    val mime = when (item.name.substringAfterLast('.', "").lowercase()) {
-        "pdf" -> "application/pdf"; "zip" -> "application/zip"; "jpg", "jpeg" -> "image/jpeg"; "webp" -> "image/webp"; "m4a" -> "audio/mp4"; "mp4" -> "video/mp4"; else -> "image/png"
-    }
     runCatching {
-        val intent = Intent(Intent.ACTION_SEND).setType(mime).putExtra(Intent.EXTRA_STREAM, uri).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        val uri = converterExportContentUri(context, item)
+        val intent = Intent(Intent.ACTION_SEND).setType(converterExportMime(item.name))
+            .putExtra(Intent.EXTRA_STREAM, uri)
+            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         context.startActivity(Intent.createChooser(intent, "Share converted file").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+    }.onFailure { error ->
+        android.widget.Toast.makeText(context, "Cannot share export: ${error.message ?: "Unable to share"}", android.widget.Toast.LENGTH_LONG).show()
     }
 }
 
