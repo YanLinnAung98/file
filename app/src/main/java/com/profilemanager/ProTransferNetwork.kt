@@ -111,9 +111,9 @@ class ProTransferNetwork(private val context: Context) {
                     Thread({
                         try {
                             socket.soTimeout = 30_000
-                            val key = serverHandshake(socket)
-                            val peer = Peer("Trusted device", socket.inetAddress.hostAddress ?: "", socket.port, "trusted")
-                            onAuthenticated(Session(socket, key, peer))
+                            val authenticated = serverHandshake(socket)
+                            val peer = Peer("Trusted device", socket.inetAddress.hostAddress ?: "", socket.port, authenticated.second.deviceId)
+                            onAuthenticated(Session(socket, authenticated.first, peer))
                         } catch (t: Throwable) {
                             runCatching { socket.close() }
                             onError("Secure connection rejected: ${t.message ?: "authentication failed"}")
@@ -226,7 +226,7 @@ class ProTransferNetwork(private val context: Context) {
             ProTransferCrypto.decodeEcPublicKey(remote.ephemeral), ProTransferCrypto.sha256(transcript))
     }
 
-    private fun serverHandshake(socket: Socket): SecretKey {
+    private fun serverHandshake(socket: Socket): Pair<SecretKey, Hello> {
         val input = DataInputStream(BufferedInputStream(socket.getInputStream()))
         val out = DataOutputStream(BufferedOutputStream(socket.getOutputStream()))
         val remote = readHello(input)
@@ -242,7 +242,7 @@ class ProTransferNetwork(private val context: Context) {
         }
         writeFrame(out, "AUTH_OK".toByteArray(Charsets.UTF_8)); out.flush()
         return ProTransferCrypto.deriveSessionKey(ephemeral.private,
-            ProTransferCrypto.decodeEcPublicKey(remote.ephemeral), ProTransferCrypto.sha256(transcript))
+            ProTransferCrypto.decodeEcPublicKey(remote.ephemeral), ProTransferCrypto.sha256(transcript)) to remote
     }
 
     /**
@@ -346,6 +346,29 @@ class ProTransferNetwork(private val context: Context) {
         writeFrame(out, actualHash.toByteArray()); out.flush()
         return TransferRecord(id, session.peer.deviceId, name, size, size, "Completed", System.currentTimeMillis())
             .also(::saveRecord)
+    }
+
+    /** Receive into a user-granted SAF tree. Interrupted encrypted chunks remain in app-private staging for resume. */
+    fun receiveFileToTree(session: Session, destinationTree: Uri,
+                          onProgress: (Long, Long) -> Unit = {}): TransferRecord {
+        val staging = File(context.filesDir, "protransfer-incoming").apply { mkdirs() }
+        val record = receiveFile(session, staging, onProgress)
+        val tree = DocumentFile.fromTreeUri(context, destinationTree)
+            ?: throw IllegalArgumentException("Invalid destination folder")
+        require(tree.isDirectory && tree.canWrite()) { "Destination folder is not writable" }
+        require(tree.findFile(record.fileName) == null) { "Destination already contains this filename" }
+        val target = tree.createFile("application/octet-stream", record.fileName)
+            ?: throw java.io.IOException("Could not create destination file")
+        try {
+            context.contentResolver.openOutputStream(target.uri, "w")!!.use { output ->
+                FileInputStream(File(staging, record.fileName)).use { input -> input.copyTo(output, CHUNK_SIZE) }
+            }
+            File(staging, record.fileName).delete()
+            return record
+        } catch (t: Throwable) {
+            target.delete()
+            throw t
+        }
     }
 
     fun pause(session: Session, record: TransferRecord) {
