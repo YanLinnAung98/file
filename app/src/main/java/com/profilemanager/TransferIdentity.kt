@@ -155,7 +155,7 @@ fun ProTransferCenter(modifier:Modifier=Modifier) {
                     },modifier=Modifier.fillMaxWidth()) { Icon(Icons.Default.Save,null); Spacer(Modifier.width(8.dp)); Text("Save device name") }
                     HorizontalDivider()
                     Text("Unique device ID",style=MaterialTheme.typography.labelLarge)
-                    Text(TransferIdentityStore.runCatchingId(context),style=MaterialTheme.typography.titleMedium,fontWeight=FontWeight.Bold)
+                    Text(runCatching { TransferIdentityStore.deviceId(context) }.getOrDefault("Unavailable"),style=MaterialTheme.typography.titleMedium,fontWeight=FontWeight.Bold)
                     Text("Identity fingerprint",style=MaterialTheme.typography.labelLarge)
                     Text(if(fingerprint.isBlank()) "Creating secure identity…" else fingerprint.chunked(4).joinToString(" "),style=MaterialTheme.typography.bodySmall)
                     Text("Private key is stored in Android Keystore and is not included in the QR code.",style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
@@ -232,4 +232,3 @@ fun ProTransferCenter(modifier:Modifier=Modifier) {
     }
 }
 
-private fun TransferIdentityStore.runCatchingId(context:Context):String=runCatching{deviceId(context)}.getOrDefault("Unavailable")
