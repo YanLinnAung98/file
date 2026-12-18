@@ -806,7 +806,7 @@ private fun startMediaConversion(
                     val saveResult = runCatching {
                         withContext(Dispatchers.IO) {
                             val sourceName = converterDisplayName(context, source)
-                            val outputName = sourceName.substringBeforeLast('.', sourceName) + "_converted." + extension
+                            val outputName = sourceName.substringBeforeLast('.', sourceName) + "_converted_" + System.currentTimeMillis() + "." + extension
                             saveToConverterFolder(context, outputName, mime) { output -> temp.inputStream().use { it.copyTo(output) } }
                             outputName
                         }
