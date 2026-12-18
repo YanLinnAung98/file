@@ -535,6 +535,19 @@ private fun ProFileManagerApp() {
                 }.onFailure { message = "Select Phone Storage folder again: ${it.message}" }
             }
         }
+        // Request core storage access on first app entry rather than waiting for a
+        // category shortcut. Android 11+ uses the special all-files settings screen.
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && !Environment.isExternalStorageManager()) {
+            requestAllFilesAccess()
+        } else if (Build.VERSION.SDK_INT <= Build.VERSION_CODES.P) {
+            val required = arrayOf(android.Manifest.permission.READ_EXTERNAL_STORAGE, android.Manifest.permission.WRITE_EXTERNAL_STORAGE)
+            if (required.any { context.checkSelfPermission(it) != android.content.pm.PackageManager.PERMISSION_GRANTED }) {
+                legacyStoragePermissionLauncher.launch(required)
+            }
+        } else if (Build.VERSION.SDK_INT == Build.VERSION_CODES.Q &&
+            context.checkSelfPermission(android.Manifest.permission.READ_EXTERNAL_STORAGE) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+            mediaReadPermissionLauncher.launch(android.Manifest.permission.READ_EXTERNAL_STORAGE)
+        }
         while (true) {
             history = TransferQueue.all(context)
             freeBytes = runCatching { StatFs(Environment.getDataDirectory().absolutePath).availableBytes }.getOrDefault(0L)
