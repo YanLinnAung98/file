@@ -511,4 +511,3 @@ private class RandomAccessFileOutput(file: File, offset: Long) : java.io.Closeab
     override fun close() = handle.close()
 }
 
-fun TransferIdentityStore_publicKeyEncoded_placeholder() = Unit
