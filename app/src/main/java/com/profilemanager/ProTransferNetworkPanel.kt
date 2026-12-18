@@ -160,7 +160,7 @@ fun ProTransferNetworkPanel() {
                         }
                     }, modifier = Modifier.weight(1f)) { Icon(Icons.Default.Download, null); Spacer(Modifier.width(5.dp)); Text("Receive") }
                 }
-                OutlinedButton(enabled = !busy, onClick = {
+                OutlinedButton(onClick = {
                     activeRecord?.let { network.pause(active, it) } ?: runCatching { active.socket.close() }
                     session = null
                     status = "Session closed. Partial receive data is retained for resume."
