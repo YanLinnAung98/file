@@ -68,6 +68,11 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.text.DecimalFormat
 import java.io.File
+import java.io.BufferedInputStream
+import java.io.BufferedOutputStream
+import java.util.zip.ZipEntry
+import java.util.zip.ZipInputStream
+import java.util.zip.ZipOutputStream
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -1352,6 +1357,18 @@ private fun PaneBrowser(
     var anchorIndex by remember(which, pageIdentity, pane.stack.lastOrNull()?.uri?.toString()) { mutableIntStateOf(-1) }
     var selectedMoreExpanded by remember { mutableStateOf(false) }
     var batchRenameOpen by remember { mutableStateOf(false) }
+    val zipScope = rememberCoroutineScope()
+    val zipCreateLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/zip")) { targetUri ->
+        if (targetUri != null) {
+            val snapshot = selectedItems.toList()
+            val folder = pane.stack.lastOrNull()
+            zipScope.launch {
+                val result = withContext(Dispatchers.IO) { runCatching { ZipArchiveOperations.create(context, snapshot, targetUri) } }
+                onMessage(result.fold({ "ZIP created: $it files" }, { "ZIP creation failed: ${it.message ?: "Unknown error"}" }))
+                folder?.let { onRefresh() }
+            }
+        }
+    }
     BackHandler(enabled = active && selected.isNotEmpty()) { selected = emptySet(); anchorIndex = -1 }
     val visible = remember(pane.items, search, categoryFilter, sortBy, sortAscending, favoritesOnly, favoriteUris, showHiddenSystemFiles) {
         val filtered = pane.items.filter { item ->
@@ -1621,6 +1638,21 @@ private fun PaneBrowser(
                                 selectedMoreExpanded = false
                                 batchRenameOpen = true
                             })
+                            DropdownMenuItem(text = { Text("Create ZIP") }, leadingIcon = { Icon(Icons.Default.FolderZip, null) }, enabled = selectedItems.isNotEmpty(), onClick = {
+                                selectedMoreExpanded = false
+                                zipCreateLauncher.launch("Archive.zip")
+                            })
+                            DropdownMenuItem(text = { Text("Extract ZIP here") }, leadingIcon = { Icon(Icons.Default.Unarchive, null) }, enabled = selectedItems.size == 1 && (selectedItems.singleOrNull()?.name?.endsWith(".zip", true) == true || selectedItems.singleOrNull()?.mimeType?.contains("zip", true) == true), onClick = {
+                                selectedMoreExpanded = false
+                                val archive = selectedItems.single()
+                                val destination = pane.stack.lastOrNull()
+                                if (destination == null) onMessage("Open a destination folder first.")
+                                else zipScope.launch {
+                                    val result = withContext(Dispatchers.IO) { runCatching { ZipArchiveOperations.extract(context, archive, destination) } }
+                                    onMessage(result.fold({ "Extracted $it entries." }, { "ZIP extraction failed: ${it.message ?: "Unknown error"}" }))
+                                    onRefresh()
+                                }
+                            })
                         }
                     }
                 }
@@ -1715,6 +1747,130 @@ private fun BatchRenameDialog(
 
 
 
+
+private object ZipArchiveOperations {
+    private const val BUFFER_SIZE = 64 * 1024
+    private const val MAX_ENTRIES = 10_000
+    private const val MAX_TOTAL_UNCOMPRESSED = 1024L * 1024L * 1024L
+    private const val MAX_SINGLE_FILE = 512L * 1024L * 1024L
+
+    fun create(context: android.content.Context, items: List<BrowserItem>, destination: Uri): Int {
+        require(items.isNotEmpty()) { "Select at least one file or folder." }
+        val resolver = context.contentResolver
+        val output = resolver.openOutputStream(destination, "wt") ?: error("Cannot open ZIP destination.")
+        var count = 0
+        ZipOutputStream(BufferedOutputStream(output, BUFFER_SIZE)).use { zip ->
+            val visited = mutableSetOf<String>()
+            fun add(item: DocumentFile, path: String) {
+                if (!visited.add(item.uri.toString())) return
+                val entryName = path.trimStart('/')
+                if (item.isDirectory) {
+                    zip.putNextEntry(ZipEntry(if (entryName.endsWith('/')) entryName else "$entryName/"))
+                    zip.closeEntry()
+                    item.listFiles().sortedBy { it.name?.lowercase().orEmpty() }.forEach { child ->
+                        val childName = child.name ?: error("A source item has no name.")
+                        validateSegment(childName)
+                        add(child, "$entryName/$childName")
+                    }
+                } else {
+                    val name = item.name ?: error("A source item has no name.")
+                    validateSegment(name)
+                    zip.putNextEntry(ZipEntry(entryName))
+                    resolver.openInputStream(item.uri)?.use { input ->
+                        val buffer = ByteArray(BUFFER_SIZE)
+                        while (true) {
+                            val read = input.read(buffer)
+                            if (read < 0) break
+                            zip.write(buffer, 0, read)
+                        }
+                    } ?: error("Cannot read $name")
+                    zip.closeEntry()
+                    count++
+                }
+                require(count <= MAX_ENTRIES) { "Archive contains too many files." }
+            }
+            val rootNames = mutableSetOf<String>()
+            items.forEach { item ->
+                val name = item.name
+                validateSegment(name)
+                require(rootNames.add(name.lowercase())) { "Selected items contain duplicate names." }
+                add(item.doc, name)
+            }
+        }
+        return count
+    }
+
+    fun extract(context: android.content.Context, archive: BrowserItem, destination: DocumentFile): Int {
+        require(destination.isDirectory) { "Choose a destination folder." }
+        val baseName = archive.name.substringBeforeLast('.', archive.name).ifBlank { "Extracted" }
+        validateSegment(baseName)
+        require(destination.findFile(baseName) == null) { "Destination folder already exists: $baseName" }
+        val root = destination.createDirectory(baseName) ?: error("Cannot create extraction folder.")
+        var entries = 0
+        var totalBytes = 0L
+        val seen = mutableSetOf<String>()
+        try {
+            val input = context.contentResolver.openInputStream(archive.doc.uri) ?: error("Cannot read ZIP archive.")
+            ZipInputStream(BufferedInputStream(input, BUFFER_SIZE)).use { zip ->
+                val buffer = ByteArray(BUFFER_SIZE)
+                while (true) {
+                    val entry = zip.nextEntry ?: break
+                    entries++
+                    require(entries <= MAX_ENTRIES) { "ZIP has too many entries." }
+                    val raw = entry.name
+                    require(raw.isNotBlank() && !raw.startsWith('/') && !raw.startsWith('\\\\')) { "Unsafe ZIP entry path." }
+                    require(!raw.contains('\\\\') && !Regex("^[A-Za-z]:").containsMatchIn(raw)) { "Unsafe ZIP entry path." }
+                    val isDirectory = entry.isDirectory || raw.endsWith('/')
+                    val segments = raw.split('/').filter { it.isNotEmpty() }
+                    require(segments.isNotEmpty() && segments.none { it == "." || it == ".." }) { "ZIP contains path traversal." }
+                    segments.forEach(::validateSegment)
+                    val normalized = segments.joinToString("/")
+                    require(seen.add(normalized.lowercase())) { "ZIP contains duplicate paths: $normalized" }
+                    var parent = root
+                    segments.dropLast(1).forEach { segment ->
+                        parent = parent.findFile(segment) ?: parent.createDirectory(segment)
+                            ?: error("Cannot create folder: $segment")
+                        require(parent.isDirectory) { "ZIP path conflicts with an existing file." }
+                    }
+                    val leaf = segments.last()
+                    require(parent.findFile(leaf) == null) { "Duplicate destination: $normalized" }
+                    if (isDirectory) {
+                        parent.createDirectory(leaf) ?: error("Cannot create folder: $normalized")
+                    } else {
+                        val target = parent.createFile("application/octet-stream", leaf) ?: error("Cannot create file: $normalized")
+                        context.contentResolver.openOutputStream(target.uri, "w")?.use { output ->
+                            while (true) {
+                                val read = zip.read(buffer)
+                                if (read < 0) break
+                                totalBytes += read
+                                require(totalBytes <= MAX_TOTAL_UNCOMPRESSED) { "ZIP expands beyond the 1 GB safety limit." }
+                                require(totalBytes <= MAX_SINGLE_FILE * entries) { "ZIP entry exceeds the safety limit." }
+                                output.write(buffer, 0, read)
+                            }
+                        } ?: error("Cannot write file: $normalized")
+                    }
+                    zip.closeEntry()
+                }
+            }
+        } catch (failure: Throwable) {
+            runCatching { deleteRecursively(root) }
+            throw failure
+        }
+        return entries
+    }
+
+    private fun validateSegment(name: String) {
+        require(name.isNotBlank() && name != "." && name != "..") { "Invalid archive path segment." }
+        require(name.length <= 255 && name.none { it == '/' || it == '\\\\' || it == '\\u0000' || it.isISOControl() }) {
+            "Archive contains an invalid file name."
+        }
+    }
+
+    private fun deleteRecursively(file: DocumentFile) {
+        if (file.isDirectory) file.listFiles().forEach(::deleteRecursively)
+        file.delete()
+    }
+}
 
 private object ThumbnailMemoryCache {
     private val cache = object : android.util.LruCache<String, Bitmap>(24 * 1024 * 1024) {
