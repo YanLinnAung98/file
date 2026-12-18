@@ -151,7 +151,7 @@ private fun ProFileManagerApp() {
     var details by remember { mutableStateOf<TransferJob?>(null) }
     var manageItem by remember { mutableStateOf<BrowserItem?>(null) }
     var managePane by remember { mutableStateOf(Pane.PHONE) }
-    var deleteConfirmItem by remember { mutableStateOf<BrowserItem?>(null) }
+    var deleteConfirmItems by remember { mutableStateOf<List<BrowserItem>>(emptyList()) }
     var renameText by remember { mutableStateOf("") }
     var newFolderDialog by remember { mutableStateOf(false) }
     var newFolderName by remember { mutableStateOf("") }
@@ -1151,7 +1151,7 @@ private fun ProFileManagerApp() {
                             message = "Android/data and Android/obb are restricted."
                             manageItem = null
                         } else {
-                            deleteConfirmItem = item
+                            deleteConfirmItems = listOf(item)
                             manageItem = null
                         }
                     }) { Text("Delete", color = MaterialTheme.colorScheme.error) }
@@ -1161,41 +1161,50 @@ private fun ProFileManagerApp() {
         )
     }
 
-    deleteConfirmItem?.let { item ->
+    if (deleteConfirmItems.isNotEmpty()) {
+        val targets = deleteConfirmItems
+        val protectedCount = targets.count { isProtectedInternalUri(it.doc.uri) }
         AlertDialog(
-            onDismissRequest = { deleteConfirmItem = null },
-            title = { Text(if (item.isDirectory) "Delete folder?" else "Delete file?") },
+            onDismissRequest = { deleteConfirmItems = emptyList() },
+            title = { Text(if (targets.size == 1) "Delete item?" else "Delete ${targets.size} items?") },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text(item.name, style = MaterialTheme.typography.titleMedium)
-                    Text(
-                        if (item.isDirectory) "This will delete this folder and its contents. This action cannot be undone."
-                        else "This file will be permanently deleted. This action cannot be undone.",
-                        color = MaterialTheme.colorScheme.error
-                    )
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Surface(color = MaterialTheme.colorScheme.errorContainer, shape = MaterialTheme.shapes.large) {
+                        Row(Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Default.DeleteForever, null, tint = MaterialTheme.colorScheme.error)
+                            Spacer(Modifier.width(10.dp))
+                            Text("${targets.size} selected • ${targets.count { it.isDirectory }} folders • ${targets.count { !it.isDirectory }} files",
+                                style = MaterialTheme.typography.titleSmall)
+                        }
+                    }
+                    Text(targets.take(5).joinToString("\n") { (if (it.isDirectory) "Folder: " else "File: ") + it.name } +
+                        if (targets.size > 5) "\n… and ${targets.size - 5} more" else "",
+                        style = MaterialTheme.typography.bodySmall)
+                    Text("This action cannot be undone. Folder contents will also be deleted.",
+                        color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                    if (protectedCount > 0) Text("$protectedCount protected item(s) will be skipped.",
+                        color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.labelSmall)
                 }
             },
             confirmButton = {
                 TextButton(onClick = {
-                    val target = item
-                    deleteConfirmItem = null
-                    if (isProtectedInternalUri(target.doc.uri)) {
-                        message = "Android/data and Android/obb are restricted."
-                    } else {
-                        scope.launch {
-                            val ok = withContext(Dispatchers.IO) {
-                                runCatching { target.doc.exists() && target.doc.delete() }.getOrDefault(false)
+                    deleteConfirmItems = emptyList()
+                    scope.launch {
+                        val results = withContext(Dispatchers.IO) {
+                            targets.map { target ->
+                                if (isProtectedInternalUri(target.doc.uri)) false
+                                else runCatching { target.doc.exists() && target.doc.delete() }.getOrDefault(false)
                             }
-                            message = if (ok) "Deleted ${target.name}" else "Delete failed; item may be protected, unavailable, or in use."
-                            val paneState = if (managePane == Pane.SOURCE) source else phone
-                            paneState.stack.lastOrNull()?.let { scan(managePane, it, paneState.root ?: it, paneState.stack) }
                         }
+                        val deleted = results.count { it }
+                        val failed = results.size - deleted
+                        message = "Deleted $deleted of ${targets.size} items" + if (failed > 0) " • $failed skipped/failed" else ""
+                        val paneState = if (managePane == Pane.SOURCE) source else phone
+                        paneState.stack.lastOrNull()?.let { scan(managePane, it, paneState.root ?: it, paneState.stack) }
                     }
                 }) { Text("Delete permanently", color = MaterialTheme.colorScheme.error) }
             },
-            dismissButton = {
-                TextButton(onClick = { deleteConfirmItem = null }) { Text("Keep item") }
-            }
+            dismissButton = { TextButton(onClick = { deleteConfirmItems = emptyList() }) { Text("Cancel") } }
         )
     }
 
