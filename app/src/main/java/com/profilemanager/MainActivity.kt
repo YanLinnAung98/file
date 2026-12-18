@@ -137,6 +137,7 @@ private fun ProFileManagerApp() {
     var viewMenuExpanded by remember { mutableStateOf(false) }
     var search by remember { mutableStateOf("") }
     var searchExpanded by remember { mutableStateOf(false) }
+    var globalSearchOpen by remember { mutableStateOf(false) }
     var clipboardRootUri by remember { mutableStateOf<Uri?>(null) }
     var clipboard by remember { mutableStateOf<List<Uri>>(emptyList()) }
     var cutMode by remember { mutableStateOf(false) }
@@ -785,7 +786,7 @@ private fun ProFileManagerApp() {
                                     Icon(Icons.Default.Add, contentDescription = "Open new page", tint = Color.White)
                                 }
                             }
-                            IconButton(onClick = { searchExpanded = !searchExpanded; if (!searchExpanded) search = "" }, modifier = Modifier.size(40.dp)) {
+                            IconButton(onClick = { globalSearchOpen = true }, modifier = Modifier.size(40.dp)) {
                                 Icon(Icons.Default.Search, contentDescription = "Search", tint = Color.White)
                             }
                             Box {
@@ -809,11 +810,12 @@ private fun ProFileManagerApp() {
                                     Icon(Icons.Default.MoreVert, contentDescription = "More", tint = Color.White)
                                 }
                                 DropdownMenu(expanded = overflowExpanded, onDismissRequest = { overflowExpanded = false }) {
-                                    (listOf("New folder", "Refresh", if (favoritesOnly) "Show all files" else "Favorites only", "Transfers", if (showHiddenSystemFiles) "Hide hidden/system files" else "Show hidden/system files") + (if (search.isNotBlank()) listOf("Clear search") else emptyList())).forEach { action ->
+                                    (listOf("New folder", "Refresh", "Search this folder", if (favoritesOnly) "Show all files" else "Favorites only", "Transfers", if (showHiddenSystemFiles) "Hide hidden/system files" else "Show hidden/system files") + (if (search.isNotBlank()) listOf("Clear search") else emptyList())).forEach { action ->
                                         DropdownMenuItem(text = { Text(action) }, onClick = {
                                             overflowExpanded = false
                                             when (action) {
                                                 "New folder" -> { newFolderName = ""; newFolderDialog = true }
+                                                "Search this folder" -> { searchExpanded = true; search = "" }
                                                 "Refresh" -> activeState.stack.lastOrNull()?.let { scan(activePane, it, activeState.root ?: it, activeState.stack) }
                                                 "Favorites only", "Show all files" -> { favoritesOnly = !favoritesOnly; message = if (favoritesOnly) "Showing favorite files only." else "Showing all files." }
                                                 "Transfers" -> selectedTab = 1
@@ -1322,6 +1324,8 @@ private fun ProFileManagerApp() {
             dismissButton = { TextButton(onClick = { newFolderDialog = false }) { Text("Cancel") } }
         )
     }
+
+    if (globalSearchOpen) GlobalSearchDialog(onDismiss = { globalSearchOpen = false }, onOpenFile = { item -> globalSearchOpen = false; preview = item })
 
     details?.let { job ->
         AlertDialog(onDismissRequest = { details = null }, title = { Text("Transfer details") }, text = {
