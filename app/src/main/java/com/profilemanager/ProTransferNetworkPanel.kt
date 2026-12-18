@@ -209,12 +209,10 @@ fun ProTransferNetworkPanel() {
                                             main.post { activeRecord = updated; progress = done; total = size }
                                         }
                                     }
-                                    network.persistRecord(record.copy(transferred = record.bytes, state = "Completed",
-                                        updatedAt = System.currentTimeMillis()))
                                     status = "Resumed transfer complete • SHA-256 $hash"
                                     activeRecord = null
                                 } catch (t: Throwable) {
-                                    network.persistRecord(record.copy(state = "Paused", updatedAt = System.currentTimeMillis()))
+                                    network.history().firstOrNull { it.id == record.id }?.let { latest -> network.persistRecord(latest.copy(state = "Paused", updatedAt = System.currentTimeMillis())) }
                                     status = "Resume paused/failed: ${t.message ?: "connection lost"}"
                                 } finally { busy = false; records = network.history() }
                             }
