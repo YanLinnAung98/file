@@ -1357,18 +1357,6 @@ private fun PaneBrowser(
     var anchorIndex by remember(which, pageIdentity, pane.stack.lastOrNull()?.uri?.toString()) { mutableIntStateOf(-1) }
     var selectedMoreExpanded by remember { mutableStateOf(false) }
     var batchRenameOpen by remember { mutableStateOf(false) }
-    val zipScope = rememberCoroutineScope()
-    val zipCreateLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/zip")) { targetUri ->
-        if (targetUri != null) {
-            val snapshot = selectedItems.toList()
-            val folder = pane.stack.lastOrNull()
-            zipScope.launch {
-                val result = withContext(Dispatchers.IO) { runCatching { ZipArchiveOperations.create(context, snapshot, targetUri) } }
-                onMessage(result.fold({ "ZIP created: $it files" }, { "ZIP creation failed: ${it.message ?: "Unknown error"}" }))
-                folder?.let { onRefresh() }
-            }
-        }
-    }
     BackHandler(enabled = active && selected.isNotEmpty()) { selected = emptySet(); anchorIndex = -1 }
     val visible = remember(pane.items, search, categoryFilter, sortBy, sortAscending, favoritesOnly, favoriteUris, showHiddenSystemFiles) {
         val filtered = pane.items.filter { item ->
@@ -1394,6 +1382,18 @@ private fun PaneBrowser(
         filtered.sortedWith(if (sortAscending) comparator else comparator.reversed())
     }
     val selectedItems = visible.filter { it.doc.uri.toString() in selected }
+    val zipScope = rememberCoroutineScope()
+    val zipCreateLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/zip")) { targetUri ->
+        if (targetUri != null) {
+            val snapshot = selectedItems.toList()
+            val folder = pane.stack.lastOrNull()
+            zipScope.launch {
+                val result = withContext(Dispatchers.IO) { runCatching { ZipArchiveOperations.create(context, snapshot, targetUri) } }
+                onMessage(result.fold({ "ZIP created: $it files" }, { "ZIP creation failed: ${it.message ?: "Unknown error"}" }))
+                folder?.let { onRefresh() }
+            }
+        }
+    }
     val actionPolicy = selectionActionPolicy(selectedItems.size, selectedItems.count { !it.isDirectory })
     val itemBounds = remember(which, pageIdentity, pane.stack.lastOrNull()?.uri?.toString()) { mutableStateMapOf<String, Rect>() }
     var gridBounds by remember(which, pane.stack.lastOrNull()?.uri?.toString()) { mutableStateOf(Rect.Zero) }
