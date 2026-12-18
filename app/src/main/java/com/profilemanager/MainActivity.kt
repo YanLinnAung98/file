@@ -1351,6 +1351,7 @@ private fun PaneBrowser(
     var selected by remember(which, pageIdentity, pane.stack.lastOrNull()?.uri?.toString()) { mutableStateOf(setOf<String>()) }
     var anchorIndex by remember(which, pageIdentity, pane.stack.lastOrNull()?.uri?.toString()) { mutableIntStateOf(-1) }
     var selectedMoreExpanded by remember { mutableStateOf(false) }
+    var batchRenameOpen by remember { mutableStateOf(false) }
     BackHandler(enabled = active && selected.isNotEmpty()) { selected = emptySet(); anchorIndex = -1 }
     val visible = remember(pane.items, search, categoryFilter, sortBy, sortAscending, favoritesOnly, favoriteUris, showHiddenSystemFiles) {
         val filtered = pane.items.filter { item ->
@@ -1616,6 +1617,10 @@ private fun PaneBrowser(
                                 selectedMoreExpanded = false
                                 selected = visible.map { it.doc.uri.toString() }.filterNot { it in selected }.toSet()
                             })
+                            DropdownMenuItem(text = { Text("Batch Rename") }, leadingIcon = { Icon(Icons.Default.DriveFileRenameOutline, null) }, enabled = selectedItems.size > 1, onClick = {
+                                selectedMoreExpanded = false
+                                batchRenameOpen = true
+                            })
                         }
                     }
                 }
@@ -1623,6 +1628,92 @@ private fun PaneBrowser(
         }
     }
 }
+
+    if (batchRenameOpen) {
+        BatchRenameDialog(
+            items = selectedItems,
+            parent = pane.stack.lastOrNull(),
+            onDismiss = { batchRenameOpen = false },
+            onDone = { result ->
+                batchRenameOpen = false
+                onMessage(result)
+                onRefresh()
+            }
+        )
+    }
+
+@Composable
+private fun BatchRenameDialog(
+    items: List<BrowserItem>,
+    parent: DocumentFile?,
+    onDismiss: () -> Unit,
+    onDone: (String) -> Unit
+) {
+    var prefix by remember { mutableStateOf("") }
+    var suffix by remember { mutableStateOf("") }
+    var startText by remember { mutableStateOf("1") }
+    var running by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+    AlertDialog(
+        onDismissRequest = { if (!running) onDismiss() },
+        title = { Text("Batch Rename (" + items.size + " items)") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(prefix, { prefix = it }, label = { Text("Prefix") }, singleLine = true)
+                OutlinedTextField(suffix, { suffix = it }, label = { Text("Suffix") }, singleLine = true)
+                OutlinedTextField(startText, { startText = it.filter(Char::isDigit).take(6) }, label = { Text("Start number") }, singleLine = true)
+                Text("Current order is used. File extensions are preserved.", style = MaterialTheme.typography.bodySmall)
+            }
+        },
+        confirmButton = {
+            TextButton(enabled = !running && items.size > 1, onClick = {
+                val start = startText.toIntOrNull() ?: return@TextButton
+                running = true
+                scope.launch {
+                    val result = withContext(Dispatchers.IO) {
+                        runCatching {
+                            val folder = parent ?: error("Current folder is unavailable.")
+                            val selectedUris = items.map { it.doc.uri }.toSet()
+                            val reserved = folder.listFiles().filterNot { it.uri in selectedUris }.mapNotNull { it.name }.toMutableSet()
+                            val names = items.mapIndexed { index, item ->
+                                val old = item.name
+                                val dot = old.lastIndexOf('.')
+                                val hasExt = !item.isDirectory && dot > 0 && dot < old.lastIndex
+                                val stem = if (hasExt) old.substring(0, dot) else old
+                                val ext = if (hasExt) old.substring(dot) else ""
+                                val next = prefix + stem + suffix + (start + index) + ext
+                                val validation = InternalStoragePolicy.validateRenameName(next, old, reserved.toList())
+                                if (validation != null) error(old + ": " + validation)
+                                if (!reserved.add(next)) error("Duplicate target: " + next)
+                                next
+                            }
+                            val token = java.util.UUID.randomUUID().toString().replace("-", "").take(10)
+                            val staged = mutableListOf<Pair<BrowserItem, String>>()
+                            try {
+                                items.forEachIndexed { index, item ->
+                                    val temp = ".pfm_tmp_" + token + "_" + index
+                                    if (!item.doc.renameTo(temp)) error("Could not stage " + item.name)
+                                    staged.add(item to temp)
+                                }
+                                items.forEachIndexed { index, item ->
+                                    if (!item.doc.renameTo(names[index])) error("Could not finish rename to " + names[index])
+                                }
+                            } catch (failure: Throwable) {
+                                staged.forEach { (item, _) -> runCatching { item.doc.renameTo(item.name) } }
+                                throw failure
+                            }
+                            "Renamed " + items.size + " items successfully."
+                        }
+                    }
+                    running = false
+                    onDone(result.fold({ it }, { "Batch rename failed: " + (it.message ?: "Unknown error") }))
+                }
+            }) { Text(if (running) "Working…" else "Rename all") }
+        },
+        dismissButton = { TextButton(enabled = !running, onClick = onDismiss) { Text("Cancel") } }
+    )
+}
+
 
 
 
