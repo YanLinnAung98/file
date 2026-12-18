@@ -348,7 +348,7 @@ class ProTransferNetwork(private val context: Context) {
         destinationDirectory: File,
         onProgress: (Long, Long) -> Unit,
         validateDestination: (String) -> Unit,
-        finalizeDestination: (File, TransferRecord) -> Unit
+        finalizeDestination: (File, TransferRecord, String) -> Unit
     ): TransferRecord {
         require(destinationDirectory.exists() || destinationDirectory.mkdirs()) { "Cannot create staging folder" }
         val input = DataInputStream(BufferedInputStream(session.socket.getInputStream()))
@@ -399,7 +399,7 @@ class ProTransferNetwork(private val context: Context) {
         require(actualHash == expectedHash) { "File integrity check failed" }
         val record = TransferRecord(id, session.peer.deviceId, name, size, size, "Completed", System.currentTimeMillis())
         // Commit to the user-selected SAF destination before acknowledging the sender.
-        finalizeDestination(part, record)
+        finalizeDestination(part, record, actualHash)
         persistRecord(record)
         writeFrame(out, actualHash.toByteArray()); out.flush()
         part.delete()
@@ -417,12 +417,26 @@ class ProTransferNetwork(private val context: Context) {
             validateDestination = { name ->
                 require(tree.findFile(name) == null) { "Destination already contains this filename" }
             },
-            finalizeDestination = { part, record ->
+            finalizeDestination = { part, record, expectedHash ->
                 val target = tree.createFile("application/octet-stream", record.fileName)
                     ?: throw java.io.IOException("Could not create destination file")
                 try {
                     context.contentResolver.openOutputStream(target.uri, "w")!!.use { output ->
                         FileInputStream(part).use { input -> input.copyTo(output, CHUNK_SIZE) }
+                    }
+                    val verification = MessageDigest.getInstance("SHA-256")
+                    var verifiedBytes = 0L
+                    context.contentResolver.openInputStream(target.uri)?.use { input ->
+                        val buffer = ByteArray(CHUNK_SIZE)
+                        while (true) {
+                            val count = input.read(buffer)
+                            if (count < 0) break
+                            verification.update(buffer, 0, count)
+                            verifiedBytes += count
+                        }
+                    } ?: throw java.io.IOException("Could not read back the saved destination file")
+                    require(verifiedBytes == record.bytes && verification.digest().hex() == expectedHash) {
+                        "Saved destination verification failed; received file was not committed"
                     }
                 } catch (t: Throwable) {
                     target.delete()
