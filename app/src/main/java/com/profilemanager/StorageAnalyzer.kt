@@ -48,7 +48,7 @@ private fun analyzeStorage(root: File): StorageAnalysis {
         for (child in children) {
             if (scanned >= maxEntries) break
             scanned++
-            val path = runCatching { child.canonicalFile }.getOrNull() ?: run { errors++; continue }
+            val path = try { child.canonicalFile } catch (_: Exception) { errors++; continue }
             if (!path.toPath().startsWith(canonicalRoot.toPath())) continue
             val relative = runCatching { canonicalRoot.toPath().relativize(path.toPath()).toString() }.getOrDefault("")
             if (relative.split(File.separatorChar).any { it.equals("Android", true) } &&

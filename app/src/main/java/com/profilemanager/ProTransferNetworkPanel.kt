@@ -45,11 +45,11 @@ fun ProTransferNetworkPanel() {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val network = remember(context) { ProTransferNetwork(context.applicationContext) }
-    val latestSession by rememberUpdatedState(session)
     val main = remember { Handler(Looper.getMainLooper()) }
     var mode by remember { mutableStateOf("Send") }
     var peers by remember { mutableStateOf<List<ProTransferNetwork.Peer>>(emptyList()) }
     var session by remember { mutableStateOf<ProTransferNetwork.Session?>(null) }
+    val latestSession by rememberUpdatedState(session)
     var destination by remember { mutableStateOf<Uri?>(null) }
     var transferId by remember { mutableStateOf(UUID.randomUUID().toString()) }
     var progress by remember { mutableLongStateOf(0L) }
