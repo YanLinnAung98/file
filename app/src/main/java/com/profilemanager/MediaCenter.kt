@@ -9,6 +9,7 @@ import android.content.Context
 import android.content.ContextWrapper
 import android.content.ComponentName
 import android.media.AudioManager
+import android.media.MediaMetadataRetriever
 import android.graphics.Bitmap
 import android.graphics.pdf.PdfRenderer
 import android.content.Intent
@@ -221,6 +222,24 @@ internal fun MediaCenter(uri: android.net.Uri, fileName: String, fileSize: Long,
         }
     }
 
+    // Read embedded album artwork off the main thread; keep playback fully local/offline.
+    val audioArtwork by produceState<Bitmap?>(initialValue = null, uri, kind) {
+        value = if (kind != MediaKind.AUDIO) null else withContext(Dispatchers.IO) {
+            runCatching {
+                MediaMetadataRetriever().use { retriever ->
+                    retriever.setDataSource(context, uri)
+                    retriever.embeddedPicture?.let { bytes ->
+                        BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+                    }
+                }
+            }.getOrNull()
+        }
+    }
+    DisposableEffect(audioArtwork) {
+        val artwork = audioArtwork
+        onDispose { if (artwork != null && !artwork.isRecycled) artwork.recycle() }
+    }
+
     Dialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
         Surface(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding(), color = Color(0xFF080B12)) {
             Column(Modifier.fillMaxSize()) {
@@ -407,9 +426,18 @@ internal fun MediaCenter(uri: android.net.Uri, fileName: String, fileSize: Long,
                                 shape = MaterialTheme.shapes.extraLarge,
                                 color = Color(0xFF17243A)
                             ) {
-                                Box(contentAlignment = Alignment.Center) {
-                                    Icon(Icons.Default.Album, null, tint = Color(0xFF8CB8FF), modifier = Modifier.size(132.dp))
-                                    Icon(Icons.Default.MusicNote, null, tint = Color.White, modifier = Modifier.size(52.dp))
+                                if (audioArtwork != null && !audioArtwork!!.isRecycled) {
+                                    Image(
+                                        bitmap = audioArtwork!!.asImageBitmap(),
+                                        contentDescription = "Album artwork",
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier.fillMaxSize()
+                                    )
+                                } else {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Icon(Icons.Default.Album, null, tint = Color(0xFF8CB8FF), modifier = Modifier.size(132.dp))
+                                        Icon(Icons.Default.MusicNote, null, tint = Color.White, modifier = Modifier.size(52.dp))
+                                    }
                                 }
                             }
                             Spacer(Modifier.height(20.dp))
