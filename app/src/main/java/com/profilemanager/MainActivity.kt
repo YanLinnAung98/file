@@ -1740,7 +1740,7 @@ private fun formatBytes(bytes: Long): String {
 
 
 @Composable
-internal fun GlobalSearchDialog(
+private fun GlobalSearchDialog(
     onDismiss: () -> Unit,
     onOpenFile: (BrowserItem) -> Unit
 ) {
@@ -1771,7 +1771,7 @@ internal fun GlobalSearchDialog(
                     MediaStore.MediaColumns.SIZE,
                     MediaStore.MediaColumns.DATE_MODIFIED
                 )
-                val hasRelativePath = android.os.Build.VERSION.SDK_INT >=  Q_API
+                val hasRelativePath = android.os.Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
                 if (hasRelativePath) projection.add(MediaStore.MediaColumns.RELATIVE_PATH)
                 val collection = MediaStore.Files.getContentUri("external")
                 val found = mutableListOf<BrowserItem>()
