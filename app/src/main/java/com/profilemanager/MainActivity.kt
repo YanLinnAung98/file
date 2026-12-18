@@ -1818,8 +1818,8 @@ private object ZipArchiveOperations {
                     entries++
                     require(entries <= MAX_ENTRIES) { "ZIP has too many entries." }
                     val raw = entry.name
-                    require(raw.isNotBlank() && !raw.startsWith('/') && !raw.startsWith('\\\\')) { "Unsafe ZIP entry path." }
-                    require(!raw.contains('\\\\') && !Regex("^[A-Za-z]:").containsMatchIn(raw)) { "Unsafe ZIP entry path." }
+                    require(raw.isNotBlank() && !raw.startsWith('/') && !raw.startsWith('\\')) { "Unsafe ZIP entry path." }
+                    require(!raw.contains('\\') && !Regex("^[A-Za-z]:").containsMatchIn(raw)) { "Unsafe ZIP entry path." }
                     val isDirectory = entry.isDirectory || raw.endsWith('/')
                     val segments = raw.split('/').filter { it.isNotEmpty() }
                     require(segments.isNotEmpty() && segments.none { it == "." || it == ".." }) { "ZIP contains path traversal." }
@@ -1861,7 +1861,7 @@ private object ZipArchiveOperations {
 
     private fun validateSegment(name: String) {
         require(name.isNotBlank() && name != "." && name != "..") { "Invalid archive path segment." }
-        require(name.length <= 255 && name.none { it == '/' || it == '\\\\' || it == '\\u0000' || it.isISOControl() }) {
+        require(name.length <= 255 && name.none { it == '/' || it == '\\' || it == '\u0000' || it.isISOControl() }) {
             "Archive contains an invalid file name."
         }
     }
