@@ -998,12 +998,12 @@ private fun ProFileManagerApp() {
                         ConverterShortcutCard("Image Converter", "JPEG • PNG • WEBP • Batch", Icons.Default.Image, Modifier.weight(1f)) {
                             converterCategory = "Image"; selectedTab = 2
                         }
-                        ConverterShortcutCard("PDF Studio", "Merge • Extract pages • Export", Icons.Default.PictureAsPdf, Modifier.weight(1f)) {
+                        ConverterShortcutCard("PDF Studio", "Merge • Extract pages • Export", Icons.Default.InsertDriveFile, Modifier.weight(1f)) {
                             converterCategory = "PDF"; selectedTab = 2
                         }
                     }
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        ConverterShortcutCard("Audio Converter", "Audio formats • AAC export", Icons.Default.AudioFile, Modifier.weight(1f)) {
+                        ConverterShortcutCard("Audio Converter", "Audio formats • AAC export", Icons.Default.InsertDriveFile, Modifier.weight(1f)) {
                             converterCategory = "Audio"; selectedTab = 2
                         }
                         ConverterShortcutCard("Video Converter", "H.264 • Resolution • Export", Icons.Default.Movie, Modifier.weight(1f)) {
@@ -1069,12 +1069,12 @@ private fun ProFileManagerApp() {
                                 onCopy = { clipboard = it; clipboardRootUri = source.root?.uri; cutMode = false; message = "${it.size} item(s) copied" },
                                 onCut = { clipboard = it; clipboardRootUri = source.root?.uri; cutMode = true; message = "Cut selection staged for verified move." },
                                 onPreview = { preview = it }, onManage = { activePane = Pane.SOURCE; managePane = Pane.SOURCE; manageItem = it; renameText = it.name },
-                                onDeleteSelection = { managePane = Pane.SOURCE; deleteConfirmItems = it }, modifier = Modifier.weight(1f))
+                                onDeleteSelection = { managePane = Pane.SOURCE; deleteConfirmItems = it }, pageIdentity = "landscape-source", modifier = Modifier.weight(1f))
                             PaneBrowser("PHONE STORAGE", phone, Pane.PHONE, activePane == Pane.PHONE, viewStyle, search, sortBy, sortAscending, showThumbnails, showHiddenSystemFiles, categoryFilter, favoritesOnly, favoriteUris,
                                 onActivate = { activePane = Pane.PHONE }, onOpen = { navigatePage(Pane.PHONE, it, phone.root ?: it, phone.stack + it) },
                                 onUp = { if (phone.stack.size > 1) scan(Pane.PHONE, phone.stack[phone.stack.lastIndex - 1], phone.root!!, phone.stack.dropLast(1)) },
                                 onCopy = { clipboard = it; clipboardRootUri = phone.root?.uri; cutMode = false }, onCut = { clipboard = it; clipboardRootUri = phone.root?.uri; cutMode = true },
-                                onPreview = { preview = it }, onManage = { activePane = Pane.PHONE; managePane = Pane.PHONE; manageItem = it; renameText = it.name }, onDeleteSelection = { managePane = Pane.PHONE; deleteConfirmItems = it }, modifier = Modifier.weight(1f))
+                                onPreview = { preview = it }, onManage = { activePane = Pane.PHONE; managePane = Pane.PHONE; manageItem = it; renameText = it.name }, onDeleteSelection = { managePane = Pane.PHONE; deleteConfirmItems = it }, pageIdentity = "landscape-phone", modifier = Modifier.weight(1f))
                         }
                     } else {
                         val pane = if (activePane == Pane.SOURCE) source else phone
@@ -1083,7 +1083,7 @@ private fun ProFileManagerApp() {
                             onUp = { val p = if (activePane == Pane.SOURCE) source else phone; if (p.stack.size > 1) scan(activePane, p.stack[p.stack.lastIndex - 1], p.root!!, p.stack.dropLast(1)) },
                             onCopy = { clipboard = it; clipboardRootUri = pane.root?.uri; cutMode = false; message = "${it.size} item(s) copied" },
                             onCut = { clipboard = it; clipboardRootUri = pane.root?.uri; cutMode = true; message = "Cut selection staged for verified move." },
-                            onPreview = { preview = it }, onManage = { managePane = activePane; manageItem = it; renameText = it.name }, onDeleteSelection = { managePane = activePane; deleteConfirmItems = it }, modifier = Modifier.weight(1f))
+                            onPreview = { preview = it }, onManage = { managePane = activePane; manageItem = it; renameText = it.name }, onDeleteSelection = { managePane = activePane; deleteConfirmItems = it }, pageIdentity = activeLayerLabel, modifier = Modifier.weight(1f))
                     }
                     if (message.startsWith("Cannot") || message.contains("failed", true) || message.contains("denied", true)) Text(message, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp))
                 }
@@ -1117,7 +1117,7 @@ private fun ProFileManagerApp() {
                                             mime.startsWith("video/") -> Icons.Default.Movie
                                             mime.startsWith("audio/") -> Icons.Default.AudioFile
                                             mime.contains("pdf") -> Icons.Default.PictureAsPdf
-                                            mime.contains("zip") || mime.contains("archive") -> Icons.Default.FolderZip
+                                            mime.contains("zip") || mime.contains("archive") -> Icons.Default.InsertDriveFile
                                             else -> Icons.Default.InsertDriveFile
                                         }, null, tint = MaterialTheme.colorScheme.onPrimaryContainer, modifier = Modifier.size(42.dp))
                                     }
@@ -1319,11 +1319,11 @@ private fun PaneBrowser(
     favoritesOnly: Boolean, favoriteUris: Set<String>,
     onActivate: () -> Unit, onOpen: (DocumentFile) -> Unit, onUp: () -> Unit,
     onCopy: (List<Uri>) -> Unit, onCut: (List<Uri>) -> Unit, onPreview: (BrowserItem) -> Unit,
-    onManage: (BrowserItem) -> Unit = {}, onDeleteSelection: (List<BrowserItem>) -> Unit = {}, modifier: Modifier = Modifier
+    onManage: (BrowserItem) -> Unit = {}, onDeleteSelection: (List<BrowserItem>) -> Unit = {}, pageIdentity: String = "", modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
-    var selected by remember(which, pane.stack.lastOrNull()?.uri?.toString()) { mutableStateOf(setOf<String>()) }
-    var anchorIndex by remember(which, pane.stack.lastOrNull()?.uri?.toString()) { mutableIntStateOf(-1) }
+    var selected by remember(which, pageIdentity, pane.stack.lastOrNull()?.uri?.toString()) { mutableStateOf(setOf<String>()) }
+    var anchorIndex by remember(which, pageIdentity, pane.stack.lastOrNull()?.uri?.toString()) { mutableIntStateOf(-1) }
     var selectedMoreExpanded by remember { mutableStateOf(false) }
     BackHandler(enabled = active && selected.isNotEmpty()) { selected = emptySet(); anchorIndex = -1 }
     val visible = remember(pane.items, search, categoryFilter, sortBy, sortAscending, favoritesOnly, favoriteUris, showHiddenSystemFiles) {
@@ -1351,7 +1351,7 @@ private fun PaneBrowser(
     }
     val selectedItems = visible.filter { it.doc.uri.toString() in selected }
     val actionPolicy = selectionActionPolicy(selectedItems.size, selectedItems.count { !it.isDirectory })
-    val itemBounds = remember(which, pane.stack.lastOrNull()?.uri?.toString()) { mutableStateMapOf<String, Rect>() }
+    val itemBounds = remember(which, pageIdentity, pane.stack.lastOrNull()?.uri?.toString()) { mutableStateMapOf<String, Rect>() }
     var gridBounds by remember(which, pane.stack.lastOrNull()?.uri?.toString()) { mutableStateOf(Rect.Zero) }
     fun selectAt(point: Offset) {
         val absolute = point + gridBounds.topLeft
