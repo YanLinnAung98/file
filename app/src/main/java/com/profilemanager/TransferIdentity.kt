@@ -188,7 +188,7 @@ fun ProTransferCenter(modifier:Modifier=Modifier) {
                     }
                     if(showQr && qrBitmap!=null) {
                         Image(qrBitmap!!.asImageBitmap(),contentDescription="Pro Transfer pairing QR",modifier=Modifier.fillMaxWidth().heightIn(max=320.dp))
-                        Text("Device: $deviceName • ID: ${TransferIdentityStore.runCatchingId(context)}",style=MaterialTheme.typography.labelSmall)
+                        Text("Device: $deviceName • ID: ${runCatching { TransferIdentityStore.deviceId(context) }.getOrDefault("Unavailable")}",style=MaterialTheme.typography.labelSmall)
                     }
                     if(error.isNotBlank()) Text(error,color=if(error.contains("saved")) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error,style=MaterialTheme.typography.bodySmall)
                 }
