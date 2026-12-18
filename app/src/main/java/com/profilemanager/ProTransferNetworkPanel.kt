@@ -3,10 +3,15 @@ package com.profilemanager
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
+import android.os.Environment
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.documentfile.provider.DocumentFile
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -43,40 +48,49 @@ fun ProTransferNetworkPanel() {
     var historyExpanded by remember { mutableStateOf(false) }
     var records by remember { mutableStateOf(network.history()) }
     var activeRecord by remember { mutableStateOf<ProTransferNetwork.TransferRecord?>(null) }
+    var pickerOpen by remember { mutableStateOf(false) }
+    var pickerFolder by remember { mutableStateOf<DocumentFile?>(null) }
+    var pickerItems by remember { mutableStateOf<List<DocumentFile>>(emptyList()) }
+    var pickerLoading by remember { mutableStateOf(false) }
 
     fun refreshHistory() { records = network.history() }
 
-    val sourcePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        val active = session
-        if (uri != null && active != null) {
-            runCatching { context.contentResolver.takePersistableUriPermission(uri, android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION) }
-            val sourceDoc = DocumentFile.fromSingleUri(context, uri)
-            val sourceName = sourceDoc?.name ?: "file"
-            val sourceSize = sourceDoc?.length()?.coerceAtLeast(0L) ?: 0L
-            val id = transferId
-            network.persistRecord(ProTransferNetwork.TransferRecord(id, active.peer.deviceId, sourceName, sourceSize, 0L, "Queued", System.currentTimeMillis(), uri.toString()))
-            busy = true
-            progress = 0L
-            total = sourceSize
-            activeRecord = network.history().firstOrNull { it.id == id }
-            scope.launch {
-                try {
-                    val hash = withContext(Dispatchers.IO) {
-                        network.sendFile(active, uri, id) { done, size ->
-                            val item = ProTransferNetwork.TransferRecord(id, active.peer.deviceId, sourceName, size, done, "Transferring", System.currentTimeMillis(), uri.toString())
-                            network.persistRecord(item)
-                            main.post { activeRecord = item; progress = done; total = size; status = "ပို့နေသည် • ${done} / ${size} bytes" }
-                        }
+    fun beginSend(uri: Uri) {
+        val active = session ?: return
+        val sourceDoc = DocumentFile.fromSingleUri(context, uri) ?: DocumentFile.fromFile(java.io.File(uri.path ?: ""))
+        val sourceName = sourceDoc.name ?: "file"
+        val sourceSize = sourceDoc.length().coerceAtLeast(0L)
+        val id = transferId
+        network.persistRecord(ProTransferNetwork.TransferRecord(id, active.peer.deviceId, sourceName, sourceSize, 0L, "Queued", System.currentTimeMillis(), uri.toString()))
+        busy = true
+        progress = 0L
+        total = sourceSize
+        activeRecord = network.history().firstOrNull { it.id == id }
+        pickerOpen = false
+        scope.launch {
+            try {
+                withContext(Dispatchers.IO) {
+                    network.sendFile(active, uri, id) { done, size ->
+                        val item = ProTransferNetwork.TransferRecord(id, active.peer.deviceId, sourceName, size, done, "Transferring", System.currentTimeMillis(), uri.toString())
+                        network.persistRecord(item)
+                        main.post { activeRecord = item; progress = done; total = size; status = "ပို့နေသည် • ${done} / ${size} bytes" }
                     }
-                    network.persistRecord(ProTransferNetwork.TransferRecord(id, active.peer.deviceId, sourceName, sourceSize, sourceSize, "Completed", System.currentTimeMillis(), uri.toString()))
-                    status = "ဖိုင်ပို့ခြင်းပြီးဆုံးပါပြီ • SHA-256 verified"
-                    activeRecord = null
-                    transferId = UUID.randomUUID().toString()
-                } catch (t: Throwable) {
-                    network.history().firstOrNull { it.id == id }?.let { network.persistRecord(it.copy(state = "Paused", updatedAt = System.currentTimeMillis(), sourceUri = uri.toString())) }
-                    status = "ပို့မှုရပ်ဆိုင်း/မအောင်မြင်ပါ: ${t.message ?: "Connection lost"}"
-                } finally { busy = false; refreshHistory() }
-            }
+                }
+                network.persistRecord(ProTransferNetwork.TransferRecord(id, active.peer.deviceId, sourceName, sourceSize, sourceSize, "Completed", System.currentTimeMillis(), uri.toString()))
+                status = "ဖိုင်ပို့ခြင်းပြီးဆုံးပါပြီ • SHA-256 verified"
+                activeRecord = null
+                transferId = UUID.randomUUID().toString()
+            } catch (t: Throwable) {
+                network.history().firstOrNull { it.id == id }?.let { network.persistRecord(it.copy(state = "Paused", updatedAt = System.currentTimeMillis(), sourceUri = uri.toString())) }
+                status = "ပို့မှုရပ်ဆိုင်း/မအောင်မြင်ပါ: ${t.message ?: "Connection lost"}"
+            } finally { busy = false; refreshHistory() }
+        }
+    }
+
+    val sourcePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) {
+            runCatching { context.contentResolver.takePersistableUriPermission(uri, android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION) }
+            beginSend(uri)
         }
     }
 
