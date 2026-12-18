@@ -258,7 +258,8 @@ class ProTransferNetwork(private val context: Context) {
         val name = DocumentFile.fromSingleUri(context, source)?.name ?: "received-file"
         val size = resolver.openAssetFileDescriptor(source, "r")?.use { it.length } ?: -1L
         require(size >= 0) { "Source size is unavailable" }
-        persistRecord(TransferRecord(transferId, session.peer.deviceId, name, size, 0L, "Queued", System.currentTimeMillis()))
+        val savedSourceUri = history().firstOrNull { it.id == transferId }?.sourceUri
+        persistRecord(TransferRecord(transferId, session.peer.deviceId, name, size, 0L, "Queued", System.currentTimeMillis(), savedSourceUri))
         val digest = resolver.openInputStream(source)!!.use { stream ->
             val md = MessageDigest.getInstance("SHA-256")
             val buffer = ByteArray(CHUNK_SIZE)
@@ -290,14 +291,14 @@ class ProTransferNetwork(private val context: Context) {
                 out.writeLong(index); out.writeLong(sent); out.writeInt(count)
                 writeFrame(out, sealed.nonce); writeFrame(out, sealed.ciphertext); out.flush()
                 sent += count; index++
-                persistRecord(TransferRecord(transferId, session.peer.deviceId, name, size, sent, "Transferring", System.currentTimeMillis()))
+                persistRecord(TransferRecord(transferId, session.peer.deviceId, name, size, sent, "Transferring", System.currentTimeMillis(), savedSourceUri))
                 onProgress(sent, size)
             }
         }
         writeFrame(out, "FILE_END".toByteArray()); out.flush()
         val result = String(readFrame(input), Charsets.UTF_8)
         require(result == digest) { "Receiver SHA-256 mismatch" }
-        persistRecord(TransferRecord(transferId, session.peer.deviceId, name, size, size, "Completed", System.currentTimeMillis()))
+        persistRecord(TransferRecord(transferId, session.peer.deviceId, name, size, size, "Completed", System.currentTimeMillis(), savedSourceUri))
         return digest
     }
 
