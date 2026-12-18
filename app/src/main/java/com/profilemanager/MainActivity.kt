@@ -671,7 +671,17 @@ private fun ProFileManagerApp() {
         }
     }
 
-    MaterialTheme(colorScheme = lightColorScheme(primary = Color(0xFF2475E8), secondary = Color(0xFF4C91F2), background = Color.White, surface = Color.White)) {
+    MaterialTheme(colorScheme = lightColorScheme(
+        primary = Color(0xFF2457D6),
+        onPrimary = Color.White,
+        secondary = Color(0xFF0F9D91),
+        background = Color(0xFFF4F7FB),
+        surface = Color.White,
+        surfaceVariant = Color(0xFFEDF2F8),
+        onSurface = Color(0xFF172033),
+        onSurfaceVariant = Color(0xFF64748B),
+        outline = Color(0xFFD8E0EB)
+    )) {
       ModalNavigationDrawer(
         drawerState = drawerState,
         drawerContent = {
@@ -704,25 +714,33 @@ private fun ProFileManagerApp() {
         }
       ) {
         Scaffold(
+            containerColor = MaterialTheme.colorScheme.background,
             topBar = {
                 val activeState = if (activePane == Pane.PHONE) phone else source
                 Column(Modifier.statusBarsPadding()) {
-                    Surface(color = Color(0xFF2475E8), shadowElevation = 2.dp) {
-                        Row(Modifier.fillMaxWidth().height(48.dp).padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                            IconButton(onClick = { scope.launch { drawerState.open() } }, modifier = Modifier.size(40.dp)) {
+                    Surface(color = MaterialTheme.colorScheme.primary, shadowElevation = 3.dp) {
+                        Row(Modifier.fillMaxWidth().height(56.dp).padding(horizontal = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                            IconButton(onClick = { scope.launch { drawerState.open() } }, modifier = Modifier.size(42.dp)) {
                                 Icon(Icons.Default.Menu, contentDescription = "Open navigation", tint = Color.White)
                             }
                             IconButton(onClick = {
                                 homeScreen = true; selectedTab = 0; categoryFilter = "All"
                                 search = ""; searchExpanded = false; preview = null
-                            }, modifier = Modifier.size(40.dp)) {
+                            }, modifier = Modifier.size(42.dp)) {
                                 Icon(Icons.Default.Home, contentDescription = "Home", tint = Color.White)
                             }
-                            Text(
-                                if (selectedTab == 3) "Pro Transfer" else if (selectedTab == 2) "Converter Center" else if (homeScreen) "Pro File Manager" else (activeState.stack.lastOrNull()?.name ?: if (activePane == Pane.PHONE) "Internal Storage" else "USB / SD"),
-                                modifier = Modifier.weight(1f), color = Color.White, maxLines = 1,
-                                overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleSmall
-                            )
+                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.Center) {
+                                Text(
+                                    if (selectedTab == 3) "Pro Transfer" else if (selectedTab == 2) "Converter Center" else if (selectedTab == 1) "Transfer Center" else "Pro File Manager",
+                                    color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                    style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold
+                                )
+                                Text(
+                                    if (selectedTab == 3) "Private device-to-device sharing" else if (selectedTab == 2) "File conversion tools" else if (selectedTab == 1) "Queue • Progress • History" else if (homeScreen) "Manage files and storage" else (activeState.stack.joinToString("  /  ") { it.name ?: "Folder" }.ifBlank { "Storage browser" }),
+                                    color = Color.White.copy(alpha = 0.78f), maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                    style = MaterialTheme.typography.labelSmall
+                                )
+                            }
                             if (!homeScreen && selectedTab == 0) {
                                 IconButton(onClick = {
                                     val current = activeState.stack.lastOrNull() ?: activeState.root
