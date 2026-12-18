@@ -43,22 +43,33 @@ fun ProTransferNetworkPanel() {
     val sourcePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         val active = session
         if (uri != null && active != null) {
+            runCatching {
+                context.contentResolver.takePersistableUriPermission(uri, android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            val sourceName = DocumentFile.fromSingleUri(context, uri)?.name ?: "file"
+            val sourceSize = DocumentFile.fromSingleUri(context, uri)?.length() ?: 0L
+            network.persistRecord(ProTransferNetwork.TransferRecord(transferId, active.peer.deviceId,
+                sourceName, sourceSize, 0L, "Queued", System.currentTimeMillis(), uri.toString()))
             busy = true; progress = 0; total = 0
             scope.launch {
                 try {
                     val hash = withContext(Dispatchers.IO) {
                         network.sendFile(active, uri, transferId) { done, size ->
                             val item = ProTransferNetwork.TransferRecord(transferId, active.peer.deviceId,
-                                DocumentFile.fromSingleUri(context, uri)?.name ?: "file", size, done, "Transferring", System.currentTimeMillis())
+                                DocumentFile.fromSingleUri(context, uri)?.name ?: "file", size, done, "Transferring", System.currentTimeMillis(), uri.toString())
                             network.persistRecord(item)
                             main.post { activeRecord = item; progress = done; total = size; status = "Encrypted send: $done / $size bytes" }
                         }
                     }
                     status = "Transfer complete • SHA-256 $hash"
+                    network.persistRecord(ProTransferNetwork.TransferRecord(transferId, active.peer.deviceId,
+                        sourceName, sourceSize, sourceSize, "Completed", System.currentTimeMillis(), uri.toString()))
                     activeRecord = null
                     transferId = UUID.randomUUID().toString()
                 } catch (t: Throwable) {
-                    activeRecord?.let { network.persistRecord(it.copy(state = "Paused", updatedAt = System.currentTimeMillis())) }
+                    activeRecord?.let { network.persistRecord(it.copy(state = "Paused", updatedAt = System.currentTimeMillis(), sourceUri = uri.toString())) }
+                    network.persistRecord(ProTransferNetwork.TransferRecord(transferId, active.peer.deviceId,
+                        sourceName, sourceSize, activeRecord?.transferred ?: 0L, "Paused", System.currentTimeMillis(), uri.toString()))
                     status = "Transfer paused/failed: ${t.message ?: "connection lost"}. Same transfer ID ကို ပြန်သုံးပြီး reconnect လုပ်နိုင်ပါတယ်။"
                 } finally {
                     busy = false; records = network.history()
@@ -178,12 +189,39 @@ fun ProTransferNetworkPanel() {
                 IconButton(onClick = { records = network.history() }) { Icon(Icons.Default.Refresh, "Refresh history") }
             }
             if (records.isEmpty()) Text("No transfers yet.", style = MaterialTheme.typography.bodySmall)
-            records.take(8).forEach { record ->
-                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text(record.fileName, style = MaterialTheme.typography.bodyMedium)
+            records.take(20).forEach { record ->
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(record.fileName, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
                     Text("${record.state} • ${record.transferred}/${record.bytes} bytes • ${record.peerId}",
                         style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    if (record.sourceUri != null && record.state in listOf("Paused", "Transferring", "Queued")) {
+                        TextButton(enabled = !busy && session?.peer?.deviceId == record.peerId, onClick = {
+                            val active = session ?: return@TextButton
+                            val uri = Uri.parse(record.sourceUri)
+                            busy = true; progress = record.transferred; total = record.bytes; activeRecord = record
+                            scope.launch {
+                                try {
+                                    val hash = withContext(Dispatchers.IO) {
+                                        network.sendFile(active, uri, record.id) { done, size ->
+                                            val updated = record.copy(bytes = size, transferred = done, state = "Transferring",
+                                                updatedAt = System.currentTimeMillis())
+                                            network.persistRecord(updated)
+                                            main.post { activeRecord = updated; progress = done; total = size }
+                                        }
+                                    }
+                                    network.persistRecord(record.copy(transferred = record.bytes, state = "Completed",
+                                        updatedAt = System.currentTimeMillis()))
+                                    status = "Resumed transfer complete • SHA-256 $hash"
+                                    activeRecord = null
+                                } catch (t: Throwable) {
+                                    network.persistRecord(record.copy(state = "Paused", updatedAt = System.currentTimeMillis()))
+                                    status = "Resume paused/failed: ${t.message ?: "connection lost"}"
+                                } finally { busy = false; records = network.history() }
+                            }
+                        }) { Icon(Icons.Default.PlayArrow, null); Spacer(Modifier.width(4.dp)); Text("Resume") }
+                    }
                 }
+                HorizontalDivider()
             }
         }
     }
