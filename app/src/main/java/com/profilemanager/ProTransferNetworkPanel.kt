@@ -62,6 +62,7 @@ fun ProTransferNetworkPanel() {
     var records by remember { mutableStateOf(network.history()) }
     var activeRecord by remember { mutableStateOf<ProTransferNetwork.TransferRecord?>(null) }
     var pickerOpen by remember { mutableStateOf(false) }
+    var pickerSelectingDestination by remember { mutableStateOf(false) }
     var pickerFolder by remember { mutableStateOf<DocumentFile?>(null) }
     var pickerRootUri by remember { mutableStateOf<String?>(null) }
     var pickerItems by remember { mutableStateOf<List<DocumentFile>>(emptyList()) }
@@ -119,17 +120,6 @@ fun ProTransferNetworkPanel() {
         }
     }
 
-    val destinationPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
-        if (uri != null) {
-            destination = uri
-            runCatching {
-                context.contentResolver.takePersistableUriPermission(uri,
-                    android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION or android.content.Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
-            }
-            status = "လက်ခံမည့် Folder ရွေးချယ်ပြီးပါပြီ။"
-        }
-    }
-
     val transferStoragePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
         if (uri != null) {
             runCatching {
@@ -152,7 +142,8 @@ fun ProTransferNetworkPanel() {
         }
     }
 
-    fun openInAppPicker() {
+    fun openInAppPicker(selectDestination: Boolean = false) {
+        pickerSelectingDestination = selectDestination
         val prefs = context.getSharedPreferences("file_manager_settings", android.content.Context.MODE_PRIVATE)
         val saved = prefs.getString("phone_tree_uri", null)
         val root = runCatching {
@@ -263,7 +254,18 @@ fun ProTransferNetworkPanel() {
                     }
                 }
             },
-            confirmButton = { TextButton(onClick = { pickerOpen = false }) { Text("Cancel") } }
+            confirmButton = {
+                if (pickerSelectingDestination) {
+                    TextButton(onClick = {
+                        pickerFolder?.let { folder ->
+                            destination = folder.uri
+                            status = "လက်ခံမည့် Folder ကို App အတွင်းမှ ရွေးချယ်ပြီးပါပြီ။"
+                        }
+                        pickerOpen = false
+                    }) { Text("Use this folder") }
+                } else TextButton(onClick = { pickerOpen = false }) { Text("Cancel") }
+            },
+            dismissButton = { if (pickerSelectingDestination) TextButton(onClick = { pickerOpen = false }) { Text("Cancel") } }
         )
     }
 
@@ -427,9 +429,9 @@ fun ProTransferNetworkPanel() {
                         }, modifier = Modifier.fillMaxWidth()) {
                             Icon(Icons.Default.Wifi, null); Spacer(Modifier.width(7.dp)); Text(if (hosting) "Receiver is running" else "Start receiving")
                         }
-                        OutlinedButton(onClick = { destinationPicker.launch(null) }, modifier = Modifier.fillMaxWidth()) {
+                        OutlinedButton(onClick = { openInAppPicker(selectDestination = true) }, modifier = Modifier.fillMaxWidth()) {
                             Icon(Icons.Default.FolderOpen, null); Spacer(Modifier.width(7.dp))
-                            Text(if (destination == null) "Choose destination folder" else "Change destination folder")
+                            Text(if (destination == null) "Choose destination folder in app" else "Change destination folder")
                         }
                         Text(if (destination == null) "Destination မရွေးရသေးပါ" else "Destination folder ready",
                             style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)

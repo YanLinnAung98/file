@@ -16,8 +16,7 @@ import android.os.Environment
 import android.os.ParcelFileDescriptor
 import android.provider.MediaStore
 import android.provider.OpenableColumns
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
+import androidx.documentfile.provider.DocumentFile
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.util.UnstableApi
@@ -29,6 +28,8 @@ import androidx.media3.transformer.Composition
 import androidx.media3.transformer.ExportResult
 import androidx.media3.transformer.ExportException
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -296,46 +297,161 @@ internal fun ConverterCenter(modifier: Modifier = Modifier, initialCategory: Str
         }
     }
 
-    fun retainReadPermission(uri: Uri) {
-        runCatching { context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) }
+    var converterPickerOpen by remember { mutableStateOf(false) }
+    var converterPickerCategory by remember { mutableStateOf("image") }
+    var converterPickerMultiple by remember { mutableStateOf(false) }
+    var converterPickerFolder by remember { mutableStateOf<DocumentFile?>(null) }
+    var converterPickerRoot by remember { mutableStateOf<DocumentFile?>(null) }
+    var converterPickerItems by remember { mutableStateOf<List<DocumentFile>>(emptyList()) }
+    var converterPickerSelected by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var converterPickerLoading by remember { mutableStateOf(false) }
+
+    fun openConverterPicker(category: String, multiple: Boolean = false) {
+        converterPickerCategory = category
+        converterPickerMultiple = multiple
+        converterPickerSelected = emptySet()
+        val savedTree = context.getSharedPreferences("file_manager_settings", Context.MODE_PRIVATE)
+            .getString("phone_tree_uri", null)
+        val root = runCatching {
+            if (!savedTree.isNullOrBlank()) DocumentFile.fromTreeUri(context, Uri.parse(savedTree))
+            else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && Environment.isExternalStorageManager())
+                DocumentFile.fromFile(Environment.getExternalStorageDirectory())
+            else DocumentFile.fromFile(context.getExternalFilesDir(null) ?: context.filesDir)
+        }.getOrNull()
+        if (root == null || !root.exists() || !root.isDirectory) {
+            status = "Storage folder ကို မဖွင့်နိုင်ပါ။ File Manager ထဲတွင် Storage access ကို ခွင့်ပြုပြီး ပြန်ကြိုးစားပါ။"
+            return
+        }
+        converterPickerRoot = root
+        converterPickerFolder = root
+        converterPickerOpen = true
     }
-    val imagePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        imageUri = uri
-        imageName = uri?.let { converterDisplayName(context, it) }
-        if (uri != null) {
-            retainReadPermission(uri)
-            status = "Image ready: ${imageName ?: "Selected image"}. Choose an output format."
+
+    fun applyConverterPickerSelection(uris: List<Uri>) {
+        when (converterPickerCategory) {
+            "image" -> {
+                imageUri = uris.firstOrNull()
+                imageName = imageUri?.let { converterDisplayName(context, it) }
+                if (imageUri != null) status = "Image ready: ${imageName ?: "Selected image"}. Choose an output format."
+            }
+            "images" -> {
+                batchImages = uris
+                batchImageNames = uris.map { converterDisplayName(context, it) }
+                if (uris.isNotEmpty()) status = "${uris.size} images selected and ready for a multi-page PDF."
+            }
+            "pdf" -> {
+                pdfUri = uris.firstOrNull()
+                pdfName = pdfUri?.let { converterDisplayName(context, it) }
+                if (pdfUri != null) status = "PDF ready: ${pdfName ?: "Selected PDF"}. Choose an export task."
+            }
+            "pdfs" -> {
+                batchPdfUris = uris
+                batchPdfNames = uris.map { converterDisplayName(context, it) }
+                if (uris.isNotEmpty()) status = "${uris.size} PDF files selected for merging."
+            }
+            "audio" -> {
+                audioUri = uris.firstOrNull()
+                audioName = audioUri?.let { converterDisplayName(context, it) }
+                if (audioUri != null) status = "Audio ready: " + (audioName ?: "Selected audio")
+            }
+            "video" -> {
+                videoUri = uris.firstOrNull()
+                videoName = videoUri?.let { converterDisplayName(context, it) }
+                if (videoUri != null) status = "Video ready: " + (videoName ?: "Selected video")
+            }
+        }
+        converterPickerOpen = false
+    }
+
+    LaunchedEffect(converterPickerOpen, converterPickerFolder?.uri) {
+        if (converterPickerOpen) {
+            val folder = converterPickerFolder ?: return@LaunchedEffect
+            converterPickerLoading = true
+            converterPickerItems = withContext(Dispatchers.IO) {
+                runCatching { folder.listFiles().filter { doc ->
+                    doc.isDirectory || run {
+                        val name = doc.name.orEmpty().lowercase()
+                        val mime = doc.type.orEmpty().lowercase()
+                        when (converterPickerCategory) {
+                            "image", "images" -> mime.startsWith("image/") || name.substringAfterLast('.', "") in setOf("jpg","jpeg","png","gif","webp","bmp","heic")
+                            "pdf", "pdfs" -> mime == "application/pdf" || name.endsWith(".pdf")
+                            "audio" -> mime.startsWith("audio/") || name.substringAfterLast('.', "") in setOf("mp3","wav","aac","m4a","flac","ogg","opus")
+                            "video" -> mime.startsWith("video/") || name.substringAfterLast('.', "") in setOf("mp4","mkv","mov","avi","webm","3gp")
+                            else -> true
+                        }
+                    }
+                }.sortedWith(compareBy<DocumentFile> { !it.isDirectory }.thenBy { it.name?.lowercase().orEmpty() }) }.getOrDefault(emptyList())
+            }
+            converterPickerLoading = false
         }
     }
-    val batchPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
-        batchImages = uris
-        uris.forEach { retainReadPermission(it) }
-        batchImageNames = uris.map { converterDisplayName(context, it) }
-        if (uris.isNotEmpty()) status = "${uris.size} images selected and ready for a multi-page PDF."
-    }
-    val pdfPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        pdfUri = uri
-        pdfName = uri?.let { converterDisplayName(context, it) }
-        if (uri != null) {
-            retainReadPermission(uri)
-            status = "PDF ready: ${pdfName ?: "Selected PDF"}. Choose an export task."
-        }
-    }
-    val batchPdfPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
-        batchPdfUris = uris
-        uris.forEach { retainReadPermission(it) }
-        batchPdfNames = uris.map { converterDisplayName(context, it) }
-        if (uris.isNotEmpty()) status = "${uris.size} PDF files selected for merging."
-    }
-    val audioPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        audioUri = uri
-        audioName = uri?.let { converterDisplayName(context, it) }
-        if (uri != null) { retainReadPermission(uri); status = "Audio ready: " + (audioName ?: "Selected audio") }
-    }
-    val videoPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        videoUri = uri
-        videoName = uri?.let { converterDisplayName(context, it) }
-        if (uri != null) { retainReadPermission(uri); status = "Video ready: " + (videoName ?: "Selected video") }
+
+    if (converterPickerOpen) {
+        AlertDialog(
+            onDismissRequest = { converterPickerOpen = false },
+            title = {
+                Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                    Text("Choose inside Pro File Manager")
+                    Text(converterPickerFolder?.name ?: "Phone Storage", style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+                }
+            },
+            text = {
+                Column(Modifier.fillMaxWidth().heightIn(max = 440.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        TextButton(enabled = converterPickerFolder?.uri != converterPickerRoot?.uri,
+                            onClick = { converterPickerFolder = converterPickerFolder?.parentFile }) {
+                            Text("↑ Up")
+                        }
+                        Spacer(Modifier.weight(1f))
+                        Text("${converterPickerSelected.size} selected", style = MaterialTheme.typography.labelSmall)
+                    }
+                    HorizontalDivider()
+                    if (converterPickerLoading) {
+                        Box(Modifier.fillMaxWidth().height(180.dp), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
+                    } else if (converterPickerItems.isEmpty()) {
+                        Box(Modifier.fillMaxWidth().height(150.dp), contentAlignment = Alignment.Center) { Text("No matching files or folders here.") }
+                    } else {
+                        LazyColumn(Modifier.fillMaxWidth().heightIn(max = 330.dp)) {
+                            items(converterPickerItems, key = { it.uri.toString() }) { doc ->
+                                val uri = doc.uri.toString()
+                                val selected = uri in converterPickerSelected
+                                Row(
+                                    Modifier.fillMaxWidth().clickable {
+                                        if (doc.isDirectory) converterPickerFolder = doc
+                                        else if (converterPickerMultiple) converterPickerSelected =
+                                            if (selected) converterPickerSelected - uri else converterPickerSelected + uri
+                                        else applyConverterPickerSelection(listOf(doc.uri))
+                                    }.padding(vertical = 9.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Icon(if (doc.isDirectory) Icons.Default.Folder else when (converterPickerCategory) {
+                                        "image", "images" -> Icons.Default.Image
+                                        "pdf", "pdfs" -> Icons.Default.PictureAsPdf
+                                        "audio" -> Icons.Default.AudioFile
+                                        else -> Icons.Default.Movie
+                                    }, null, tint = MaterialTheme.colorScheme.primary)
+                                    Spacer(Modifier.width(10.dp))
+                                    Text(doc.name ?: "Unnamed", modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    if (doc.isDirectory) Icon(Icons.Default.ChevronRight, null)
+                                    else if (converterPickerMultiple) Checkbox(checked = selected, onCheckedChange = {
+                                        converterPickerSelected = if (it) converterPickerSelected + uri else converterPickerSelected - uri
+                                    })
+                                }
+                                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                if (converterPickerMultiple) TextButton(onClick = {
+                    val selectedUris = converterPickerItems.filter { it.uri.toString() in converterPickerSelected }.map { it.uri }
+                    applyConverterPickerSelection(selectedUris)
+                }) { Text("Use selected") }
+            },
+            dismissButton = { TextButton(onClick = { converterPickerOpen = false }) { Text("Cancel") } }
+        )
     }
 
     Column(
@@ -398,7 +514,7 @@ internal fun ConverterCenter(modifier: Modifier = Modifier, initialCategory: Str
                 }
                 if (imageUri == null) Text("Choose an image to convert between JPEG, PNG and WEBP, resize it, or create a PDF.", style = MaterialTheme.typography.bodySmall)
                 else SelectedConverterFile(imageName ?: "Selected image", "IMAGE • ${converterFileSize(context, imageUri!!)}", onRemove = { imageUri = null; imageName = null })
-                OutlinedButton(onClick = { imagePicker.launch(arrayOf("image/*")) }, enabled = !working, modifier = Modifier.fillMaxWidth()) { Text(if (imageUri == null) "＋ Add Image" else "Replace Image") }
+                OutlinedButton(onClick = { openConverterPicker("image") }, enabled = !working, modifier = Modifier.fillMaxWidth()) { Text(if (imageUri == null) "＋ Add Image" else "Replace Image") }
                 Text("Maximum output dimension", style = MaterialTheme.typography.labelMedium)
                 SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
                     listOf(3000 to "Original", 2048 to "2K", 1600 to "1600", 1200 to "1200").forEachIndexed { index, option ->
@@ -429,7 +545,7 @@ internal fun ConverterCenter(modifier: Modifier = Modifier, initialCategory: Str
                 HorizontalDivider()
                 Text("Batch conversion", style = MaterialTheme.typography.titleSmall)
                 Text(if (batchImages.isEmpty()) "Select multiple images and combine them into one PDF." else "${batchImages.size} images ready: ${batchImageNames.take(3).joinToString(", ")}${if (batchImages.size > 3) " +${batchImages.size - 3} more" else ""}", style = MaterialTheme.typography.bodySmall)
-                OutlinedButton(onClick = { batchPicker.launch(arrayOf("image/*")) }, enabled = !working, modifier = Modifier.fillMaxWidth()) { Text("＋ Add Multiple Images") }
+                OutlinedButton(onClick = { openConverterPicker("images", multiple = true) }, enabled = !working, modifier = Modifier.fillMaxWidth()) { Text("＋ Add Multiple Images") }
                 Button(onClick = { exportBatchImagesInternally(imageFormat) }, enabled = batchImages.isNotEmpty() && !working, modifier = Modifier.fillMaxWidth()) { Text("Convert All to $imageFormat") }
                 OutlinedButton(onClick = { exportBatchPdfInternally() }, enabled = batchImages.isNotEmpty() && !working, modifier = Modifier.fillMaxWidth()) { Text("Combine Images into PDF") }
             }
@@ -443,7 +559,7 @@ internal fun ConverterCenter(modifier: Modifier = Modifier, initialCategory: Str
                 }
                 if (pdfUri == null) Text("Extract PDF pages as images, or merge several PDF documents.", style = MaterialTheme.typography.bodySmall)
                 else SelectedConverterFile(pdfName ?: "Selected PDF", "PDF • ${converterFileSize(context, pdfUri!!)}", onRemove = { pdfUri = null; pdfName = null })
-                OutlinedButton(onClick = { pdfPicker.launch(arrayOf("application/pdf")) }, enabled = !working, modifier = Modifier.fillMaxWidth()) { Text(if (pdfUri == null) "＋ Add PDF" else "Replace PDF") }
+                OutlinedButton(onClick = { openConverterPicker("pdf") }, enabled = !working, modifier = Modifier.fillMaxWidth()) { Text(if (pdfUri == null) "＋ Add PDF" else "Replace PDF") }
                 Button(onClick = {
                     val source = pdfUri ?: return@Button
                     runConversion("PDF page export") {
@@ -470,7 +586,7 @@ internal fun ConverterCenter(modifier: Modifier = Modifier, initialCategory: Str
                 HorizontalDivider()
                 Text("Merge PDF documents", style = MaterialTheme.typography.titleSmall)
                 Text(if (batchPdfUris.isEmpty()) "Select 2 or more PDF files to combine them in order." else "${batchPdfUris.size} PDFs ready: ${batchPdfNames.take(2).joinToString(", ")}${if (batchPdfUris.size > 2) " +${batchPdfUris.size - 2} more" else ""}", style = MaterialTheme.typography.bodySmall)
-                OutlinedButton(onClick = { batchPdfPicker.launch(arrayOf("application/pdf")) }, enabled = !working, modifier = Modifier.fillMaxWidth()) { Text("＋ Select PDFs to Merge") }
+                OutlinedButton(onClick = { openConverterPicker("pdfs", multiple = true) }, enabled = !working, modifier = Modifier.fillMaxWidth()) { Text("＋ Select PDFs to Merge") }
                 Button(onClick = { runConversion("Merge PDFs") { mergePdfDocuments(context, batchPdfUris) } }, enabled = batchPdfUris.size >= 2 && !working, modifier = Modifier.fillMaxWidth()) { Text("Merge & Export PDFs") }
             }
         }
@@ -486,7 +602,7 @@ internal fun ConverterCenter(modifier: Modifier = Modifier, initialCategory: Str
                 Text("Convert supported audio files to AAC audio in an M4A container. Input support depends on Android's installed media decoders.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 if (audioUri == null) Text("No audio file selected.", style = MaterialTheme.typography.bodySmall)
                 else SelectedConverterFile(audioName ?: "Selected audio", "AUDIO • " + converterFileSize(context, audioUri!!), onRemove = { audioUri = null; audioName = null })
-                OutlinedButton(onClick = { audioPicker.launch(arrayOf("audio/*")) }, enabled = !working, modifier = Modifier.fillMaxWidth()) { Text(if (audioUri == null) "＋ Add Audio File" else "Replace Audio File") }
+                OutlinedButton(onClick = { openConverterPicker("audio") }, enabled = !working, modifier = Modifier.fillMaxWidth()) { Text(if (audioUri == null) "＋ Add Audio File" else "Replace Audio File") }
                 Button(onClick = { audioUri?.let { startMediaConversion(context, scope, it, "audio", 1080, { working = it }, { status = it }, { exports = loadConverterExports(context) }, { activeTransformer = it }, { mediaProgress = it }, { activeMediaCancel = it }) } }, enabled = audioUri != null && !working, modifier = Modifier.fillMaxWidth()) { Text("Convert to AAC / M4A") }
             }
         }
@@ -502,7 +618,7 @@ internal fun ConverterCenter(modifier: Modifier = Modifier, initialCategory: Str
                 Text("Transcode supported video files to H.264 MP4 with AAC audio where available. Hardware codec availability and source compatibility vary by device.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 if (videoUri == null) Text("No video file selected.", style = MaterialTheme.typography.bodySmall)
                 else SelectedConverterFile(videoName ?: "Selected video", "VIDEO • " + converterFileSize(context, videoUri!!), onRemove = { videoUri = null; videoName = null })
-                OutlinedButton(onClick = { videoPicker.launch(arrayOf("video/*")) }, enabled = !working, modifier = Modifier.fillMaxWidth()) { Text(if (videoUri == null) "＋ Add Video File" else "Replace Video File") }
+                OutlinedButton(onClick = { openConverterPicker("video") }, enabled = !working, modifier = Modifier.fillMaxWidth()) { Text(if (videoUri == null) "＋ Add Video File" else "Replace Video File") }
                 Text("Maximum output resolution", style = MaterialTheme.typography.labelMedium)
                 SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
                     listOf(1080, 720, 480).forEachIndexed { index, size ->
