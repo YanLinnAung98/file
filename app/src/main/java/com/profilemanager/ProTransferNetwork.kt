@@ -1,0 +1,416 @@
+package com.profilemanager
+
+import android.content.Context
+import android.net.nsd.NsdManager
+import android.net.nsd.NsdServiceInfo
+import android.util.Base64
+import android.net.Uri
+import androidx.documentfile.provider.DocumentFile
+import java.io.BufferedInputStream
+import java.io.BufferedOutputStream
+import java.io.DataInputStream
+import java.io.DataOutputStream
+import java.io.File
+import java.io.FileInputStream
+import java.io.FileOutputStream
+import java.net.ServerSocket
+import java.net.Socket
+import java.security.MessageDigest
+import java.security.PublicKey
+import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
+import javax.crypto.SecretKey
+import org.json.JSONObject
+
+/**
+ * Same-LAN Pro Transfer transport. Discovery uses Android NSD; the TCP protocol
+ * authenticates both peers before deriving a session key or accepting file data.
+ * This class deliberately has no cloud/server dependency.
+ */
+class ProTransferNetwork(private val context: Context) {
+    data class Peer(val serviceName: String, val host: String, val port: Int, val deviceId: String)
+    data class Session(val socket: Socket, val key: SecretKey, val peer: Peer)
+    data class TransferRecord(
+        val id: String, val peerId: String, val fileName: String, val bytes: Long,
+        val transferred: Long, val state: String, val updatedAt: Long
+    )
+
+    companion object {
+        const val SERVICE_TYPE = "_protransfer._tcp."
+        const val CHUNK_SIZE = 256 * 1024
+        private const val MAX_FRAME = 1024 * 1024
+        private const val PREFS = "pro_transfer_history"
+    }
+
+    private val nsd = context.getSystemService(Context.NSD_SERVICE) as NsdManager
+    private val sockets = ConcurrentHashMap<String, Socket>()
+    @Volatile private var discoveryListener: NsdManager.DiscoveryListener? = null
+    @Volatile private var registrationListener: NsdManager.RegistrationListener? = null
+    @Volatile private var server: ServerSocket? = null
+
+    fun discover(onPeer: (Peer) -> Unit, onError: (String) -> Unit = {}) {
+        stopDiscovery()
+        val listener = object : NsdManager.DiscoveryListener {
+            override fun onDiscoveryStarted(serviceType: String) {}
+            override fun onServiceFound(info: NsdServiceInfo) {
+                if (info.serviceType.trimEnd('.') != SERVICE_TYPE.trimEnd('.')) return
+                nsd.resolveService(info, object : NsdManager.ResolveListener {
+                    override fun onResolveFailed(serviceInfo: NsdServiceInfo, errorCode: Int) {
+                        onError("Peer resolve failed: $errorCode")
+                    }
+                    override fun onServiceResolved(serviceInfo: NsdServiceInfo) {
+                        val host = serviceInfo.host?.hostAddress ?: return
+                        val id = serviceInfo.serviceName.substringAfterLast('-')
+                        onPeer(Peer(serviceInfo.serviceName, host, serviceInfo.port, id))
+                    }
+                })
+            }
+            override fun onServiceLost(serviceInfo: NsdServiceInfo) {}
+            override fun onDiscoveryStopped(serviceType: String) {}
+            override fun onStartDiscoveryFailed(serviceType: String, errorCode: Int) {
+                onError("Discovery start failed: $errorCode")
+                runCatching { nsd.stopServiceDiscovery(this) }
+            }
+            override fun onStopDiscoveryFailed(serviceType: String, errorCode: Int) {
+                runCatching { nsd.stopServiceDiscovery(this) }
+            }
+        }
+        discoveryListener = listener
+        nsd.discoverServices(SERVICE_TYPE, NsdManager.PROTOCOL_DNS_SD, listener)
+    }
+
+    fun stopDiscovery() {
+        discoveryListener?.let { runCatching { nsd.stopServiceDiscovery(it) } }
+        discoveryListener = null
+    }
+
+    /** Starts a local TCP receiver and advertises it through multicast DNS. */
+    fun startHosting(onAuthenticated: (Session) -> Unit, onError: (String) -> Unit = {}) {
+        stopHosting()
+        Thread({
+            try {
+                val listener = ServerSocket(0)
+                server = listener
+                val info = NsdServiceInfo().apply {
+                    serviceName = "ProTransfer-${TransferIdentityStore.deviceId(context)}"
+                    serviceType = SERVICE_TYPE
+                    port = listener.localPort
+                }
+                val registration = object : NsdManager.RegistrationListener {
+                    override fun onServiceRegistered(serviceInfo: NsdServiceInfo) {}
+                    override fun onRegistrationFailed(serviceInfo: NsdServiceInfo, errorCode: Int) {
+                        onError("Local service registration failed: $errorCode")
+                    }
+                    override fun onServiceUnregistered(serviceInfo: NsdServiceInfo) {}
+                    override fun onUnregistrationFailed(serviceInfo: NsdServiceInfo, errorCode: Int) {}
+                }
+                registrationListener = registration
+                nsd.registerService(info, NsdManager.PROTOCOL_DNS_SD, registration)
+                while (!listener.isClosed) {
+                    val socket = listener.accept()
+                    Thread({
+                        try {
+                            socket.soTimeout = 30_000
+                            val key = serverHandshake(socket)
+                            val peer = Peer("Trusted device", socket.inetAddress.hostAddress ?: "", socket.port, "trusted")
+                            onAuthenticated(Session(socket, key, peer))
+                        } catch (t: Throwable) {
+                            runCatching { socket.close() }
+                            onError("Secure connection rejected: ${t.message ?: "authentication failed"}")
+                        }
+                    }, "ProTransfer-peer-auth").start()
+                }
+            } catch (t: Throwable) {
+                if (server?.isClosed != true) onError("Local receiver failed: ${t.message ?: "unknown error"}")
+            }
+        }, "ProTransfer-listener").start()
+    }
+
+    fun stopHosting() {
+        server?.let { runCatching { it.close() } }
+        server = null
+        registrationListener?.let { runCatching { nsd.unregisterService(it) } }
+        registrationListener = null
+        sockets.values.forEach { runCatching { it.close() } }
+        sockets.clear()
+    }
+
+    fun connect(peer: Peer): Session {
+        val socket = Socket(peer.host, peer.port).apply { soTimeout = 30_000; tcpNoDelay = true }
+        return try {
+            val key = clientHandshake(socket)
+            Session(socket, key, peer)
+        } catch (t: Throwable) {
+            runCatching { socket.close() }
+            throw t
+        }
+    }
+
+    private data class Hello(
+        val deviceId: String, val fingerprint: String, val identity: ByteArray,
+        val ephemeral: ByteArray, val nonce: ByteArray
+    )
+
+    private fun ownHello(): Pair<Hello, java.security.KeyPair> {
+        val identity = TransferIdentityStore.publicKeyEncoded()
+        val ephemeral = ProTransferCrypto.newEphemeralKeyPair()
+        val hello = Hello(
+            TransferIdentityStore.deviceId(context),
+            TransferIdentityStore.fingerprint(context),
+            identity,
+            ephemeral.public.encoded,
+            ByteArray(32).also { java.security.SecureRandom().nextBytes(it) }
+        )
+        return hello to ephemeral
+    }
+
+    private fun writeHello(out: DataOutputStream, hello: Hello) {
+        val json = JSONObject()
+            .put("deviceId", hello.deviceId)
+            .put("fingerprint", hello.fingerprint)
+            .put("identity", b64(hello.identity))
+            .put("ephemeral", b64(hello.ephemeral))
+            .put("nonce", b64(hello.nonce))
+            .toString().toByteArray(Charsets.UTF_8)
+        writeFrame(out, json)
+    }
+
+    private fun readHello(input: DataInputStream): Hello {
+        val json = JSONObject(String(readFrame(input), Charsets.UTF_8))
+        val identity = unb64(json.getString("identity"))
+        val fingerprint = MessageDigest.getInstance("SHA-256").digest(identity).hex()
+        require(fingerprint == json.getString("fingerprint")) { "Peer identity fingerprint mismatch" }
+        require(json.getString("deviceId") == fingerprint.take(12)) { "Peer device ID mismatch" }
+        return Hello(json.getString("deviceId"), fingerprint, identity,
+            unb64(json.getString("ephemeral")), unb64(json.getString("nonce")))
+    }
+
+    private fun transcript(initiator: Hello, responder: Hello): ByteArray {
+        val out = java.io.ByteArrayOutputStream()
+        DataOutputStream(out).use { data ->
+            data.writeUTF("ProTransfer/v1/authenticated-handshake")
+            listOf(initiator, responder).forEach {
+                listOf(it.deviceId.toByteArray(), it.identity, it.ephemeral, it.nonce).forEach { part ->
+                    data.writeInt(part.size); data.write(part)
+                }
+            }
+        }
+        return out.toByteArray()
+    }
+
+    private fun trustedKey(hello: Hello): PublicKey {
+        val trusted = TransferIdentityStore.trusted(context)
+            .firstOrNull { it.fingerprint == hello.fingerprint && it.id == hello.deviceId }
+            ?: throw SecurityException("Device is not trusted. Pair and compare its fingerprint first.")
+        require(trusted.publicKey == Base64.encodeToString(hello.identity, Base64.NO_WRAP)) {
+            "Trusted identity key changed"
+        }
+        return ProTransferCrypto.decodeEcPublicKey(hello.identity)
+    }
+
+    private fun clientHandshake(socket: Socket): SecretKey {
+        val input = DataInputStream(BufferedInputStream(socket.getInputStream()))
+        val out = DataOutputStream(BufferedOutputStream(socket.getOutputStream()))
+        val (local, ephemeral) = ownHello()
+        writeHello(out, local); out.flush()
+        val remote = readHello(input)
+        val trusted = trustedKey(remote)
+        val transcript = transcript(local, remote)
+        val remoteSignature = readFrame(input)
+        require(ProTransferCrypto.verifyTranscript(transcript, remoteSignature, trusted)) {
+            "Receiver identity signature is invalid"
+        }
+        writeFrame(out, TransferIdentityStore.signChallenge(transcript)); out.flush()
+        require(String(readFrame(input), Charsets.UTF_8) == "AUTH_OK") { "Peer rejected authentication" }
+        return ProTransferCrypto.deriveSessionKey(ephemeral.private,
+            ProTransferCrypto.decodeEcPublicKey(remote.ephemeral), ProTransferCrypto.sha256(transcript))
+    }
+
+    private fun serverHandshake(socket: Socket): SecretKey {
+        val input = DataInputStream(BufferedInputStream(socket.getInputStream()))
+        val out = DataOutputStream(BufferedOutputStream(socket.getOutputStream()))
+        val remote = readHello(input)
+        val trusted = trustedKey(remote)
+        val (local, ephemeral) = ownHello()
+        val transcript = transcript(remote, local)
+        writeHello(out, local)
+        writeFrame(out, TransferIdentityStore.signChallenge(transcript))
+        out.flush()
+        val remoteSignature = readFrame(input)
+        require(ProTransferCrypto.verifyTranscript(transcript, remoteSignature, trusted)) {
+            "Sender identity signature is invalid"
+        }
+        writeFrame(out, "AUTH_OK".toByteArray(Charsets.UTF_8)); out.flush()
+        return ProTransferCrypto.deriveSessionKey(ephemeral.private,
+            ProTransferCrypto.decodeEcPublicKey(remote.ephemeral), ProTransferCrypto.sha256(transcript))
+    }
+
+    /**
+     * Sends a file as independently authenticated AES-GCM chunks. A receiver
+     * resumes from its existing .part file length; no complete file is buffered.
+     */
+    fun sendFile(session: Session, source: Uri, transferId: String = UUID.randomUUID().toString(),
+                 onProgress: (Long, Long) -> Unit = {}): String {
+        val resolver = context.contentResolver
+        val name = DocumentFile.fromSingleUri(context, source)?.name ?: "received-file"
+        val size = resolver.openAssetFileDescriptor(source, "r")?.use { it.length } ?: -1L
+        require(size >= 0) { "Source size is unavailable" }
+        val digest = resolver.openInputStream(source)!!.use { stream ->
+            val md = MessageDigest.getInstance("SHA-256")
+            val buffer = ByteArray(CHUNK_SIZE)
+            while (true) { val n = stream.read(buffer); if (n < 0) break; md.update(buffer, 0, n) }
+            md.digest().hex()
+        }
+        val input = DataInputStream(BufferedInputStream(session.socket.getInputStream()))
+        val out = DataOutputStream(BufferedOutputStream(session.socket.getOutputStream()))
+        writeFrame(out, JSONObject().put("id", transferId).put("name", safeName(name))
+            .put("size", size).put("sha256", digest).toString().toByteArray())
+        out.flush()
+        val offset = input.readLong()
+        require(offset in 0..size) { "Invalid resume offset" }
+        resolver.openInputStream(source)!!.use { file ->
+            skipFully(file, offset)
+            var sent = offset
+            var index = offset / CHUNK_SIZE
+            val buffer = ByteArray(CHUNK_SIZE)
+            while (sent < size) {
+                val wanted = minOf(buffer.size.toLong(), size - sent).toInt()
+                var count = 0
+                while (count < wanted) {
+                    val n = file.read(buffer, count, wanted - count)
+                    if (n < 0) throw java.io.EOFException("Source changed during transfer")
+                    count += n
+                }
+                val aad = chunkAad(transferId, index, sent, count)
+                val sealed = ProTransferCrypto.seal(buffer.copyOf(count), session.key, aad)
+                out.writeLong(index); out.writeLong(sent); out.writeInt(count)
+                writeFrame(out, sealed.nonce); writeFrame(out, sealed.ciphertext); out.flush()
+                sent += count; index++
+                onProgress(sent, size)
+            }
+        }
+        writeFrame(out, "FILE_END".toByteArray()); out.flush()
+        val result = String(readFrame(input), Charsets.UTF_8)
+        require(result == digest) { "Receiver SHA-256 mismatch" }
+        saveRecord(TransferRecord(transferId, session.peer.deviceId, name, size, size, "Completed", System.currentTimeMillis()))
+        return digest
+    }
+
+    /** Writes into a caller-selected app-private destination directory; .part survives disconnect for resume. */
+    fun receiveFile(session: Session, destinationDirectory: File,
+                    onProgress: (Long, Long) -> Unit = {}): TransferRecord {
+        require(destinationDirectory.exists() || destinationDirectory.mkdirs()) { "Cannot create destination folder" }
+        val input = DataInputStream(BufferedInputStream(session.socket.getInputStream()))
+        val out = DataOutputStream(BufferedOutputStream(session.socket.getOutputStream()))
+        val meta = JSONObject(String(readFrame(input), Charsets.UTF_8))
+        val id = meta.getString("id")
+        val name = safeName(meta.getString("name"))
+        val size = meta.getLong("size")
+        val expectedHash = meta.getString("sha256")
+        require(size >= 0 && size <= Long.MAX_VALUE - 1) { "Invalid file size" }
+        val part = File(destinationDirectory, ".$id.part")
+        val finalFile = File(destinationDirectory, name)
+        require(!finalFile.exists()) { "Destination already exists; overwrite is not allowed" }
+        val offset = if (part.exists()) part.length() else 0L
+        require(offset <= size) { "Partial file is larger than source" }
+        out.writeLong(offset); out.flush()
+        RandomAccessFileOutput(part, offset).use { file ->
+            var received = offset
+            var index = offset / CHUNK_SIZE
+            while (received < size) {
+                val remoteIndex = input.readLong()
+                val remoteOffset = input.readLong()
+                val plainSize = input.readInt()
+                require(remoteIndex == index && remoteOffset == received && plainSize in 1..CHUNK_SIZE &&
+                    plainSize.toLong() <= size - received) { "Invalid chunk sequence" }
+                val nonce = readFrame(input)
+                val ciphertext = readFrame(input)
+                val plain = ProTransferCrypto.open(ProTransferCrypto.SealedMessage(nonce, ciphertext),
+                    session.key, chunkAad(id, index, received, plainSize))
+                require(plain.size == plainSize) { "Chunk length mismatch" }
+                file.write(plain)
+                received += plain.size; index++
+                onProgress(received, size)
+            }
+            require(String(readFrame(input), Charsets.UTF_8) == "FILE_END") { "Transfer ended unexpectedly" }
+            file.sync()
+        }
+        val actualHash = FileInputStream(part).use { stream ->
+            val md = MessageDigest.getInstance("SHA-256")
+            val buffer = ByteArray(CHUNK_SIZE)
+            while (true) { val n = stream.read(buffer); if (n < 0) break; md.update(buffer, 0, n) }
+            md.digest().hex()
+        }
+        require(actualHash == expectedHash) { "File integrity check failed" }
+        check(part.renameTo(finalFile)) { "Could not finalize received file" }
+        writeFrame(out, actualHash.toByteArray()); out.flush()
+        return TransferRecord(id, session.peer.deviceId, name, size, size, "Completed", System.currentTimeMillis())
+            .also(::saveRecord)
+    }
+
+    fun pause(session: Session, record: TransferRecord) {
+        runCatching { session.socket.close() }
+        saveRecord(record.copy(state = "Paused", updatedAt = System.currentTimeMillis()))
+    }
+
+    fun history(): List<TransferRecord> {
+        val raw = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString("records", "[]") ?: "[]"
+        return runCatching {
+            val arr = org.json.JSONArray(raw)
+            (0 until arr.length()).map { i -> arr.getJSONObject(i).let {
+                TransferRecord(it.getString("id"), it.getString("peerId"), it.getString("fileName"),
+                    it.getLong("bytes"), it.getLong("transferred"), it.getString("state"), it.getLong("updatedAt"))
+            } }.sortedByDescending { it.updatedAt }
+        }.getOrDefault(emptyList())
+    }
+
+    private fun saveRecord(record: TransferRecord) {
+        val all = (history().filterNot { it.id == record.id } + record).take(100)
+        val arr = org.json.JSONArray()
+        all.forEach { arr.put(JSONObject().put("id", it.id).put("peerId", it.peerId)
+            .put("fileName", it.fileName).put("bytes", it.bytes).put("transferred", it.transferred)
+            .put("state", it.state).put("updatedAt", it.updatedAt)) }
+        check(context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString("records", arr.toString()).commit()) {
+            "Could not persist transfer history"
+        }
+    }
+
+    private fun chunkAad(id: String, index: Long, offset: Long, length: Int) =
+        "ProTransfer/v1|$id|$index|$offset|$length".toByteArray(Charsets.UTF_8)
+
+    private fun writeFrame(out: DataOutputStream, bytes: ByteArray) {
+        require(bytes.size <= MAX_FRAME) { "Protocol frame too large" }
+        out.writeInt(bytes.size); out.write(bytes)
+    }
+    private fun readFrame(input: DataInputStream): ByteArray {
+        val size = input.readInt()
+        require(size in 1..MAX_FRAME) { "Invalid protocol frame size" }
+        return ByteArray(size).also(input::readFully)
+    }
+    private fun b64(bytes: ByteArray) = Base64.encodeToString(bytes, Base64.NO_WRAP)
+    private fun unb64(value: String) = Base64.decode(value, Base64.NO_WRAP)
+    private fun ByteArray.hex() = joinToString("") { "%02x".format(it) }
+    private fun safeName(value: String): String {
+        val clean = value.replace('\\', '_').replace('/', '_').trim()
+        require(clean.isNotBlank() && clean != "." && clean != ".." && clean.length <= 180) { "Unsafe file name" }
+        return clean
+    }
+    private fun skipFully(input: java.io.InputStream, count: Long) {
+        var left = count
+        while (left > 0) {
+            val skipped = input.skip(left)
+            if (skipped <= 0) { if (input.read() < 0) throw java.io.EOFException(); left-- } else left -= skipped
+        }
+    }
+}
+
+/** File-backed random append writer; existing bytes are retained for resume. */
+private class RandomAccessFileOutput(file: File, offset: Long) : java.io.Closeable {
+    private val handle = java.io.RandomAccessFile(file, "rw")
+    init { require(offset <= handle.length()); handle.seek(offset) }
+    fun write(bytes: ByteArray) = handle.write(bytes)
+    fun sync() = handle.fd.sync()
+    override fun close() = handle.close()
+}
+
+fun TransferIdentityStore_publicKeyEncoded_placeholder() = Unit
