@@ -1112,7 +1112,7 @@ private fun ProFileManagerApp() {
     manageItem?.let { item ->
         AlertDialog(
             onDismissRequest = { manageItem = null },
-            title = { Text("Manage ${item.name}", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+            title = { Text(if (item.isDirectory) "Folder Properties" else "File Properties", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold) },
             text = {
                 val mime = item.mimeType ?: item.doc.type ?: if (item.isDirectory) "Folder" else "Unknown file"
                 val parentPath = (if (managePane == Pane.SOURCE) source else phone).stack.joinToString(" / ") { it.name ?: "Storage" }
