@@ -255,7 +255,8 @@ class ProTransferNetwork(private val context: Context) {
                  onProgress: (Long, Long) -> Unit = { _, _ -> }): String {
         require(runCatching { UUID.fromString(transferId) }.isSuccess) { "Invalid transfer ID" }
         val resolver = context.contentResolver
-        val name = DocumentFile.fromSingleUri(context, source)?.name ?: "received-file"
+        val sourceDocument = if (source.scheme == "file") DocumentFile.fromFile(java.io.File(source.path ?: "")) else DocumentFile.fromSingleUri(context, source)
+        val name = sourceDocument?.name ?: "received-file"
         val size = resolver.openAssetFileDescriptor(source, "r")?.use { it.length } ?: -1L
         require(size >= 0) { "Source size is unavailable" }
         val savedSourceUri = history().firstOrNull { it.id == transferId }?.sourceUri
