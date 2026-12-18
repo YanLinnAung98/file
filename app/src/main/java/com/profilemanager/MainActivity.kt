@@ -680,17 +680,19 @@ private fun ProFileManagerApp() {
               Text("Offline • Local storage", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             HorizontalDivider()
-            listOf("Local", "USB / SD", "Transfers").forEach { entry ->
+            listOf("Local", "USB / SD", "Transfers", "Pro Transfer").forEach { entry ->
               NavigationDrawerItem(
                 label = { Text(entry) },
                 selected = (entry == "Local" && selectedTab == 0 && activePane == Pane.PHONE) ||
                   (entry == "USB / SD" && selectedTab == 0 && activePane == Pane.SOURCE) ||
-                  (entry == "Transfers" && selectedTab == 1),
+                  (entry == "Transfers" && selectedTab == 1) ||
+                  (entry == "Pro Transfer" && selectedTab == 3),
                 onClick = {
                   when (entry) {
                     "Local" -> { selectedTab = 0; activePane = Pane.PHONE; homeScreen = false; categoryFilter = "All" }
                     "USB / SD" -> { selectedTab = 0; activePane = Pane.SOURCE; homeScreen = false; categoryFilter = "All"; if (source.root == null) sourcePicker.launch(null) }
                     "Transfers" -> selectedTab = 1
+                    "Pro Transfer" -> selectedTab = 3
                   }
                   scope.launch { drawerState.close() }
                 },
@@ -716,7 +718,7 @@ private fun ProFileManagerApp() {
                                 Icon(Icons.Default.Home, contentDescription = "Home", tint = Color.White)
                             }
                             Text(
-                                if (selectedTab == 2) "Converter Center" else if (homeScreen) "Pro File Manager" else (activeState.stack.lastOrNull()?.name ?: if (activePane == Pane.PHONE) "Internal Storage" else "USB / SD"),
+                                if (selectedTab == 3) "Pro Transfer" else if (selectedTab == 2) "Converter Center" else if (homeScreen) "Pro File Manager" else (activeState.stack.lastOrNull()?.name ?: if (activePane == Pane.PHONE) "Internal Storage" else "USB / SD"),
                                 modifier = Modifier.weight(1f), color = Color.White, maxLines = 1,
                                 overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleSmall
                             )
@@ -879,7 +881,9 @@ private fun ProFileManagerApp() {
                 }
             },
         ) { padding ->
-            if (selectedTab == 2) {
+            if (selectedTab == 3) {
+                ProTransferCenter(Modifier.fillMaxSize().padding(padding))
+            } else if (selectedTab == 2) {
                 ConverterCenter(Modifier.fillMaxSize().padding(padding), converterCategory)
             } else if (selectedTab == 1) {
                 LazyColumn(Modifier.fillMaxSize().padding(padding).padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
