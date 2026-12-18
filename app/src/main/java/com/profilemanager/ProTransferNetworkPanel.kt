@@ -105,6 +105,36 @@ fun ProTransferNetworkPanel() {
         }
     }
 
+    fun openInAppPicker() {
+        val prefs = context.getSharedPreferences("file_manager_settings", android.content.Context.MODE_PRIVATE)
+        val saved = prefs.getString("phone_tree_uri", null)
+        val root = runCatching {
+            if (!saved.isNullOrBlank()) DocumentFile.fromTreeUri(context, Uri.parse(saved))
+            else if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R && Environment.isExternalStorageManager())
+                DocumentFile.fromFile(Environment.getExternalStorageDirectory())
+            else null
+        }.getOrNull()
+        if (root != null && root.exists() && root.isDirectory) {
+            pickerFolder = root
+            pickerOpen = true
+        } else {
+            status = "App ထဲက file browser သုံးရန် Phone Storage access ကို အရင်ခွင့်ပြုပါ။"
+            sourcePicker.launch(arrayOf("*/*"))
+        }
+    }
+
+    LaunchedEffect(pickerOpen, pickerFolder) {
+        if (pickerOpen) {
+            val folder = pickerFolder ?: return@LaunchedEffect
+            pickerLoading = true
+            pickerItems = withContext(Dispatchers.IO) {
+                runCatching { folder.listFiles().sortedWith(compareBy<DocumentFile> { !it.isDirectory }.thenBy { it.name?.lowercase().orEmpty() }) }
+                    .getOrDefault(emptyArray()).toList()
+            }
+            pickerLoading = false
+        }
+    }
+
     DisposableEffect(network) {
         onDispose { network.stopDiscovery(); network.stopHosting() }
     }
@@ -121,6 +151,69 @@ fun ProTransferNetworkPanel() {
                     color = if (good) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
+    }
+
+    if (pickerOpen) {
+        AlertDialog(
+            onDismissRequest = { pickerOpen = false },
+            title = {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text("Select a file", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                    Text(pickerFolder?.name ?: "Phone Storage", style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+            },
+            text = {
+                Column(Modifier.fillMaxWidth().heightIn(max = 460.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        OutlinedButton(enabled = pickerFolder?.parentFile != null, onClick = { pickerFolder = pickerFolder?.parentFile }) {
+                            Icon(Icons.Default.ArrowUpward, null); Spacer(Modifier.width(5.dp)); Text("Up")
+                        }
+                        Spacer(Modifier.weight(1f))
+                        Text("${pickerItems.size} items", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    HorizontalDivider()
+                    if (pickerLoading) {
+                        Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
+                    } else if (pickerItems.isEmpty()) {
+                        Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
+                            Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Icon(Icons.Default.FolderOpen, null, modifier = Modifier.size(38.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Text("This folder is empty", style = MaterialTheme.typography.bodyMedium)
+                            }
+                        }
+                    } else {
+                        LazyColumn(Modifier.weight(1f)) {
+                            items(pickerItems, key = { it.uri.toString() }) { doc ->
+                                Row(Modifier.fillMaxWidth().clickable {
+                                    if (doc.isDirectory) pickerFolder = doc else beginSend(doc.uri)
+                                }.padding(vertical = 10.dp, horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    Surface(shape = RoundedCornerShape(10.dp),
+                                        color = if (doc.isDirectory) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant,
+                                        modifier = Modifier.size(40.dp)) {
+                                        Box(contentAlignment = Alignment.Center) {
+                                            Icon(if (doc.isDirectory) Icons.Default.Folder else Icons.Default.InsertDriveFile, null,
+                                                tint = if (doc.isDirectory) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
+                                        }
+                                    }
+                                    Spacer(Modifier.width(10.dp))
+                                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                        Text(doc.name ?: "Unnamed", maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                            style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                                        Text(if (doc.isDirectory) "Folder" else formatBytes(doc.length().coerceAtLeast(0L)),
+                                            style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    }
+                                    Icon(if (doc.isDirectory) Icons.Default.ChevronRight else Icons.Default.Send, null,
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { pickerOpen = false }) { Text("Cancel") } }
+        )
     }
 
     ElevatedCard(Modifier.fillMaxWidth()) {
@@ -254,7 +347,7 @@ fun ProTransferNetworkPanel() {
                             }
                         }
                         if (mode == "Send") {
-                            Button(enabled = !busy, onClick = { sourcePicker.launch(arrayOf("*/*")) }, modifier = Modifier.fillMaxWidth()) {
+                            Button(enabled = !busy, onClick = { openInAppPicker() }, modifier = Modifier.fillMaxWidth()) {
                                 Icon(Icons.Default.Send, null); Spacer(Modifier.width(8.dp)); Text("Choose file to send")
                             }
                         } else {
