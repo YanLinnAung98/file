@@ -1107,7 +1107,7 @@ private fun ProFileManagerApp() {
                             onUp = { val p = if (activePane == Pane.SOURCE) source else phone; if (p.stack.size > 1) scan(activePane, p.stack[p.stack.lastIndex - 1], p.root!!, p.stack.dropLast(1)) },
                             onCopy = { clipboard = it; clipboardRootUri = pane.root?.uri; cutMode = false; message = "${it.size} item(s) copied" },
                             onCut = { clipboard = it; clipboardRootUri = pane.root?.uri; cutMode = true; message = "Cut selection staged for verified move." },
-                            onPreview = { preview = it }, onManage = { managePane = activePane; manageItem = it; renameText = it.name }, onDeleteSelection = { managePane = activePane; deleteConfirmItems = it }, onRefresh = { val current = if (activePane == Pane.SOURCE) source else phone; current.stack.lastOrNull()?.let { scan(activePane, it, current.root ?: it, current.stack) } }, pageIdentity = activeLayerLabel, modifier = Modifier.weight(1f))
+                            onPreview = { preview = it }, onManage = { managePane = activePane; manageItem = it; renameText = it.name }, onDeleteSelection = { managePane = activePane; deleteConfirmItems = it }, onRefresh = { val current = if (activePane == Pane.SOURCE) source else phone; current.stack.lastOrNull()?.let { scan(activePane, it, current.root ?: it, current.stack) } }, onMessage = { message = it }, pageIdentity = activeLayerLabel, modifier = Modifier.weight(1f))
                     }
                     if (message.startsWith("Cannot") || message.contains("failed", true) || message.contains("denied", true)) Text(message, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp))
                 }
@@ -1345,7 +1345,7 @@ private fun PaneBrowser(
     favoritesOnly: Boolean, favoriteUris: Set<String>,
     onActivate: () -> Unit, onOpen: (DocumentFile) -> Unit, onUp: () -> Unit,
     onCopy: (List<Uri>) -> Unit, onCut: (List<Uri>) -> Unit, onPreview: (BrowserItem) -> Unit,
-    onManage: (BrowserItem) -> Unit = {}, onDeleteSelection: (List<BrowserItem>) -> Unit = {}, onRefresh: () -> Unit = {}, pageIdentity: String = "", modifier: Modifier = Modifier
+    onManage: (BrowserItem) -> Unit = {}, onDeleteSelection: (List<BrowserItem>) -> Unit = {}, onRefresh: () -> Unit = {}, onMessage: (String) -> Unit = {}, pageIdentity: String = "", modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
     var selected by remember(which, pageIdentity, pane.stack.lastOrNull()?.uri?.toString()) { mutableStateOf(setOf<String>()) }
