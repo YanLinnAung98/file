@@ -1247,14 +1247,14 @@ private fun ProFileManagerApp() {
                 TextButton(onClick = {
                     deleteConfirmItems = emptyList()
                     scope.launch {
+                        val deletable = deletableSelection(targets) { isProtectedInternalUri(it.doc.uri) }
                         val results = withContext(Dispatchers.IO) {
-                            targets.map { target ->
-                                if (isProtectedInternalUri(target.doc.uri)) false
-                                else runCatching { target.doc.exists() && target.doc.delete() }.getOrDefault(false)
+                            deletable.map { target ->
+                                runCatching { target.doc.exists() && target.doc.delete() }.getOrDefault(false)
                             }
                         }
                         val deleted = results.count { it }
-                        val failed = results.size - deleted
+                        val failed = targets.size - deleted
                         message = "Deleted $deleted of ${targets.size} items" + if (failed > 0) " • $failed skipped/failed" else ""
                         val paneState = if (managePane == Pane.SOURCE) source else phone
                         paneState.stack.lastOrNull()?.let { scan(managePane, it, paneState.root ?: it, paneState.stack) }
