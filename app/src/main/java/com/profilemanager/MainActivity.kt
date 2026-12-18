@@ -8,6 +8,7 @@ import android.os.CancellationSignal
 import android.util.Size
 import androidx.compose.foundation.Image
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.res.painterResource
 import android.provider.DocumentsContract
 import android.provider.MediaStore
 import android.content.ContentUris
@@ -701,7 +702,7 @@ private fun ProFileManagerApp() {
         drawerContent = {
           ModalDrawerSheet {
             Column(Modifier.fillMaxWidth().padding(18.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-              Text("Pro File Manager", style = MaterialTheme.typography.titleLarge, color = Color(0xFF2475E8))
+              Image(painter = painterResource(R.drawable.file_manager_professional_wordmark), contentDescription = "File Manager Professional Pro", contentScale = androidx.compose.ui.layout.ContentScale.Fit, modifier = Modifier.fillMaxWidth().height(104.dp))
               Text("Offline • Local storage", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             HorizontalDivider()
@@ -744,11 +745,15 @@ private fun ProFileManagerApp() {
                                 Icon(Icons.Default.Home, contentDescription = "Home", tint = Color.White)
                             }
                             Column(Modifier.weight(1f), verticalArrangement = Arrangement.Center) {
-                                Text(
-                                    if (selectedTab == 3) "Pro Transfer" else if (selectedTab == 2) "Converter Center" else if (selectedTab == 1) "Transfer Center" else "Pro File Manager",
-                                    color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                                    style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold
-                                )
+                                if (selectedTab == 0) {
+                                    Image(painter = painterResource(R.drawable.file_manager_professional_wordmark), contentDescription = "File Manager Professional Pro", contentScale = androidx.compose.ui.layout.ContentScale.Fit, modifier = Modifier.width(132.dp).height(52.dp))
+                                } else {
+                                    Text(
+                                        if (selectedTab == 3) "Pro Transfer" else if (selectedTab == 2) "Converter Center" else "Transfer Center",
+                                        color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                        style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold
+                                    )
+                                }
                                 Text(
                                     if (selectedTab == 3) "Private device-to-device sharing" else if (selectedTab == 2) "File conversion tools" else if (selectedTab == 1) "Queue • Progress • History" else if (homeScreen) "Manage files and storage" else (activeState.stack.joinToString("  /  ") { it.name ?: "Folder" }.ifBlank { "Storage browser" }),
                                     color = Color.White.copy(alpha = 0.78f), maxLines = 1, overflow = TextOverflow.Ellipsis,
