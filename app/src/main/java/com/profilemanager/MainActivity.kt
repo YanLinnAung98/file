@@ -1627,8 +1627,6 @@ private fun PaneBrowser(
             }
         }
     }
-}
-
     if (batchRenameOpen) {
         BatchRenameDialog(
             items = selectedItems,
@@ -1641,6 +1639,7 @@ private fun PaneBrowser(
             }
         )
     }
+}
 
 @Composable
 private fun BatchRenameDialog(
