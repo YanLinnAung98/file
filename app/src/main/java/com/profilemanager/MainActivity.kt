@@ -1101,10 +1101,54 @@ private fun ProFileManagerApp() {
             onDismissRequest = { manageItem = null },
             title = { Text("Manage ${item.name}", maxLines = 1, overflow = TextOverflow.Ellipsis) },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(if (item.isDirectory) "Folder" else "File")
-                    Text(if (item.doc.uri.toString() in favoriteUris) "★ Saved in Favorites" else "☆ Not in Favorites", style = MaterialTheme.typography.labelMedium, color = Color(0xFF2475E8))
-                    OutlinedTextField(value = renameText, onValueChange = { renameText = it }, singleLine = true, label = { Text("New name") })
+                val mime = item.mimeType ?: item.doc.type ?: if (item.isDirectory) "Folder" else "Unknown file"
+                val parentPath = (if (managePane == Pane.SOURCE) source else phone).stack.joinToString(" / ") { it.name ?: "Storage" }
+                val modifiedText = if (item.modified > 0L) java.text.SimpleDateFormat("dd MMM yyyy • HH:mm", java.util.Locale.getDefault()).format(java.util.Date(item.modified)) else "Unavailable"
+                Column(Modifier.fillMaxWidth().heightIn(max = 520.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Surface(color = MaterialTheme.colorScheme.surfaceVariant, shape = MaterialTheme.shapes.extraLarge, modifier = Modifier.fillMaxWidth()) {
+                        Column(Modifier.padding(14.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            if (!item.isDirectory && (mime.startsWith("image/") || mime.startsWith("video/"))) {
+                                MediaFileThumbnail(item.doc.uri, Modifier.fillMaxWidth().height(132.dp), mime)
+                            } else {
+                                Surface(shape = MaterialTheme.shapes.extraLarge, color = MaterialTheme.colorScheme.primaryContainer, modifier = Modifier.size(76.dp)) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Icon(if (item.isDirectory) Icons.Default.Folder else when {
+                                            mime.startsWith("image/") -> Icons.Default.Image
+                                            mime.startsWith("video/") -> Icons.Default.Movie
+                                            mime.startsWith("audio/") -> Icons.Default.AudioFile
+                                            mime.contains("pdf") -> Icons.Default.PictureAsPdf
+                                            mime.contains("zip") || mime.contains("archive") -> Icons.Default.FolderZip
+                                            else -> Icons.Default.InsertDriveFile
+                                        }, null, tint = MaterialTheme.colorScheme.onPrimaryContainer, modifier = Modifier.size(42.dp))
+                                    }
+                                }
+                            }
+                            Text(item.name, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                            Text(if (item.isDirectory) "FOLDER" else mime.uppercase(), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text(if (item.doc.uri.toString() in favoriteUris) "★ Saved in Favorites" else "☆ Not in Favorites",
+                                style = MaterialTheme.typography.labelMedium, color = Color(0xFF2475E8))
+                        }
+                    }
+                    Text("FILE INFORMATION", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
+                    @Composable fun InfoLine(label: String, value: String, icon: ImageVector) {
+                        Row(Modifier.fillMaxWidth().padding(vertical = 3.dp), verticalAlignment = Alignment.Top) {
+                            Icon(icon, null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(9.dp))
+                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(label, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Text(value, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Medium)
+                            }
+                        }
+                    }
+                    InfoLine("Size", if (item.isDirectory) "Folder • size not calculated" else "${formatBytes(item.size)} (${item.size} bytes)", Icons.Default.Storage)
+                    InfoLine("Location", parentPath.ifBlank { "Storage root" }, Icons.Default.FolderOpen)
+                    InfoLine("Modified", modifiedText, Icons.Default.Schedule)
+                    InfoLine("MIME type", mime, Icons.Default.Description)
+                    InfoLine("URI", item.doc.uri.toString(), Icons.Default.Link)
+                    HorizontalDivider()
+                    Text("Rename", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+                    OutlinedTextField(value = renameText, onValueChange = { renameText = it }, singleLine = true,
+                        modifier = Modifier.fillMaxWidth(), label = { Text("New name") })
                 }
             },
             confirmButton = {
