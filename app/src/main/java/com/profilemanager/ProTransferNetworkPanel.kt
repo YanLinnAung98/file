@@ -196,7 +196,7 @@ fun ProTransferNetworkPanel() {
                         LazyColumn(Modifier.weight(1f)) {
                             items(pickerItems, key = { it.uri.toString() }) { doc ->
                                 Row(Modifier.fillMaxWidth().clickable {
-                                    if (doc.isDirectory) pickerFolder = doc else beginSend(doc.uri)
+                                    if (doc.isDirectory) pickerFolder = doc else beginSend(doc.uri, doc)
                                 }.padding(vertical = 10.dp, horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                                     Surface(shape = RoundedCornerShape(10.dp),
                                         color = if (doc.isDirectory) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant,
