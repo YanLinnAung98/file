@@ -169,7 +169,7 @@ fun ProTransferNetworkPanel() {
                                 status = "Receive paused/failed: ${t.message ?: "connection lost"}. Partial encrypted transfer ကို staging ထဲမှာ ထိန်းထားပါတယ်။"
                             } finally { busy = false; records = network.history() }
                         }
-                    }, modifier = Modifier.weight(1f)) { Icon(Icons.Default.Download, null); Spacer(Modifier.width(5.dp)); Text("Receive") }
+                    }, modifier = Modifier.weight(1f)) { Icon(Icons.Default.Download, null); Spacer(Modifier.width(5.dp)); Text(if (records.any { it.peerId == active.peer.deviceId && it.state == "Paused" && it.sourceUri == null }) "Resume Receive" else "Receive") }
                 }
                 OutlinedButton(onClick = {
                     activeRecord?.let { network.pause(active, it) } ?: runCatching { active.socket.close() }
