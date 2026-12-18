@@ -216,8 +216,9 @@ fun ProTransferNetworkPanel() {
         )
     }
 
-    ElevatedCard(Modifier.fillMaxWidth()) {
-        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+      ElevatedCard(Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Surface(shape = RoundedCornerShape(14.dp), color = MaterialTheme.colorScheme.primaryContainer, modifier = Modifier.size(46.dp)) {
                     Box(contentAlignment = Alignment.Center) {
@@ -233,7 +234,10 @@ fun ProTransferNetworkPanel() {
             }
             Text("တူညီသော Wi-Fi ကွန်ရက်ပေါ်ရှိ Pair လုပ်ပြီးသား Trusted Device များအကြား ဖိုင်များကို တိုက်ရိုက်ပို့ပါ။",
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-
+        }
+      }
+      ElevatedCard(Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
             Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(MaterialTheme.colorScheme.surfaceVariant).padding(4.dp),
                 horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                 listOf("Send", "Receive").forEach { option ->
@@ -450,5 +454,6 @@ fun ProTransferNetworkPanel() {
                 }
             }
         }
+      }
     }
 }
