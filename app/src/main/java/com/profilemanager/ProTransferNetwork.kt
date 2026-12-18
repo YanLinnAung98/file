@@ -251,6 +251,7 @@ class ProTransferNetwork(private val context: Context) {
      */
     fun sendFile(session: Session, source: Uri, transferId: String = UUID.randomUUID().toString(),
                  onProgress: (Long, Long) -> Unit = {}): String {
+        require(runCatching { UUID.fromString(transferId) }.isSuccess) { "Invalid transfer ID" }
         val resolver = context.contentResolver
         val name = DocumentFile.fromSingleUri(context, source)?.name ?: "received-file"
         val size = resolver.openAssetFileDescriptor(source, "r")?.use { it.length } ?: -1L
@@ -298,9 +299,14 @@ class ProTransferNetwork(private val context: Context) {
     }
 
     /** Writes into a caller-selected app-private destination directory; .part survives disconnect for resume. */
-    fun receiveFile(session: Session, destinationDirectory: File,
-                    onProgress: (Long, Long) -> Unit = {}): TransferRecord {
-        require(destinationDirectory.exists() || destinationDirectory.mkdirs()) { "Cannot create destination folder" }
+    private fun receiveFile(
+        session: Session,
+        destinationDirectory: File,
+        onProgress: (Long, Long) -> Unit,
+        validateDestination: (String) -> Unit,
+        finalizeDestination: (File, TransferRecord) -> Unit
+    ): TransferRecord {
+        require(destinationDirectory.exists() || destinationDirectory.mkdirs()) { "Cannot create staging folder" }
         val input = DataInputStream(BufferedInputStream(session.socket.getInputStream()))
         val out = DataOutputStream(BufferedOutputStream(session.socket.getOutputStream()))
         val meta = JSONObject(String(readFrame(input), Charsets.UTF_8))
@@ -309,10 +315,9 @@ class ProTransferNetwork(private val context: Context) {
         val name = safeName(meta.getString("name"))
         val size = meta.getLong("size")
         val expectedHash = meta.getString("sha256")
-        require(size >= 0 && size <= Long.MAX_VALUE - 1) { "Invalid file size" }
+        require(size >= 0) { "Invalid file size" }
+        validateDestination(name)
         val part = File(destinationDirectory, ".$id.part")
-        val finalFile = File(destinationDirectory, name)
-        require(!finalFile.exists()) { "Destination already exists; overwrite is not allowed" }
         val offset = if (part.exists()) part.length() else 0L
         require(offset <= size) { "Partial file is larger than source" }
         out.writeLong(offset); out.flush()
@@ -345,33 +350,39 @@ class ProTransferNetwork(private val context: Context) {
             md.digest().hex()
         }
         require(actualHash == expectedHash) { "File integrity check failed" }
-        check(part.renameTo(finalFile)) { "Could not finalize received file" }
+        val record = TransferRecord(id, session.peer.deviceId, name, size, size, "Completed", System.currentTimeMillis())
+        // Commit to the user-selected SAF destination before acknowledging the sender.
+        finalizeDestination(part, record)
+        persistRecord(record)
         writeFrame(out, actualHash.toByteArray()); out.flush()
-        return TransferRecord(id, session.peer.deviceId, name, size, size, "Completed", System.currentTimeMillis())
-            .also(::saveRecord)
+        part.delete()
+        return record
     }
 
     /** Receive into a user-granted SAF tree. Interrupted encrypted chunks remain in app-private staging for resume. */
     fun receiveFileToTree(session: Session, destinationTree: Uri,
                           onProgress: (Long, Long) -> Unit = {}): TransferRecord {
-        val staging = File(context.filesDir, "protransfer-incoming").apply { mkdirs() }
-        val record = receiveFile(session, staging, onProgress)
         val tree = DocumentFile.fromTreeUri(context, destinationTree)
             ?: throw IllegalArgumentException("Invalid destination folder")
         require(tree.isDirectory && tree.canWrite()) { "Destination folder is not writable" }
-        require(tree.findFile(record.fileName) == null) { "Destination already contains this filename" }
-        val target = tree.createFile("application/octet-stream", record.fileName)
-            ?: throw java.io.IOException("Could not create destination file")
-        try {
-            context.contentResolver.openOutputStream(target.uri, "w")!!.use { output ->
-                FileInputStream(File(staging, record.fileName)).use { input -> input.copyTo(output, CHUNK_SIZE) }
+        val staging = File(context.filesDir, "protransfer-incoming").apply { mkdirs() }
+        return receiveFile(session, staging, onProgress,
+            validateDestination = { name ->
+                require(tree.findFile(name) == null) { "Destination already contains this filename" }
+            },
+            finalizeDestination = { part, record ->
+                val target = tree.createFile("application/octet-stream", record.fileName)
+                    ?: throw java.io.IOException("Could not create destination file")
+                try {
+                    context.contentResolver.openOutputStream(target.uri, "w")!!.use { output ->
+                        FileInputStream(part).use { input -> input.copyTo(output, CHUNK_SIZE) }
+                    }
+                } catch (t: Throwable) {
+                    target.delete()
+                    throw t
+                }
             }
-            File(staging, record.fileName).delete()
-            return record
-        } catch (t: Throwable) {
-            target.delete()
-            throw t
-        }
+        )
     }
 
     fun pause(session: Session, record: TransferRecord) {
