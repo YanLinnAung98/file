@@ -11,6 +11,7 @@ import android.content.ComponentName
 import android.media.AudioManager
 import android.media.MediaMetadataRetriever
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.pdf.PdfRenderer
 import android.content.Intent
 import android.content.pm.ActivityInfo
@@ -226,11 +227,14 @@ internal fun MediaCenter(uri: android.net.Uri, fileName: String, fileSize: Long,
     val audioArtwork by produceState<Bitmap?>(initialValue = null, uri, kind) {
         value = if (kind != MediaKind.AUDIO) null else withContext(Dispatchers.IO) {
             runCatching {
-                MediaMetadataRetriever().use { retriever ->
+                val retriever = MediaMetadataRetriever()
+                try {
                     retriever.setDataSource(context, uri)
                     retriever.embeddedPicture?.let { bytes ->
                         BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
                     }
+                } finally {
+                    retriever.release()
                 }
             }.getOrNull()
         }
