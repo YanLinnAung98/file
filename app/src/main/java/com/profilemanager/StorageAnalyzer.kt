@@ -23,7 +23,9 @@ import java.io.FileInputStream
 import java.security.MessageDigest
 import java.util.Locale
 
-private data class AnalyzedFile(val file: File, val size: Long)
+internal data class AnalyzedFile(val file: File, val size: Long)
+
+internal fun meetsMinimumFileSize(size: Long, threshold: Long): Boolean = size >= threshold.coerceAtLeast(0L)
 private data class StorageAnalysis(
     val files: List<AnalyzedFile>,
     val totalBytes: Long,
@@ -110,6 +112,7 @@ fun StorageAnalyzerScreen(modifier: Modifier = Modifier) {
     var scanning by remember { mutableStateOf(false) }
     var status by remember { mutableStateOf("Scan shared storage to find large files and exact duplicates.") }
     var selectedSection by remember { mutableStateOf("Large files") }
+    var selectedMinimumSize by remember { mutableLongStateOf(100L * 1024L * 1024L) }
 
     fun startScan() {
         if (!hasAnalyzerStorageAccess(context)) {
@@ -195,10 +198,32 @@ fun StorageAnalyzerScreen(modifier: Modifier = Modifier) {
                         shape = SegmentedButtonDefaults.itemShape(index, 2)) { Text(label) }
                 }
             }
-            val rows = if (selectedSection == "Large files") result.files.take(100) else result.duplicateGroups.flatten().take(100)
+            if (selectedSection == "Large files") {
+                Text("Minimum file size", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+                SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
+                    listOf("100 MB" to 100L, "500 MB" to 500L, "1 GB" to 1024L, "All" to 0L).forEachIndexed { index, option ->
+                        SegmentedButton(
+                            selected = selectedMinimumSize == option.second * 1024L * 1024L,
+                            onClick = { selectedMinimumSize = option.second * 1024L * 1024L },
+                            shape = SegmentedButtonDefaults.itemShape(index, 4)
+                        ) { Text(option.first) }
+                    }
+                }
+            }
+            val rows = if (selectedSection == "Large files") {
+                result.files.filter { meetsMinimumFileSize(it.size, selectedMinimumSize) }.take(100)
+            } else result.duplicateGroups.flatten().take(100)
             if (rows.isEmpty()) {
-                Text(if (selectedSection == "Large files") "No files found." else "No exact duplicate files found.", style = MaterialTheme.typography.bodyMedium)
+                Text(
+                    if (selectedSection == "Large files") {
+                        if (selectedMinimumSize == 0L) "No files found." else "No files at or above ${analyzerBytes(selectedMinimumSize)}."
+                    } else "No exact duplicate files found.",
+                    style = MaterialTheme.typography.bodyMedium
+                )
             } else {
+                if (selectedSection == "Large files") {
+                    Text("Showing ${rows.size.coerceAtMost(100)} largest matching files (maximum 100).", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
                 LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     items(rows, key = { it.file.absolutePath }) { item ->
                         ListItem(
