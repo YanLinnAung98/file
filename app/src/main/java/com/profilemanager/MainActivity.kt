@@ -1410,6 +1410,7 @@ private fun PaneBrowser(
                     val index = visible.indexOf(item)
                     val checked = item.doc.uri.toString() in selected
                     Row(Modifier.fillMaxWidth()
+                        .onGloballyPositioned { itemBounds[item.doc.uri.toString()] = it.boundsInRoot() }
                         .background(if (checked) Color(0xFFE5EFFD) else Color.Transparent)
                         .combinedClickable(
                             onClick = {
