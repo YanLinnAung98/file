@@ -281,7 +281,7 @@ class ProTransferNetwork(private val context: Context) {
                     if (n < 0) throw java.io.EOFException("Source changed during transfer")
                     count += n
                 }
-                val aad = chunkAad(transferId, index, sent, count)
+                val aad = chunkAad(transferId, name, size, digest, index, sent, count)
                 val sealed = ProTransferCrypto.seal(buffer.copyOf(count), session.key, aad)
                 out.writeLong(index); out.writeLong(sent); out.writeInt(count)
                 writeFrame(out, sealed.nonce); writeFrame(out, sealed.ciphertext); out.flush()
@@ -305,6 +305,7 @@ class ProTransferNetwork(private val context: Context) {
         val out = DataOutputStream(BufferedOutputStream(session.socket.getOutputStream()))
         val meta = JSONObject(String(readFrame(input), Charsets.UTF_8))
         val id = meta.getString("id")
+        require(runCatching { UUID.fromString(id) }.isSuccess) { "Invalid transfer ID" }
         val name = safeName(meta.getString("name"))
         val size = meta.getLong("size")
         val expectedHash = meta.getString("sha256")
@@ -327,7 +328,7 @@ class ProTransferNetwork(private val context: Context) {
                 val nonce = readFrame(input)
                 val ciphertext = readFrame(input)
                 val plain = ProTransferCrypto.open(ProTransferCrypto.SealedMessage(nonce, ciphertext),
-                    session.key, chunkAad(id, index, received, plainSize))
+                    session.key, chunkAad(id, name, size, expectedHash, index, received, plainSize))
                 require(plain.size == plainSize) { "Chunk length mismatch" }
                 file.write(plain)
                 received += plain.size; index++
@@ -400,8 +401,8 @@ class ProTransferNetwork(private val context: Context) {
         }
     }
 
-    private fun chunkAad(id: String, index: Long, offset: Long, length: Int) =
-        "ProTransfer/v1|$id|$index|$offset|$length".toByteArray(Charsets.UTF_8)
+    private fun chunkAad(id: String, name: String, size: Long, digest: String, index: Long, offset: Long, length: Int) =
+        "ProTransfer/v1|$id|$name|$size|$digest|$index|$offset|$length".toByteArray(Charsets.UTF_8)
 
     private fun writeFrame(out: DataOutputStream, bytes: ByteArray) {
         require(bytes.size <= MAX_FRAME) { "Protocol frame too large" }
