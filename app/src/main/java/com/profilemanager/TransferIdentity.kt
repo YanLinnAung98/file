@@ -195,6 +195,7 @@ fun ProTransferCenter(modifier:Modifier=Modifier) {
                 }
             }
         }
+        item { ProTransferNetworkPanel() }
         item {
             Text("Trusted devices (${devices.size})",style=MaterialTheme.typography.titleMedium,fontWeight=FontWeight.Bold)
             if(devices.isEmpty()) Text("No trusted devices yet. Pair another phone by QR code.",style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
