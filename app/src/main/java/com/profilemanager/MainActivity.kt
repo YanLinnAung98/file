@@ -1759,10 +1759,13 @@ private object ZipArchiveOperations {
         val resolver = context.contentResolver
         val output = resolver.openOutputStream(destination, "wt") ?: error("Cannot open ZIP destination.")
         var count = 0
+        var entryCount = 0
         ZipOutputStream(BufferedOutputStream(output, BUFFER_SIZE)).use { zip ->
             val visited = mutableSetOf<String>()
             fun add(item: DocumentFile, path: String) {
                 if (!visited.add(item.uri.toString())) return
+                entryCount++
+                require(entryCount <= MAX_ENTRIES) { "Archive contains too many entries." }
                 val entryName = path.trimStart('/')
                 if (item.isDirectory) {
                     zip.putNextEntry(ZipEntry(if (entryName.endsWith('/')) entryName else "$entryName/"))
@@ -1787,7 +1790,6 @@ private object ZipArchiveOperations {
                     zip.closeEntry()
                     count++
                 }
-                require(count <= MAX_ENTRIES) { "Archive contains too many files." }
             }
             val rootNames = mutableSetOf<String>()
             items.forEach { item ->
