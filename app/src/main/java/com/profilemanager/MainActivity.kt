@@ -145,6 +145,36 @@ private fun browserItemIcon(item: BrowserItem): Pair<ImageVector, Color> {
     }
 }
 
+@Composable
+private fun BrowserFolderGlyph(
+    item: BrowserItem,
+    modifier: Modifier = Modifier,
+    compact: Boolean = false
+) {
+    val (symbol, symbolColor) = browserItemIcon(item)
+    val folderSize = if (compact) 34.dp else 48.dp
+    val badgeSize = if (compact) 18.dp else 23.dp
+    Box(modifier.size(if (compact) 44.dp else 62.dp), contentAlignment = Alignment.Center) {
+        Icon(
+            Icons.Default.Folder,
+            contentDescription = "Folder",
+            tint = Color(0xFF78AEEB),
+            modifier = Modifier.size(folderSize)
+        )
+        Surface(
+            modifier = Modifier.align(Alignment.BottomEnd).padding(if (compact) 1.dp else 2.dp).size(badgeSize),
+            shape = MaterialTheme.shapes.small,
+            color = symbolColor,
+            shadowElevation = 1.dp
+        ) {
+            Box(contentAlignment = Alignment.Center) {
+                Icon(symbol, contentDescription = null, tint = Color.White,
+                    modifier = Modifier.size(if (compact) 11.dp else 14.dp))
+            }
+        }
+    }
+}
+
 private data class PaneState(val root: DocumentFile? = null, val stack: List<DocumentFile> = emptyList(), val items: List<BrowserItem> = emptyList(), val loading: Boolean = false)
 private enum class Pane { SOURCE, PHONE }
 private data class LayerShortcut(val pane: Pane, val folder: DocumentFile, val root: DocumentFile, val stack: List<DocumentFile>, val label: String, val backStack: List<List<DocumentFile>> = emptyList(), val forwardStack: List<List<DocumentFile>> = emptyList())
@@ -1583,10 +1613,13 @@ private fun PaneBrowser(
                         Box(Modifier.size(when (viewStyle) { "Large icons" -> 104.dp; "Small icons" -> 54.dp; else -> 80.dp }), contentAlignment = Alignment.Center) {
                             if (!item.isDirectory && showThumbnails && ((item.mimeType ?: item.doc.type)?.startsWith("video/") == true || (item.mimeType ?: item.doc.type)?.startsWith("image/") == true)) MediaFileThumbnail(item.doc.uri, Modifier.fillMaxSize(), (item.mimeType ?: item.doc.type).orEmpty())
                             else {
-                                val (itemIcon, iconTint) = browserItemIcon(item)
-                                Box(Modifier.size(62.dp).background(iconTint.copy(alpha = 0.12f), MaterialTheme.shapes.large), contentAlignment = Alignment.Center) {
-                                    Icon(itemIcon, null,
-                                        modifier = Modifier.size(if (item.isDirectory) 48.dp else 38.dp), tint = iconTint)
+                                if (item.isDirectory) {
+                                    BrowserFolderGlyph(item)
+                                } else {
+                                    val (itemIcon, iconTint) = browserItemIcon(item)
+                                    Box(Modifier.size(62.dp).background(iconTint.copy(alpha = 0.12f), MaterialTheme.shapes.large), contentAlignment = Alignment.Center) {
+                                        Icon(itemIcon, null, modifier = Modifier.size(38.dp), tint = iconTint)
+                                    }
                                 }
                             }
                             if (checked) Icon(Icons.Default.CheckCircle, "Selected", tint = Color(0xFF2475E8), modifier = Modifier.align(Alignment.BottomEnd).size(22.dp))
@@ -1636,10 +1669,13 @@ private fun PaneBrowser(
                         ).padding(horizontal = 14.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
                         if (!item.isDirectory && showThumbnails && ((item.mimeType ?: item.doc.type)?.startsWith("video/") == true || (item.mimeType ?: item.doc.type)?.startsWith("image/") == true)) MediaFileThumbnail(item.doc.uri, Modifier.size(52.dp), (item.mimeType ?: item.doc.type).orEmpty())
                         else {
-                            val (itemIcon, iconTint) = browserItemIcon(item)
-                            Box(Modifier.size(44.dp).background(iconTint.copy(alpha = 0.12f), MaterialTheme.shapes.medium), contentAlignment = Alignment.Center) {
-                                Icon(itemIcon, null,
-                                    tint = iconTint, modifier = Modifier.size(if (item.isDirectory) 34.dp else 28.dp))
+                            if (item.isDirectory) {
+                                BrowserFolderGlyph(item, compact = true)
+                            } else {
+                                val (itemIcon, iconTint) = browserItemIcon(item)
+                                Box(Modifier.size(44.dp).background(iconTint.copy(alpha = 0.12f), MaterialTheme.shapes.medium), contentAlignment = Alignment.Center) {
+                                    Icon(itemIcon, null, tint = iconTint, modifier = Modifier.size(28.dp))
+                                }
                             }
                         }
                         Spacer(Modifier.width(12.dp))
