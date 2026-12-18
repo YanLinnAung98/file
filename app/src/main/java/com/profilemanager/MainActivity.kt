@@ -1069,12 +1069,12 @@ private fun ProFileManagerApp() {
                                 onCopy = { clipboard = it; clipboardRootUri = source.root?.uri; cutMode = false; message = "${it.size} item(s) copied" },
                                 onCut = { clipboard = it; clipboardRootUri = source.root?.uri; cutMode = true; message = "Cut selection staged for verified move." },
                                 onPreview = { preview = it }, onManage = { activePane = Pane.SOURCE; managePane = Pane.SOURCE; manageItem = it; renameText = it.name },
-                                modifier = Modifier.weight(1f))
+                                onDeleteSelection = { managePane = Pane.SOURCE; deleteConfirmItems = it }, modifier = Modifier.weight(1f))
                             PaneBrowser("PHONE STORAGE", phone, Pane.PHONE, activePane == Pane.PHONE, viewStyle, search, sortBy, sortAscending, showThumbnails, showHiddenSystemFiles, categoryFilter, favoritesOnly, favoriteUris,
                                 onActivate = { activePane = Pane.PHONE }, onOpen = { navigatePage(Pane.PHONE, it, phone.root ?: it, phone.stack + it) },
                                 onUp = { if (phone.stack.size > 1) scan(Pane.PHONE, phone.stack[phone.stack.lastIndex - 1], phone.root!!, phone.stack.dropLast(1)) },
                                 onCopy = { clipboard = it; clipboardRootUri = phone.root?.uri; cutMode = false }, onCut = { clipboard = it; clipboardRootUri = phone.root?.uri; cutMode = true },
-                                onPreview = { preview = it }, onManage = { activePane = Pane.PHONE; managePane = Pane.PHONE; manageItem = it; renameText = it.name }, modifier = Modifier.weight(1f))
+                                onPreview = { preview = it }, onManage = { activePane = Pane.PHONE; managePane = Pane.PHONE; manageItem = it; renameText = it.name }, onDeleteSelection = { managePane = Pane.PHONE; deleteConfirmItems = it }, modifier = Modifier.weight(1f))
                         }
                     } else {
                         val pane = if (activePane == Pane.SOURCE) source else phone
@@ -1083,7 +1083,7 @@ private fun ProFileManagerApp() {
                             onUp = { val p = if (activePane == Pane.SOURCE) source else phone; if (p.stack.size > 1) scan(activePane, p.stack[p.stack.lastIndex - 1], p.root!!, p.stack.dropLast(1)) },
                             onCopy = { clipboard = it; clipboardRootUri = pane.root?.uri; cutMode = false; message = "${it.size} item(s) copied" },
                             onCut = { clipboard = it; clipboardRootUri = pane.root?.uri; cutMode = true; message = "Cut selection staged for verified move." },
-                            onPreview = { preview = it }, onManage = { managePane = activePane; manageItem = it; renameText = it.name }, modifier = Modifier.weight(1f))
+                            onPreview = { preview = it }, onManage = { managePane = activePane; manageItem = it; renameText = it.name }, onDeleteSelection = { managePane = activePane; deleteConfirmItems = it }, modifier = Modifier.weight(1f))
                     }
                     if (message.startsWith("Cannot") || message.contains("failed", true) || message.contains("denied", true)) Text(message, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp))
                 }
@@ -1275,7 +1275,7 @@ private fun PaneBrowser(
     favoritesOnly: Boolean, favoriteUris: Set<String>,
     onActivate: () -> Unit, onOpen: (DocumentFile) -> Unit, onUp: () -> Unit,
     onCopy: (List<Uri>) -> Unit, onCut: (List<Uri>) -> Unit, onPreview: (BrowserItem) -> Unit,
-    onManage: (BrowserItem) -> Unit = {}, modifier: Modifier = Modifier
+    onManage: (BrowserItem) -> Unit = {}, onDeleteSelection: (List<BrowserItem>) -> Unit = {}, modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
     var selected by remember(which, pane.stack.lastOrNull()?.uri?.toString()) { mutableStateOf(setOf<String>()) }
@@ -1494,8 +1494,8 @@ private fun PaneBrowser(
                     }
                     SelectionAction(Icons.Default.ContentCopy, "Copy") { onCopy(selectedItems.map { it.doc.uri }) }
                     SelectionAction(Icons.Default.ContentCut, "Cut") { onCut(selectedItems.map { it.doc.uri }) }
-                    SelectionAction(Icons.Default.DeleteOutline, "Delete", actionPolicy.canManageSingleItem) {
-                        selectedItems.singleOrNull()?.let(onManage)
+                    SelectionAction(Icons.Default.DeleteOutline, "Delete", selectedItems.isNotEmpty()) {
+                        onDeleteSelection(selectedItems)
                     }
                     SelectionAction(Icons.Default.DriveFileRenameOutline, "Rename", actionPolicy.canManageSingleItem) {
                         selectedItems.singleOrNull()?.let(onManage)
@@ -1532,8 +1532,8 @@ private fun PaneBrowser(
                             DropdownMenuItem(text = { Text("Rename") }, leadingIcon = { Icon(Icons.Default.DriveFileRenameOutline, null) }, enabled = selectedItems.size == 1, onClick = {
                                 selectedMoreExpanded = false; selectedItems.singleOrNull()?.let(onManage)
                             })
-                            DropdownMenuItem(text = { Text("Delete") }, leadingIcon = { Icon(Icons.Default.DeleteOutline, null, tint = MaterialTheme.colorScheme.error) }, enabled = selectedItems.size == 1, onClick = {
-                                selectedMoreExpanded = false; selectedItems.singleOrNull()?.let(onManage)
+                            DropdownMenuItem(text = { Text("Delete") }, leadingIcon = { Icon(Icons.Default.DeleteOutline, null, tint = MaterialTheme.colorScheme.error) }, enabled = selectedItems.isNotEmpty(), onClick = {
+                                selectedMoreExpanded = false; onDeleteSelection(selectedItems)
                             })
                             DropdownMenuItem(text = { Text("Copy to clipboard") }, leadingIcon = { Icon(Icons.Default.ContentCopy, null) }, onClick = { selectedMoreExpanded = false; onCopy(selectedItems.map { it.doc.uri }) })
                             DropdownMenuItem(text = { Text("Move to clipboard") }, leadingIcon = { Icon(Icons.Default.DriveFileMove, null) }, onClick = { selectedMoreExpanded = false; onCut(selectedItems.map { it.doc.uri }) })
