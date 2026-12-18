@@ -6,6 +6,7 @@ import android.net.nsd.NsdServiceInfo
 import android.util.Base64
 import android.os.StatFs
 import android.net.Uri
+import android.net.wifi.WifiManager
 import androidx.documentfile.provider.DocumentFile
 import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
@@ -45,12 +46,36 @@ class ProTransferNetwork(private val context: Context) {
 
     private val nsd = context.getSystemService(Context.NSD_SERVICE) as NsdManager
     private val sockets = ConcurrentHashMap<String, Socket>()
+    @Volatile private var multicastLock: WifiManager.MulticastLock? = null
+
+    private fun acquireMulticastLock() {
+        runCatching {
+            val wifi = context.applicationContext.getSystemService(Context.WIFI_SERVICE) as WifiManager
+            val lock = multicastLock ?: wifi.createMulticastLock("ProFileManager:ProTransfer-mDNS").apply {
+                setReferenceCounted(false)
+                multicastLock = this
+            }
+            if (!lock.isHeld) lock.acquire()
+        }
+    }
+
+    private fun releaseMulticastLockIfIdle() {
+        if (discoveryListener == null && (server == null || server?.isClosed != false)) {
+            multicastLock?.let { lock -> if (lock.isHeld) runCatching { lock.release() } }
+        }
+    }
+
+    fun closeSession(session: Session) {
+        runCatching { session.socket.close() }
+        sockets.entries.removeAll { it.value === session.socket }
+    }
     @Volatile private var discoveryListener: NsdManager.DiscoveryListener? = null
     @Volatile private var registrationListener: NsdManager.RegistrationListener? = null
     @Volatile private var server: ServerSocket? = null
 
     fun discover(onPeer: (Peer) -> Unit, onError: (String) -> Unit = {}) {
         stopDiscovery()
+        acquireMulticastLock()
         val listener = object : NsdManager.DiscoveryListener {
             override fun onDiscoveryStarted(serviceType: String) {}
             override fun onServiceFound(info: NsdServiceInfo) {
@@ -71,6 +96,8 @@ class ProTransferNetwork(private val context: Context) {
             override fun onStartDiscoveryFailed(serviceType: String, errorCode: Int) {
                 onError("Discovery start failed: $errorCode")
                 runCatching { nsd.stopServiceDiscovery(this) }
+                discoveryListener = null
+                releaseMulticastLockIfIdle()
             }
             override fun onStopDiscoveryFailed(serviceType: String, errorCode: Int) {
                 runCatching { nsd.stopServiceDiscovery(this) }
@@ -83,11 +110,13 @@ class ProTransferNetwork(private val context: Context) {
     fun stopDiscovery() {
         discoveryListener?.let { runCatching { nsd.stopServiceDiscovery(it) } }
         discoveryListener = null
+        releaseMulticastLockIfIdle()
     }
 
     /** Starts a local TCP receiver and advertises it through multicast DNS. */
     fun startHosting(onAuthenticated: (Session) -> Unit, onError: (String) -> Unit = {}) {
         stopHosting()
+        acquireMulticastLock()
         Thread({
             try {
                 val listener = ServerSocket(0)
@@ -109,20 +138,26 @@ class ProTransferNetwork(private val context: Context) {
                 nsd.registerService(info, NsdManager.PROTOCOL_DNS_SD, registration)
                 while (!listener.isClosed) {
                     val socket = listener.accept()
+                    val socketKey = "host-${System.identityHashCode(socket)}"
+                    sockets[socketKey] = socket
                     Thread({
                         try {
-                            socket.soTimeout = 30_000
+                            socket.soTimeout = 120_000
+                            socket.tcpNoDelay = true
+                            socket.keepAlive = true
                             val authenticated = serverHandshake(socket)
                             val peer = Peer("Trusted device", socket.inetAddress.hostAddress ?: "", socket.port, authenticated.second.deviceId)
                             onAuthenticated(Session(socket, authenticated.first, peer))
                         } catch (t: Throwable) {
                             runCatching { socket.close() }
+                            sockets.remove(socketKey)
                             onError("Secure connection rejected: ${t.message ?: "authentication failed"}")
                         }
                     }, "ProTransfer-peer-auth").start()
                 }
             } catch (t: Throwable) {
                 if (server?.isClosed != true) onError("Local receiver failed: ${t.message ?: "unknown error"}")
+                releaseMulticastLockIfIdle()
             }
         }, "ProTransfer-listener").start()
     }
@@ -134,15 +169,19 @@ class ProTransferNetwork(private val context: Context) {
         registrationListener = null
         sockets.values.forEach { runCatching { it.close() } }
         sockets.clear()
+        releaseMulticastLockIfIdle()
     }
 
     fun connect(peer: Peer): Session {
-        val socket = Socket(peer.host, peer.port).apply { soTimeout = 30_000; tcpNoDelay = true }
+        val socket = Socket(peer.host, peer.port).apply { soTimeout = 120_000; tcpNoDelay = true; keepAlive = true }
+        val socketKey = "client-${System.identityHashCode(socket)}"
+        sockets[socketKey] = socket
         return try {
             val key = clientHandshake(socket)
             Session(socket, key, peer)
         } catch (t: Throwable) {
             runCatching { socket.close() }
+            sockets.remove(socketKey)
             throw t
         }
     }
