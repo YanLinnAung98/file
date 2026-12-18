@@ -168,7 +168,7 @@ fun ProTransferNetworkPanel() {
             pickerLoading = true
             pickerItems = withContext(Dispatchers.IO) {
                 runCatching<List<DocumentFile>> {
-                    folder.listFiles().toList().sortedWith(
+                    folder.listFiles().filter { !pickerSelectingDestination || it.isDirectory }.sortedWith(
                         compareBy<DocumentFile> { !it.isDirectory }.thenBy { it.name?.lowercase().orEmpty() }
                     )
                 }.getOrDefault(emptyList())
@@ -200,7 +200,7 @@ fun ProTransferNetworkPanel() {
             onDismissRequest = { pickerOpen = false },
             title = {
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text("Select a file", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                    Text(if (pickerSelectingDestination) "Choose receive folder" else "Select a file", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
                     Text(pickerFolder?.name ?: "Phone Storage", style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }

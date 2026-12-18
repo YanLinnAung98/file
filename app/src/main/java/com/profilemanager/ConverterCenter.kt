@@ -28,6 +28,7 @@ import androidx.media3.transformer.Composition
 import androidx.media3.transformer.ExportResult
 import androidx.media3.transformer.ExportException
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.horizontalScroll
@@ -43,11 +44,14 @@ import androidx.compose.material.icons.filled.Transform
 import androidx.compose.material.icons.filled.InsertDriveFile
 import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Folder
+import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CoroutineScope
@@ -303,7 +307,7 @@ internal fun ConverterCenter(modifier: Modifier = Modifier, initialCategory: Str
     var converterPickerFolder by remember { mutableStateOf<DocumentFile?>(null) }
     var converterPickerRoot by remember { mutableStateOf<DocumentFile?>(null) }
     var converterPickerItems by remember { mutableStateOf<List<DocumentFile>>(emptyList()) }
-    var converterPickerSelected by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var converterPickerSelected by remember { mutableStateOf<Map<String, Uri>>(emptyMap()) }
     var converterPickerLoading by remember { mutableStateOf(false) }
 
     fun openConverterPicker(category: String, multiple: Boolean = false) {
@@ -420,7 +424,7 @@ internal fun ConverterCenter(modifier: Modifier = Modifier, initialCategory: Str
                                     Modifier.fillMaxWidth().clickable {
                                         if (doc.isDirectory) converterPickerFolder = doc
                                         else if (converterPickerMultiple) converterPickerSelected =
-                                            if (selected) converterPickerSelected - uri else converterPickerSelected + uri
+                                            if (selected) converterPickerSelected - uri else converterPickerSelected + (uri to doc.uri)
                                         else applyConverterPickerSelection(listOf(doc.uri))
                                     }.padding(vertical = 9.dp),
                                     verticalAlignment = Alignment.CenterVertically
@@ -435,7 +439,7 @@ internal fun ConverterCenter(modifier: Modifier = Modifier, initialCategory: Str
                                     Text(doc.name ?: "Unnamed", modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
                                     if (doc.isDirectory) Icon(Icons.Default.ChevronRight, null)
                                     else if (converterPickerMultiple) Checkbox(checked = selected, onCheckedChange = {
-                                        converterPickerSelected = if (it) converterPickerSelected + uri else converterPickerSelected - uri
+                                        converterPickerSelected = if (it) converterPickerSelected + (uri to doc.uri) else converterPickerSelected - uri
                                     })
                                 }
                                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
@@ -446,7 +450,7 @@ internal fun ConverterCenter(modifier: Modifier = Modifier, initialCategory: Str
             },
             confirmButton = {
                 if (converterPickerMultiple) TextButton(onClick = {
-                    val selectedUris = converterPickerItems.filter { it.uri.toString() in converterPickerSelected }.map { it.uri }
+                    val selectedUris = converterPickerSelected.values.toList()
                     applyConverterPickerSelection(selectedUris)
                 }) { Text("Use selected") }
             },
