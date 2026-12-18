@@ -29,7 +29,6 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.UUID
 
-@Composable
 private fun formatTransferBytes(bytes: Long): String {
     if (bytes < 1024) return "$bytes B"
     val units = listOf("KB", "MB", "GB", "TB")
@@ -38,6 +37,7 @@ private fun formatTransferBytes(bytes: Long): String {
     return String.format(java.util.Locale.getDefault(), "%.1f %s", value, units[index])
 }
 
+@Composable
 fun ProTransferNetworkPanel() {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -64,9 +64,9 @@ fun ProTransferNetworkPanel() {
 
     fun refreshHistory() { records = network.history() }
 
-    fun beginSend(uri: Uri) {
+    fun beginSend(uri: Uri, selectedDocument: DocumentFile? = null) {
         val active = session ?: return
-        val sourceDoc = DocumentFile.fromSingleUri(context, uri) ?: DocumentFile.fromFile(java.io.File(uri.path ?: ""))
+        val sourceDoc = selectedDocument ?: (DocumentFile.fromSingleUri(context, uri) ?: DocumentFile.fromFile(java.io.File(uri.path ?: "")))
         val sourceName = sourceDoc.name ?: "file"
         val sourceSize = sourceDoc.length().coerceAtLeast(0L)
         val id = transferId
