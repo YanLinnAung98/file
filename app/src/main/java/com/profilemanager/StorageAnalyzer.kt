@@ -35,6 +35,7 @@ private data class StorageAnalysis(
 private fun analyzeStorage(root: File): StorageAnalysis {
     val canonicalRoot = root.canonicalFile
     val stack = ArrayDeque<File>().apply { add(canonicalRoot) }
+    val visitedDirectories = hashSetOf(canonicalRoot.path)
     val files = mutableListOf<AnalyzedFile>()
     val sizeCandidates = mutableMapOf<Long, MutableList<File>>()
     var total = 0L
@@ -53,8 +54,7 @@ private fun analyzeStorage(root: File): StorageAnalysis {
             if (relative.split(File.separatorChar).any { it.equals("Android", true) } &&
                 (relative.contains("Android/data") || relative.contains("Android/obb"))) continue
             if (child.isDirectory) {
-                if (!child.name.startsWith(".") && !runCatching { child.canonicalPath != current.canonicalPath }.getOrDefault(false)) continue
-                if (!child.name.startsWith(".")) stack.add(child)
+                if (!child.name.startsWith(".") && visitedDirectories.add(path.path)) stack.add(path)
             } else if (child.isFile && child.canRead()) {
                 val size = child.length().coerceAtLeast(0L)
                 total += size
@@ -140,7 +140,17 @@ fun StorageAnalyzerScreen(modifier: Modifier = Modifier) {
                 }
                 Text(status, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 if (!android.os.Environment.isExternalStorageManager()) {
-                    Text("Android may restrict protected app folders. This scan intentionally skips Android/data and Android/obb.", style = MaterialTheme.typography.labelSmall)
+                    Text("All files access is required to scan shared storage. Android/data and Android/obb are intentionally skipped.", style = MaterialTheme.typography.labelSmall)
+                    OutlinedButton(onClick = {
+                        runCatching {
+                            context.startActivity(android.content.Intent(
+                                android.provider.Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+                                android.net.Uri.parse("package:" + context.packageName)
+                            ))
+                        }.onFailure {
+                            runCatching { context.startActivity(android.content.Intent(android.provider.Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION)) }
+                        }
+                    }, modifier = Modifier.fillMaxWidth()) { Text("Grant storage access") }
                 }
             }
         }
