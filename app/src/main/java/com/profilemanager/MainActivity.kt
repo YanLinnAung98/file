@@ -880,9 +880,7 @@ private fun ProFileManagerApp() {
                                             onClick = {
                                                 // Remove only the tapped tab by index. Data-class equality can match
                                                 // two tabs that point at the same folder and accidentally close both.
-                                                val remaining = layerShortcuts.toMutableList().also {
-                                                    if (pageIndex in it.indices) it.removeAt(pageIndex)
-                                                }
+                                                val remaining = removePageAtIndex(layerShortcuts, pageIndex)
                                                 layerShortcuts = remaining
                                                 if (selected) {
                                                     if (remaining.isNotEmpty()) {
