@@ -764,6 +764,18 @@ internal fun MediaCenter(uri: android.net.Uri, fileName: String, fileSize: Long,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
+                            if (!isLandscape) {
+                                Column(Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                    Text(fileName, color = Color.White, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                    Text("LOCAL VIDEO  •  " + mediaFormatBytes(fileSize), color = Color(0xFF9CA3AF), style = MaterialTheme.typography.labelMedium)
+                                    Text("Up Next", color = Color.White, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                                    queueUris.forEachIndexed { index, queuedUri ->
+                                        if (index != (player?.currentMediaItemIndex ?: -1)) {
+                                            TextButton(onClick = { player?.seekTo(index, 0L); player?.play() }) { Text(queuedUri.lastPathSegment?.substringAfterLast("/") ?: "Queued video", maxLines = 1, overflow = TextOverflow.Ellipsis) }
+                                        }
+                                    }
+                                }
+                            }
                         } else {
                             Spacer(Modifier.weight(0.6f))
                             Surface(
