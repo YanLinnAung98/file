@@ -984,7 +984,7 @@ private fun ProFileManagerApp() {
                                     Icon(Icons.Default.MoreVert, contentDescription = "More", tint = Color.White)
                                 }
                                 DropdownMenu(expanded = overflowExpanded, onDismissRequest = { overflowExpanded = false }) {
-                                    (listOf("New folder", "Refresh", "Search this folder", if (favoritesOnly) "Show all files" else "Favorites only", "Copy Queue", if (showHiddenSystemFiles) "Hide hidden/system files" else "Show hidden/system files") + (if (search.isNotBlank()) listOf("Clear search") else emptyList())).forEach { action ->
+                                    (listOf("New folder", "Refresh", "Search this folder", if (favoritesOnly) "Show all files" else "Favorites only", "File Console", if (showHiddenSystemFiles) "Hide hidden/system files" else "Show hidden/system files") + (if (search.isNotBlank()) listOf("Clear search") else emptyList())).forEach { action ->
                                         DropdownMenuItem(text = { Text(action) }, onClick = {
                                             overflowExpanded = false
                                             when (action) {
@@ -992,7 +992,7 @@ private fun ProFileManagerApp() {
                                                 "Search this folder" -> { searchExpanded = true; search = "" }
                                                 "Refresh" -> activeState.stack.lastOrNull()?.let { scan(activePane, it, activeState.root ?: it, activeState.stack) }
                                                 "Favorites only", "Show all files" -> { favoritesOnly = !favoritesOnly; message = if (favoritesOnly) "Showing favorite files only." else "Showing all files." }
-                                                "Copy Queue" -> selectedTab = 1
+                                                "File Console" -> selectedTab = 1
                                                 "Show hidden/system files", "Hide hidden/system files" -> {
                                                     showHiddenSystemFiles = !showHiddenSystemFiles
                                                     message = if (showHiddenSystemFiles) "Hidden/system files are now visible." else "Hidden/system files are hidden."
