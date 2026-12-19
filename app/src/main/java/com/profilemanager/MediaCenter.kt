@@ -141,6 +141,7 @@ internal fun MediaCenter(uri: android.net.Uri, fileName: String, fileSize: Long,
     var equalizerData by remember(uri) { mutableStateOf<EqualizerSnapshot?>(null) }
     var equalizerPresetMenu by remember(uri) { mutableStateOf(false) }
     var externalSubtitleName by remember(uri) { mutableStateOf<String?>(null) }
+    var playbackError by remember(uri) { mutableStateOf<String?>(null) }
     var shuffleEnabled by remember(uri) { mutableStateOf(mediaSettings.getBoolean("shuffle_enabled", false)) }
     var repeatMode by remember(uri) { mutableIntStateOf(mediaSettings.getInt("repeat_mode", androidx.media3.common.Player.REPEAT_MODE_OFF).coerceIn(androidx.media3.common.Player.REPEAT_MODE_OFF, androidx.media3.common.Player.REPEAT_MODE_ONE)) }
     var audioIsPlaying by remember(uri) { mutableStateOf(false) }
@@ -212,6 +213,21 @@ internal fun MediaCenter(uri: android.net.Uri, fileName: String, fileSize: Long,
             }
         }
     }
+    DisposableEffect(player) {
+        val controller = player
+        if (controller == null) return@DisposableEffect onDispose { }
+        val listener = object : androidx.media3.common.Player.Listener {
+            override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
+                playbackError = "${error.errorCodeName}: ${error.message ?: "Playback failed"}"
+            }
+            override fun onPlaybackStateChanged(playbackState: Int) {
+                if (playbackState == androidx.media3.common.Player.STATE_READY) playbackError = null
+            }
+        }
+        controller.addListener(listener)
+        onDispose { controller.removeListener(listener) }
+    }
+
     DisposableEffect(sessionToken) {
         val future = MediaController.Builder(context, sessionToken).buildAsync()
         future.addListener({ player = runCatching { future.get() }.getOrNull() }, MoreExecutors.directExecutor())
@@ -543,13 +559,38 @@ internal fun MediaCenter(uri: android.net.Uri, fileName: String, fileSize: Long,
                                 PlayerView(viewContext).apply {
                                     this.player = player
                                     useController = !controlsLocked
-                                    controllerShowTimeoutMs = 4000
+                                    controllerShowTimeoutMs = 5000
+                                    controllerHideOnTouch = true
+                                    rewindIncrementMs = 10_000
+                                    fastForwardIncrementMs = 10_000
                                     setShowSubtitleButton(true)
-                                    setShowBuffering(PlayerView.SHOW_BUFFERING_WHEN_PLAYING)
+                                    setShowBuffering(PlayerView.SHOW_BUFFERING_ALWAYS)
+                                    setKeepContentOnPlayerReset(true)
                                     resizeMode = fitMode
                                     keepScreenOn = true
                                 }
                             }, update = { it.player = player; it.resizeMode = fitMode; it.useController = !controlsLocked; it.setShowSubtitleButton(true) }, modifier = (if (isLandscape) Modifier.fillMaxSize() else Modifier.fillMaxWidth().aspectRatio(16f / 9f)).graphicsLayer { rotationZ = rotationDegrees.toFloat() })
+                            playbackError?.let { errorText ->
+                                Surface(
+                                    modifier = Modifier.align(Alignment.Center).padding(20.dp),
+                                    color = Color(0xE61B2432),
+                                    shape = MaterialTheme.shapes.large
+                                ) {
+                                    Column(
+                                        modifier = Modifier.padding(18.dp),
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                                    ) {
+                                        Icon(Icons.Default.ErrorOutline, null, tint = Color(0xFFFFB4AB), modifier = Modifier.size(30.dp))
+                                        Text("Unable to play this video", color = Color.White, style = MaterialTheme.typography.titleMedium)
+                                        Text(errorText, color = Color(0xFFD1D5DB), style = MaterialTheme.typography.bodySmall, maxLines = 4, overflow = TextOverflow.Ellipsis)
+                                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            OutlinedButton(onClick = { playbackError = null; player?.prepare(); player?.play() }) { Text("Retry") }
+                                            TextButton(onClick = onClose) { Text("Close") }
+                                        }
+                                    }
+                                }
+                            }
                             if (isLandscape) {
                                 IconButton(onClick = onClose, modifier = Modifier.align(Alignment.TopStart).padding(8.dp).background(Color.Black.copy(alpha = 0.45f), MaterialTheme.shapes.extraLarge)) {
                                     Icon(Icons.Default.Close, "Close player", tint = Color.White)
