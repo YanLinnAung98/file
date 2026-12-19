@@ -160,92 +160,90 @@ fun ProTransferCenter(modifier:Modifier=Modifier) {
         }
         AnimatedContent(targetState = selectedTab, modifier = Modifier.weight(1f).fillMaxWidth(), transitionSpec = { fadeIn(tween(180)) togetherWith fadeOut(tween(120)) }, label = "pro-transfer-section") { tab ->
             LazyColumn(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                if (tab == "My Device") {
-        item {
-            Card(Modifier.fillMaxWidth()) {
-                Column(Modifier.padding(16.dp),verticalArrangement=Arrangement.spacedBy(10.dp)) {
-                    Row(verticalAlignment=Alignment.CenterVertically) {
-                        Icon(Icons.Default.WifiTethering,null,tint=MaterialTheme.colorScheme.primary,modifier=Modifier.size(30.dp))
-                        Spacer(Modifier.width(10.dp))
-                        Column(Modifier.weight(1f)) {
-                            Text("Pro Transfer",style=MaterialTheme.typography.titleLarge,fontWeight=FontWeight.Bold)
-                            Text("Offline device-to-device transfer",style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
-                        }
-                        AssistChip(onClick={},label={Text("Local only")},leadingIcon={Icon(Icons.Default.WifiOff,null)})
-                    }
-                    Text("Device identity",style=MaterialTheme.typography.titleMedium)
-                    OutlinedTextField(value=nameDraft,onValueChange={nameDraft=it.take(32)},modifier=Modifier.fillMaxWidth(),singleLine=true,label={Text("Device name")},supportingText={Text("This name is shown to nearby Pro File Manager users.")})
-                    Button(onClick={
-                        val clean=nameDraft.trim()
-                        if(clean.length<2) error="Device name must contain at least 2 characters."
-                        else { TransferIdentityStore.setDeviceName(context,clean); deviceName=clean; error="Device name saved." }
-                    },modifier=Modifier.fillMaxWidth()) { Icon(Icons.Default.Save,null); Spacer(Modifier.width(8.dp)); Text("Save device name") }
-                    HorizontalDivider()
-                    Text("Unique device ID",style=MaterialTheme.typography.labelLarge)
-                    Text(runCatching { TransferIdentityStore.deviceId(context) }.getOrDefault("Unavailable"),style=MaterialTheme.typography.titleMedium,fontWeight=FontWeight.Bold)
-                    Text("Identity fingerprint",style=MaterialTheme.typography.labelLarge)
-                    Text(if(fingerprint.isBlank()) "Creating secure identity…" else fingerprint.chunked(4).joinToString(" "),style=MaterialTheme.typography.bodySmall)
-                    Text("Private key is stored in Android Keystore and is not included in the QR code.",style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-            }
-        }
-                }
-                if (tab == "Pair Device") {
-        item {
-            Card(Modifier.fillMaxWidth()) {
-                Column(Modifier.padding(16.dp),verticalArrangement=Arrangement.spacedBy(10.dp)) {
-                    Text("Pair a trusted device",style=MaterialTheme.typography.titleMedium,fontWeight=FontWeight.Bold)
-                    Text("Show your QR code on one phone, then scan it from the other phone. Always compare the fingerprint shown on both devices before trusting.",style=MaterialTheme.typography.bodySmall)
-                    Row(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
-                        Button(onClick={
-                            runCatching {
-                                qrPayload=TransferIdentityStore.pairingPayload(context)
-                                qrBitmap=makePairingQr(qrPayload)
-                                check(qrBitmap!=null){"Could not generate QR"}
-                                showQr=true
-                            }.onFailure{error=it.message ?: "QR generation failed"}
-                        },modifier=Modifier.weight(1f)) { Icon(Icons.Default.QrCode2,null); Spacer(Modifier.width(6.dp)); Text("Show my QR") }
-                        OutlinedButton(onClick={
-                            val integrator=com.journeyapps.barcodescanner.ScanOptions().apply {
-                                setDesiredBarcodeFormats(com.journeyapps.barcodescanner.ScanOptions.QR_CODE)
-                                setPrompt("Scan another Pro File Manager device")
-                                setBeepEnabled(false)
-                                setOrientationLocked(false)
+                when (tab) {
+                    "My Device" -> item {
+                        Card(Modifier.fillMaxWidth()) {
+                            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Icon(Icons.Default.WifiTethering, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(30.dp))
+                                    Spacer(Modifier.width(10.dp))
+                                    Column(Modifier.weight(1f)) {
+                                        Text("Pro Transfer", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                                        Text("Offline device-to-device transfer", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    }
+                                    AssistChip(onClick = {}, label = { Text("Local only") }, leadingIcon = { Icon(Icons.Default.WifiOff, null) })
+                                }
+                                Text("Device identity", style = MaterialTheme.typography.titleMedium)
+                                OutlinedTextField(value = nameDraft, onValueChange = { nameDraft = it.take(32) }, modifier = Modifier.fillMaxWidth(), singleLine = true, label = { Text("Device name") }, supportingText = { Text("This name is shown to nearby Pro File Manager users.") })
+                                Button(onClick = {
+                                    val clean = nameDraft.trim()
+                                    if (clean.length < 2) error = "Device name must contain at least 2 characters."
+                                    else { TransferIdentityStore.setDeviceName(context, clean); deviceName = clean; error = "Device name saved." }
+                                }, modifier = Modifier.fillMaxWidth()) { Icon(Icons.Default.Save, null); Spacer(Modifier.width(8.dp)); Text("Save device name") }
+                                HorizontalDivider()
+                                Text("Unique device ID", style = MaterialTheme.typography.labelLarge)
+                                Text(runCatching { TransferIdentityStore.deviceId(context) }.getOrDefault("Unavailable"), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                                Text("Identity fingerprint", style = MaterialTheme.typography.labelLarge)
+                                Text(if (fingerprint.isBlank()) "Creating secure identity…" else fingerprint.chunked(4).joinToString(" "), style = MaterialTheme.typography.bodySmall)
+                                Text("Private key is stored in Android Keystore and is not included in the QR code.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
-                            scanner.launch(integrator.createScanIntent(context))
-                        },modifier=Modifier.weight(1f)) { Icon(Icons.Default.QrCodeScanner,null); Spacer(Modifier.width(6.dp)); Text("Scan QR") }
-                    }
-                    if(showQr && qrBitmap!=null) {
-                        Image(qrBitmap!!.asImageBitmap(),contentDescription="Pro Transfer pairing QR",modifier=Modifier.fillMaxWidth().heightIn(max=320.dp))
-                        Text("Device: $deviceName • ID: ${runCatching { TransferIdentityStore.deviceId(context) }.getOrDefault("Unavailable")}",style=MaterialTheme.typography.labelSmall)
-                    }
-                    if(error.isNotBlank()) Text(error,color=if(error.contains("saved")) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error,style=MaterialTheme.typography.bodySmall)
-                }
-            }
-        }
-        item {
-            Text("Trusted devices (${devices.size})",style=MaterialTheme.typography.titleMedium,fontWeight=FontWeight.Bold)
-            if(devices.isEmpty()) Text("No trusted devices yet. Pair another phone by QR code.",style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
-        }
-        items(devices,key={it.fingerprint}) { device ->
-            Card(Modifier.fillMaxWidth()) {
-                Column(Modifier.padding(12.dp),verticalArrangement=Arrangement.spacedBy(5.dp)) {
-                    Row(verticalAlignment=Alignment.CenterVertically) {
-                        Icon(Icons.Default.VerifiedUser,null,tint=MaterialTheme.colorScheme.primary)
-                        Spacer(Modifier.width(8.dp))
-                        Column(Modifier.weight(1f)) {
-                            Text(device.name,maxLines=1,overflow=TextOverflow.Ellipsis,fontWeight=FontWeight.SemiBold)
-                            Text("ID ${device.id}",style=MaterialTheme.typography.labelSmall)
                         }
-                        TextButton(onClick={TransferIdentityStore.revoke(context,device.fingerprint);devices=TransferIdentityStore.trusted(context)}) { Text("Revoke",color=MaterialTheme.colorScheme.error) }
                     }
-                    Text(device.fingerprint.chunked(4).joinToString(" "),style=MaterialTheme.typography.labelSmall)
-                }
-            }
-        }
-    }
-                if (tab == "Transfer") {
-        item { ProTransferNetworkPanel() }
+                    "Pair Device" -> {
+                        item {
+                            Card(Modifier.fillMaxWidth()) {
+                                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                    Text("Pair a trusted device", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                                    Text("Show your QR code on one phone, then scan it from the other phone. Always compare the fingerprint shown on both devices before trusting.", style = MaterialTheme.typography.bodySmall)
+                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        Button(onClick = {
+                                            runCatching {
+                                                qrPayload = TransferIdentityStore.pairingPayload(context)
+                                                qrBitmap = makePairingQr(qrPayload)
+                                                check(qrBitmap != null) { "Could not generate QR" }
+                                                showQr = true
+                                            }.onFailure { error = it.message ?: "QR generation failed" }
+                                        }, modifier = Modifier.weight(1f)) { Icon(Icons.Default.QrCode2, null); Spacer(Modifier.width(6.dp)); Text("Show my QR") }
+                                        OutlinedButton(onClick = {
+                                            val integrator = com.journeyapps.barcodescanner.ScanOptions().apply {
+                                                setDesiredBarcodeFormats(com.journeyapps.barcodescanner.ScanOptions.QR_CODE)
+                                                setPrompt("Scan another Pro File Manager device")
+                                                setBeepEnabled(false)
+                                                setOrientationLocked(false)
+                                            }
+                                            scanner.launch(integrator.createScanIntent(context))
+                                        }, modifier = Modifier.weight(1f)) { Icon(Icons.Default.QrCodeScanner, null); Spacer(Modifier.width(6.dp)); Text("Scan QR") }
+                                    }
+                                    if (showQr && qrBitmap != null) {
+                                        Image(qrBitmap!!.asImageBitmap(), contentDescription = "Pro Transfer pairing QR", modifier = Modifier.fillMaxWidth().heightIn(max = 320.dp))
+                                        Text("Device: $deviceName • ID: ${runCatching { TransferIdentityStore.deviceId(context) }.getOrDefault("Unavailable")}", style = MaterialTheme.typography.labelSmall)
+                                    }
+                                    if (error.isNotBlank()) Text(error, color = if (error.contains("saved")) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                                }
+                            }
+                        }
+                        item {
+                            Text("Trusted devices (${devices.size})", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                            if (devices.isEmpty()) Text("No trusted devices yet. Pair another phone by QR code.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        items(devices, key = { it.fingerprint }) { device ->
+                            Card(Modifier.fillMaxWidth()) {
+                                Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Icon(Icons.Default.VerifiedUser, null, tint = MaterialTheme.colorScheme.primary)
+                                        Spacer(Modifier.width(8.dp))
+                                        Column(Modifier.weight(1f)) {
+                                            Text(device.name, maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.SemiBold)
+                                            Text("ID ${device.id}", style = MaterialTheme.typography.labelSmall)
+                                        }
+                                        TextButton(onClick = { TransferIdentityStore.revoke(context, device.fingerprint); devices = TransferIdentityStore.trusted(context) }) { Text("Revoke", color = MaterialTheme.colorScheme.error) }
+                                    }
+                                    Text(device.fingerprint.chunked(4).joinToString(" "), style = MaterialTheme.typography.labelSmall)
+                                }
+                            }
+                        }
+                    }
+                    "Transfer" -> item { ProTransferNetworkPanel() }
                 }
             }
         }
