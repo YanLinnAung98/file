@@ -243,7 +243,7 @@ fun ProTransferCenter(modifier:Modifier=Modifier) {
                 }
             }
         }
-    }                }
+    }
                 if (tab == "Transfer") {
         item { ProTransferNetworkPanel() }
                 }
