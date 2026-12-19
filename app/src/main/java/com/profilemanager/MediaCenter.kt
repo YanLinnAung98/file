@@ -561,8 +561,6 @@ internal fun MediaCenter(uri: android.net.Uri, fileName: String, fileSize: Long,
                                     useController = !controlsLocked
                                     controllerShowTimeoutMs = 5000
                                     controllerHideOnTouch = true
-                                    rewindIncrementMs = 10_000
-                                    fastForwardIncrementMs = 10_000
                                     setShowSubtitleButton(true)
                                     setShowBuffering(PlayerView.SHOW_BUFFERING_ALWAYS)
                                     setKeepContentOnPlayerReset(true)
