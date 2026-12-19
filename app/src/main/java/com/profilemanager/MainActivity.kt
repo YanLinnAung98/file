@@ -780,11 +780,27 @@ private fun ProFileManagerApp() {
               Text("Offline • Local storage", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             HorizontalDivider()
-            listOf("Local", "USB / SD", "Transfers", "Storage Analyzer", "Pro Transfer").forEach { entry ->
+            listOf("Local", "USB / SD", "Video Player", "MP3 Player", "Transfers", "Storage Analyzer", "Pro Transfer").forEach { entry ->
               NavigationDrawerItem(
+                icon = {
+                  Icon(
+                    when (entry) {
+                      "Video Player" -> Icons.Default.VideoLibrary
+                      "MP3 Player" -> Icons.Default.LibraryMusic
+                      "Transfers" -> Icons.Default.SwapVert
+                      "Storage Analyzer" -> Icons.Default.DonutLarge
+                      "Pro Transfer" -> Icons.Default.Send
+                      "USB / SD" -> Icons.Default.Usb
+                      else -> Icons.Default.Folder
+                    },
+                    contentDescription = null
+                  )
+                },
                 label = { Text(entry) },
                 selected = (entry == "Local" && selectedTab == 0 && activePane == Pane.PHONE) ||
                   (entry == "USB / SD" && selectedTab == 0 && activePane == Pane.SOURCE) ||
+                  (entry == "Video Player" && selectedTab == 5) ||
+                  (entry == "MP3 Player" && selectedTab == 6) ||
                   (entry == "Transfers" && selectedTab == 1) ||
                   (entry == "Storage Analyzer" && selectedTab == 4) ||
                   (entry == "Pro Transfer" && selectedTab == 3),
@@ -792,6 +808,8 @@ private fun ProFileManagerApp() {
                   when (entry) {
                     "Local" -> { selectedTab = 0; activePane = Pane.PHONE; homeScreen = false; categoryFilter = "All" }
                     "USB / SD" -> { selectedTab = 0; activePane = Pane.SOURCE; homeScreen = false; categoryFilter = "All"; if (source.root == null) sourcePicker.launch(null) }
+                    "Video Player" -> { selectedTab = 5; homeScreen = false }
+                    "MP3 Player" -> { selectedTab = 6; homeScreen = false }
                     "Transfers" -> selectedTab = 1
                     "Storage Analyzer" -> selectedTab = 4
                     "Pro Transfer" -> selectedTab = 3
@@ -825,13 +843,13 @@ private fun ProFileManagerApp() {
                                     Image(painter = painterResource(R.drawable.file_manager_professional_wordmark), contentDescription = "File Manager Professional Pro", contentScale = androidx.compose.ui.layout.ContentScale.Fit, modifier = Modifier.width(132.dp).height(52.dp))
                                 } else {
                                     Text(
-                                        if (selectedTab == 4) "Storage Analyzer" else if (selectedTab == 3) "Pro Transfer" else if (selectedTab == 2) "Converter Center" else "Transfer Center",
+                                        if (selectedTab == 5) "Video Player" else if (selectedTab == 6) "MP3 Player" else if (selectedTab == 4) "Storage Analyzer" else if (selectedTab == 3) "Pro Transfer" else if (selectedTab == 2) "Converter Center" else "Transfer Center",
                                         color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis,
                                         style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold
                                     )
                                 }
                                 Text(
-                                    if (selectedTab == 4) "Large files • Duplicate detection" else if (selectedTab == 3) "Private device-to-device sharing" else if (selectedTab == 2) "File conversion tools" else if (selectedTab == 1) "Queue • Progress • History" else if (homeScreen) "Manage files and storage" else (activeState.stack.joinToString("  /  ") { it.name ?: "Folder" }.ifBlank { "Storage browser" }),
+                                    if (selectedTab == 5) "Browse • Play • Resume" else if (selectedTab == 6) "Music library • Playlists • Audio" else if (selectedTab == 4) "Large files • Duplicate detection" else if (selectedTab == 3) "Private device-to-device sharing" else if (selectedTab == 2) "File conversion tools" else if (selectedTab == 1) "Queue • Progress • History" else if (homeScreen) "Manage files and storage" else (activeState.stack.joinToString("  /  ") { it.name ?: "Folder" }.ifBlank { "Storage browser" }),
                                     color = Color.White.copy(alpha = 0.78f), maxLines = 1, overflow = TextOverflow.Ellipsis,
                                     style = MaterialTheme.typography.labelSmall
                                 )
@@ -1003,7 +1021,14 @@ private fun ProFileManagerApp() {
                 }
             },
         ) { padding ->
-            if (selectedTab == 4) {
+            if (selectedTab == 5 || selectedTab == 6) {
+                MediaLibraryScreen(
+                    mediaType = if (selectedTab == 5) MediaLibraryType.VIDEO else MediaLibraryType.AUDIO,
+                    modifier = Modifier.fillMaxSize().padding(padding),
+                    onOpen = { entry -> preview = BrowserItem(DocumentFile.fromSingleUri(context, entry.uri)!!, false, entry.size, entry.modified) },
+                    onRequestAccess = { requestAllFilesAccess() }
+                )
+            } else if (selectedTab == 4) {
                 StorageAnalyzerScreen(Modifier.fillMaxSize().padding(padding))
             } else if (selectedTab == 3) {
                 ProTransferCenter(Modifier.fillMaxSize().padding(padding))
