@@ -47,6 +47,7 @@ fun ProTransferNetworkPanel() {
     val network = remember(context) { ProTransferNetwork(context.applicationContext) }
     val main = remember { Handler(Looper.getMainLooper()) }
     var mode by remember { mutableStateOf("Send") }
+    var selectedPanel by remember { mutableStateOf("Transfer") }
     var peers by remember { mutableStateOf<List<ProTransferNetwork.Peer>>(emptyList()) }
     var session by remember { mutableStateOf<ProTransferNetwork.Session?>(null) }
     val latestSession by rememberUpdatedState(session)
@@ -306,6 +307,21 @@ fun ProTransferNetworkPanel() {
             }
         }
       }
+      Card(Modifier.fillMaxWidth(), shape = RoundedCornerShape(18.dp)) {
+        Row(Modifier.fillMaxWidth().padding(6.dp), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+          listOf("Transfer" to Icons.Default.Send, "History" to Icons.Default.History, "Security" to Icons.Default.Shield).forEach { (tab, icon) ->
+            val selected = selectedPanel == tab
+            Surface(onClick = { selectedPanel = tab }, modifier = Modifier.weight(1f), shape = RoundedCornerShape(13.dp),
+              color = if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface) {
+              Column(Modifier.padding(vertical = 10.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Icon(icon, null, tint = if (selected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(tab, style = MaterialTheme.typography.labelMedium, fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal)
+              }
+            }
+          }
+        }
+      }
+      if (selectedPanel == "Transfer") {
       ElevatedCard(Modifier.fillMaxWidth(), shape = RoundedCornerShape(24.dp), elevation = CardDefaults.elevatedCardElevation(defaultElevation = 2.dp)) {
         Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
             Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(MaterialTheme.colorScheme.surfaceVariant).padding(4.dp),
@@ -556,6 +572,54 @@ fun ProTransferNetworkPanel() {
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                 }
             }
+        }
+      }
+      } else if (selectedPanel == "History") {
+        ElevatedCard(Modifier.fillMaxWidth(), shape = RoundedCornerShape(24.dp)) {
+          Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+              Column(Modifier.weight(1f)) {
+                Text("Transfer history", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                Text("${records.size} saved transfers", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+              }
+              IconButton(onClick = { refreshHistory() }) { Icon(Icons.Default.Refresh, "Refresh history") }
+            }
+            if (records.isEmpty()) Text("Transfer history is empty.", style = MaterialTheme.typography.bodyMedium)
+            records.take(50).forEach { record ->
+              Row(Modifier.fillMaxWidth().padding(vertical = 5.dp), verticalAlignment = Alignment.CenterVertically) {
+                Icon(when (record.state) { "Completed" -> Icons.Default.CheckCircle; "Paused" -> Icons.Default.PauseCircle; "Failed" -> Icons.Default.ErrorOutline; else -> Icons.Default.InsertDriveFile }, null, tint = MaterialTheme.colorScheme.primary)
+                Spacer(Modifier.width(9.dp))
+                Column(Modifier.weight(1f)) {
+                  Text(record.fileName, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                  Text("${record.state} • ${formatTransferBytes(record.transferred)} / ${formatTransferBytes(record.bytes)}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                  Text("Device • ${record.peerId}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+              }
+              HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+            }
+          }
+        }
+      } else {
+        ElevatedCard(Modifier.fillMaxWidth(), shape = RoundedCornerShape(24.dp)) {
+          Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+              Icon(Icons.Default.Shield, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(28.dp))
+              Spacer(Modifier.width(10.dp))
+              Column(Modifier.weight(1f)) {
+                Text("Privacy & Security", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                Text("Local device-to-device transfer", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+              }
+            }
+            listOf("Encrypted session" to "Authenticated secure connection for paired devices.", "Trusted devices" to "Connect only to devices you recognize and have paired.", "No cloud relay" to "Files are transferred directly over the local network.", "Integrity check" to "Completed transfers are verified with SHA-256.").forEach { (title, description) ->
+              Row(verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Icon(Icons.Default.VerifiedUser, null, tint = MaterialTheme.colorScheme.primary)
+                Column(Modifier.weight(1f)) {
+                  Text(title, fontWeight = FontWeight.SemiBold)
+                  Text(description, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+              }
+            }
+          }
         }
       }
     }
