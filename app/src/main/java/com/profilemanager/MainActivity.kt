@@ -26,6 +26,14 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateColorAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.ui.draw.animateContentSize
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
@@ -1686,7 +1694,7 @@ private fun PaneBrowser(
             selected = selected + range
         }
     }
-    Column(modifier.fillMaxSize()) {
+    Column(modifier.fillMaxSize().animateContentSize(tween(220))) {
         if (pane.loading) LinearProgressIndicator(Modifier.fillMaxWidth())
         if (viewStyle.endsWith("icons")) {
             LazyVerticalGrid(
@@ -1714,10 +1722,11 @@ private fun PaneBrowser(
                 gridItems(visible, key = { it.doc.uri.toString() }) { item ->
                     val index = visible.indexOf(item)
                     val checked = item.doc.uri.toString() in selected
+                    val selectionColor by animateColorAsState(if (checked) MaterialTheme.colorScheme.primaryContainer else Color.Transparent, animationSpec = tween(180), label = "grid-selection")
                     Column(
                         Modifier.fillMaxWidth()
                             .onGloballyPositioned { itemBounds[item.doc.uri.toString()] = it.boundsInRoot() }
-                            .background(if (checked) Color(0xFFE5EFFD) else Color.Transparent, MaterialTheme.shapes.medium)
+                            .background(selectionColor, MaterialTheme.shapes.medium).animateContentSize(tween(180))
                             .combinedClickable(
                                 onClick = {
                                     if (selected.isNotEmpty()) {
@@ -1745,7 +1754,9 @@ private fun PaneBrowser(
                                     }
                                 }
                             }
-                            if (checked) Icon(Icons.Default.CheckCircle, "Selected", tint = Color(0xFF2475E8), modifier = Modifier.align(Alignment.BottomEnd).size(22.dp))
+                            AnimatedVisibility(visible = checked, modifier = Modifier.align(Alignment.BottomEnd), enter = scaleIn(animationSpec = tween(150)) + fadeIn(tween(150)), exit = scaleOut(animationSpec = tween(120)) + fadeOut(tween(120))) {
+                                Icon(Icons.Default.CheckCircle, "Selected", tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(22.dp))
+                            }
                         }
                         Text(item.name, maxLines = 2, overflow = TextOverflow.Ellipsis,
                             style = MaterialTheme.typography.bodyMedium, color = Color(0xFF30343B),
@@ -1779,9 +1790,10 @@ private fun PaneBrowser(
                 items(visible, key = { it.doc.uri.toString() }) { item ->
                     val index = visible.indexOf(item)
                     val checked = item.doc.uri.toString() in selected
+                    val selectionColor by animateColorAsState(if (checked) MaterialTheme.colorScheme.primaryContainer else Color.Transparent, animationSpec = tween(180), label = "list-selection")
                     Row(Modifier.fillMaxWidth()
                         .onGloballyPositioned { itemBounds[item.doc.uri.toString()] = it.boundsInRoot() }
-                        .background(if (checked) Color(0xFFE5EFFD) else Color.Transparent)
+                        .background(selectionColor).animateContentSize(tween(180))
                         .combinedClickable(
                             onClick = {
                                 if (selected.isNotEmpty()) selected = if (checked) selected - item.doc.uri.toString() else selected + item.doc.uri.toString()
@@ -1810,7 +1822,9 @@ private fun PaneBrowser(
                                 Text("Modified: " + java.text.SimpleDateFormat("yyyy-MM-dd HH:mm", java.util.Locale.getDefault()).format(java.util.Date(item.modified)), style = MaterialTheme.typography.labelSmall, color = Color.Gray, maxLines = 1)
                             }
                         }
-                        if (checked) Icon(Icons.Default.CheckCircle, "Selected", tint = Color(0xFF2475E8))
+                        AnimatedVisibility(visible = checked, enter = scaleIn(animationSpec = tween(150)) + fadeIn(tween(150)), exit = scaleOut(animationSpec = tween(120)) + fadeOut(tween(120))) {
+                            Icon(Icons.Default.CheckCircle, "Selected", tint = MaterialTheme.colorScheme.primary)
+                        }
                     }
                     HorizontalDivider(color = Color(0xFFEDEDED))
                 }

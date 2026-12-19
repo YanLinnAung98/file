@@ -1,6 +1,10 @@
 package com.profilemanager
 
 import androidx.compose.foundation.background
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.draw.animateContentSize
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -82,13 +86,14 @@ internal fun AppSettingsScreen(
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         rowOptions.forEach { (name, color) ->
                             val selected = accentName == name
+                            val swatchScale by animateFloatAsState(if (selected) 1f else 0.88f, animationSpec = tween(180), label = "accent-swatch-scale")
                             Column(
                                 Modifier.weight(1f).clickable { onAccentChange(name) }.padding(vertical = 4.dp),
                                 horizontalAlignment = Alignment.CenterHorizontally,
                                 verticalArrangement = Arrangement.spacedBy(4.dp)
                             ) {
                                 Box(
-                                    Modifier.size(34.dp).background(color, CircleShape),
+                                    Modifier.size(34.dp).graphicsLayer { scaleX = swatchScale; scaleY = swatchScale }.background(color, CircleShape),
                                     contentAlignment = Alignment.Center
                                 ) {
                                     if (selected) Icon(Icons.Default.Check, null, tint = Color.White, modifier = Modifier.size(19.dp))
@@ -157,7 +162,7 @@ private fun SettingsSection(
     icon: androidx.compose.ui.graphics.vector.ImageVector,
     content: @Composable ColumnScope.() -> Unit
 ) {
-    Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+    Card(Modifier.animateContentSize(tween(220)), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
         Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(9.dp)) {
                 Icon(icon, null, tint = MaterialTheme.colorScheme.primary)
