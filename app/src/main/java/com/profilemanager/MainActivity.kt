@@ -479,7 +479,7 @@ private fun ProFileManagerApp() {
     }
 
     fun openHomeCategory(category: String) {
-        layerShortcuts = layerShortcuts.map { if (it.pane == activePane && it.label == activeLayerLabel) it.copy(isHome = false) else it }
+        layerShortcuts = layerShortcuts.map { if (it.label == activeLayerLabel) it.copy(pane = Pane.PHONE, isHome = false) else it }
         homeScreen = false
         categoryFilter = category
         activePane = Pane.PHONE
@@ -1097,7 +1097,7 @@ private fun ProFileManagerApp() {
                     Text("Storage", style = MaterialTheme.typography.titleLarge, modifier = Modifier.padding(top = 16.dp))
                     Card(Modifier.fillMaxWidth().clickable {
                         homeScreen = false; categoryFilter = "All"; activePane = Pane.PHONE
-                        layerShortcuts = layerShortcuts.map { if (it.label == activeLayerLabel && it.pane == Pane.PHONE) it.copy(isHome = false) else it }
+                        layerShortcuts = layerShortcuts.map { if (it.label == activeLayerLabel) it.copy(pane = Pane.PHONE, isHome = false) else it }
                         if (phone.root == null) requestAllFilesAccess() else phone.root?.let { scan(Pane.PHONE, it, it, listOf(it)) }
                     }, colors = CardDefaults.cardColors(containerColor = Color(0xFFEAF2FF))) {
                         Column(Modifier.fillMaxWidth().padding(18.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1118,7 +1118,7 @@ private fun ProFileManagerApp() {
                     }
                     Card(Modifier.fillMaxWidth().clickable {
                         homeScreen = false; categoryFilter = "All"; activePane = Pane.SOURCE
-                        layerShortcuts = layerShortcuts.map { if (it.label == activeLayerLabel && it.pane == Pane.SOURCE) it.copy(isHome = false) else it }
+                        layerShortcuts = layerShortcuts.map { if (it.label == activeLayerLabel) it.copy(pane = Pane.SOURCE, isHome = false) else it }
                         if (source.root == null || !source.root!!.exists()) sourcePicker.launch(null)
                         else source.root?.let { scan(Pane.SOURCE, it, it, listOf(it)) }
                     }) {
