@@ -826,14 +826,14 @@ private fun ProFileManagerApp() {
               Text("Offline • Local storage", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             HorizontalDivider()
-            listOf("Local", "USB / SD", "Video Player", "MP3 Player", "Transfers", "Storage Analyzer", "Pro Transfer").forEach { entry ->
+            listOf("Local", "USB / SD", "Video Player", "MP3 Player", "Copy Queue", "Storage Analyzer", "Pro Transfer").forEach { entry ->
               NavigationDrawerItem(
                 icon = {
                   Icon(
                     when (entry) {
                       "Video Player" -> Icons.Default.VideoLibrary
                       "MP3 Player" -> Icons.Default.LibraryMusic
-                      "Transfers" -> Icons.Default.SwapVert
+                      "Copy Queue" -> Icons.Default.SwapVert
                       "Storage Analyzer" -> Icons.Default.DonutLarge
                       "Pro Transfer" -> Icons.Default.Send
                       "USB / SD" -> Icons.Default.Usb
@@ -847,7 +847,7 @@ private fun ProFileManagerApp() {
                   (entry == "USB / SD" && selectedTab == 0 && activePane == Pane.SOURCE) ||
                   (entry == "Video Player" && selectedTab == 5) ||
                   (entry == "MP3 Player" && selectedTab == 6) ||
-                  (entry == "Transfers" && selectedTab == 1) ||
+                  (entry == "Copy Queue" && selectedTab == 1) ||
                   (entry == "Storage Analyzer" && selectedTab == 4) ||
                   (entry == "Pro Transfer" && selectedTab == 3),
                 onClick = {
@@ -856,7 +856,7 @@ private fun ProFileManagerApp() {
                     "USB / SD" -> { selectedTab = 0; activePane = Pane.SOURCE; homeScreen = false; categoryFilter = "All"; if (source.root == null) sourcePicker.launch(null) }
                     "Video Player" -> { selectedTab = 5; homeScreen = false }
                     "MP3 Player" -> { selectedTab = 6; homeScreen = false }
-                    "Transfers" -> selectedTab = 1
+                    "Copy Queue" -> selectedTab = 1
                     "Storage Analyzer" -> selectedTab = 4
                     "Pro Transfer" -> selectedTab = 3
                   }
@@ -889,13 +889,13 @@ private fun ProFileManagerApp() {
                                     Image(painter = painterResource(R.drawable.file_manager_professional_wordmark), contentDescription = "File Manager Professional Pro", contentScale = androidx.compose.ui.layout.ContentScale.Fit, modifier = Modifier.width(132.dp).height(52.dp))
                                 } else {
                                     Text(
-                                        if (selectedTab == 5) "Video Player" else if (selectedTab == 6) "MP3 Player" else if (selectedTab == 4) "Storage Analyzer" else if (selectedTab == 3) "Pro Transfer" else if (selectedTab == 2) "Converter Center" else "Transfer Center",
+                                        if (selectedTab == 5) "Video Player" else if (selectedTab == 6) "MP3 Player" else if (selectedTab == 4) "Storage Analyzer" else if (selectedTab == 3) "Pro Transfer" else if (selectedTab == 2) "Converter Center" else "Copy Queue",
                                         color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis,
                                         style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold
                                     )
                                 }
                                 Text(
-                                    if (selectedTab == 5) "Browse • Play • Resume" else if (selectedTab == 6) "Music library • Playlists • Audio" else if (selectedTab == 4) "Large files • Duplicate detection" else if (selectedTab == 3) "Private device-to-device sharing" else if (selectedTab == 2) "File conversion tools" else if (selectedTab == 1) "Queue • Progress • History" else if (homeScreen) "Manage files and storage" else (activeState.stack.joinToString("  /  ") { it.name ?: "Folder" }.ifBlank { "Storage browser" }),
+                                    if (selectedTab == 5) "Browse • Play • Resume" else if (selectedTab == 6) "Music library • Playlists • Audio" else if (selectedTab == 4) "Large files • Duplicate detection" else if (selectedTab == 3) "Private device-to-device sharing" else if (selectedTab == 2) "File conversion tools" else if (selectedTab == 1) "Copy jobs • Progress • History" else if (homeScreen) "Manage files and storage" else (activeState.stack.joinToString("  /  ") { it.name ?: "Folder" }.ifBlank { "Storage browser" }),
                                     color = Color.White.copy(alpha = 0.78f), maxLines = 1, overflow = TextOverflow.Ellipsis,
                                     style = MaterialTheme.typography.labelSmall
                                 )
@@ -946,7 +946,7 @@ private fun ProFileManagerApp() {
                                     Icon(Icons.Default.MoreVert, contentDescription = "More", tint = Color.White)
                                 }
                                 DropdownMenu(expanded = overflowExpanded, onDismissRequest = { overflowExpanded = false }) {
-                                    (listOf("New folder", "Refresh", "Search this folder", if (favoritesOnly) "Show all files" else "Favorites only", "Transfers", if (showHiddenSystemFiles) "Hide hidden/system files" else "Show hidden/system files") + (if (search.isNotBlank()) listOf("Clear search") else emptyList())).forEach { action ->
+                                    (listOf("New folder", "Refresh", "Search this folder", if (favoritesOnly) "Show all files" else "Favorites only", "Copy Queue", if (showHiddenSystemFiles) "Hide hidden/system files" else "Show hidden/system files") + (if (search.isNotBlank()) listOf("Clear search") else emptyList())).forEach { action ->
                                         DropdownMenuItem(text = { Text(action) }, onClick = {
                                             overflowExpanded = false
                                             when (action) {
@@ -954,7 +954,7 @@ private fun ProFileManagerApp() {
                                                 "Search this folder" -> { searchExpanded = true; search = "" }
                                                 "Refresh" -> activeState.stack.lastOrNull()?.let { scan(activePane, it, activeState.root ?: it, activeState.stack) }
                                                 "Favorites only", "Show all files" -> { favoritesOnly = !favoritesOnly; message = if (favoritesOnly) "Showing favorite files only." else "Showing all files." }
-                                                "Transfers" -> selectedTab = 1
+                                                "Copy Queue" -> selectedTab = 1
                                                 "Show hidden/system files", "Hide hidden/system files" -> {
                                                     showHiddenSystemFiles = !showHiddenSystemFiles
                                                     message = if (showHiddenSystemFiles) "Hidden/system files are now visible." else "Hidden/system files are hidden."
@@ -1091,7 +1091,7 @@ private fun ProFileManagerApp() {
                         val failedJobs = history.count { it.state in setOf("Failed", "Skipped") }
                         Card(Modifier.fillMaxWidth()) {
                             Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                Text("Transfer Queue", style = MaterialTheme.typography.titleLarge)
+                                Text("Copy Queue", style = MaterialTheme.typography.titleLarge)
                                 Text("${activeJobs.size} active • $completedJobs completed • $failedJobs failed / skipped", style = MaterialTheme.typography.bodySmall)
                                 Text("Active data: ${formatBytes(activeJobs.sumOf { it.size })}", style = MaterialTheme.typography.labelMedium)
                                 Text(message, style = MaterialTheme.typography.bodySmall)
