@@ -234,6 +234,9 @@ private fun ProFileManagerApp() {
     var favoriteUris by remember { mutableStateOf<Set<String>>(emptySet()) }
     var favoritesOnly by remember { mutableStateOf(false) }
     var converterCategory by remember { mutableStateOf("All") }
+    var themeMode by remember { mutableStateOf("System") }
+    var accentName by remember { mutableStateOf("Ocean Blue") }
+    var confirmBeforeDelete by remember { mutableStateOf(true) }
 
     fun updatePane(which: Pane, value: PaneState) {
         if (which == Pane.SOURCE) source = value else phone = value
@@ -549,6 +552,9 @@ private fun ProFileManagerApp() {
         showThumbnails = prefs.getBoolean("show_video_thumbnails", true)
         showHiddenSystemFiles = prefs.getBoolean("show_hidden_system_files", false)
         favoriteUris = prefs.getStringSet("favorite_uris", emptySet())?.toSet() ?: emptySet()
+        themeMode = prefs.getString("theme_mode", "System") ?: "System"
+        accentName = prefs.getString("accent_name", "Ocean Blue") ?: "Ocean Blue"
+        confirmBeforeDelete = prefs.getBoolean("confirm_before_delete", true)
 
         // Restore open pages and their independent folder/back/forward stacks.
         var restoredPagesFound = false
@@ -806,34 +812,37 @@ private fun ProFileManagerApp() {
         }
     }
 
-    MaterialTheme(colorScheme = lightColorScheme(
-        primary = Color(0xFF2457D6),
-        onPrimary = Color.White,
-        secondary = Color(0xFF0F9D91),
-        background = Color(0xFFF4F7FB),
-        surface = Color.White,
-        surfaceVariant = Color(0xFFEDF2F8),
-        onSurface = Color(0xFF172033),
-        onSurfaceVariant = Color(0xFF64748B),
-        outline = Color(0xFFD8E0EB)
-    )) {
+    val useDarkTheme = themeMode == "Dark" || (themeMode == "System" && isSystemInDarkTheme())
+    val accentColor = appAccentColor(accentName)
+    val appColorScheme = if (useDarkTheme) darkColorScheme(
+        primary = accentColor, onPrimary = Color.White, secondary = Color(0xFF57C7B8),
+        background = Color(0xFF10141D), surface = Color(0xFF171D28), surfaceVariant = Color(0xFF252D3A),
+        onSurface = Color(0xFFE8EDF5), onSurfaceVariant = Color(0xFFA6B0C0), outline = Color(0xFF3B4657)
+    ) else lightColorScheme(
+        primary = accentColor, onPrimary = Color.White, secondary = Color(0xFF0F9D91),
+        background = Color(0xFFF4F7FB), surface = Color.White, surfaceVariant = Color(0xFFEDF2F8),
+        onSurface = Color(0xFF172033), onSurfaceVariant = Color(0xFF64748B), outline = Color(0xFFD8E0EB)
+    )
+    MaterialTheme(colorScheme = appColorScheme) {
       ModalNavigationDrawer(
         drawerState = drawerState,
         drawerContent = {
           ModalDrawerSheet {
-            Column(Modifier.fillMaxWidth().padding(18.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-              Image(painter = painterResource(R.drawable.file_manager_professional_wordmark), contentDescription = "File Manager Professional Pro", contentScale = androidx.compose.ui.layout.ContentScale.Fit, modifier = Modifier.fillMaxWidth().height(104.dp))
-              Text("Offline • Local storage", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-            HorizontalDivider()
-            listOf("Local", "USB / SD", "Video Player", "MP3 Player", "Copy Queue", "Storage Analyzer", "Pro Transfer").forEach { entry ->
+            Column(Modifier.fillMaxHeight()) {
+              Column(Modifier.fillMaxWidth().padding(18.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Image(painter = painterResource(R.drawable.file_manager_professional_wordmark), contentDescription = "File Manager Professional Pro", contentScale = androidx.compose.ui.layout.ContentScale.Fit, modifier = Modifier.fillMaxWidth().height(104.dp))
+                Text("Offline • Local storage", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+              }
+              HorizontalDivider()
+              Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
+            listOf("Local", "USB / SD", "Video Player", "MP3 Player", "File Console", "Storage Analyzer", "Pro Transfer").forEach { entry ->
               NavigationDrawerItem(
                 icon = {
                   Icon(
                     when (entry) {
                       "Video Player" -> Icons.Default.VideoLibrary
                       "MP3 Player" -> Icons.Default.LibraryMusic
-                      "Copy Queue" -> Icons.Default.SwapVert
+                      "File Console" -> Icons.Default.SwapVert
                       "Storage Analyzer" -> Icons.Default.DonutLarge
                       "Pro Transfer" -> Icons.Default.Send
                       "USB / SD" -> Icons.Default.Usb
@@ -847,7 +856,7 @@ private fun ProFileManagerApp() {
                   (entry == "USB / SD" && selectedTab == 0 && activePane == Pane.SOURCE) ||
                   (entry == "Video Player" && selectedTab == 5) ||
                   (entry == "MP3 Player" && selectedTab == 6) ||
-                  (entry == "Copy Queue" && selectedTab == 1) ||
+                  (entry == "File Console" && selectedTab == 1) ||
                   (entry == "Storage Analyzer" && selectedTab == 4) ||
                   (entry == "Pro Transfer" && selectedTab == 3),
                 onClick = {
@@ -856,13 +865,23 @@ private fun ProFileManagerApp() {
                     "USB / SD" -> { selectedTab = 0; activePane = Pane.SOURCE; homeScreen = false; categoryFilter = "All"; if (source.root == null) sourcePicker.launch(null) }
                     "Video Player" -> { selectedTab = 5; homeScreen = false }
                     "MP3 Player" -> { selectedTab = 6; homeScreen = false }
-                    "Copy Queue" -> selectedTab = 1
+                    "File Console" -> selectedTab = 1
                     "Storage Analyzer" -> selectedTab = 4
                     "Pro Transfer" -> selectedTab = 3
                   }
                   scope.launch { drawerState.close() }
                 },
                 modifier = Modifier.padding(horizontal = 10.dp)
+              )
+            }
+              }
+              HorizontalDivider()
+              NavigationDrawerItem(
+                icon = { Icon(Icons.Default.Settings, contentDescription = null) },
+                label = { Text("Settings") },
+                selected = selectedTab == 7,
+                onClick = { selectedTab = 7; homeScreen = false; scope.launch { drawerState.close() } },
+                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
               )
             }
           }
@@ -889,13 +908,13 @@ private fun ProFileManagerApp() {
                                     Image(painter = painterResource(R.drawable.file_manager_professional_wordmark), contentDescription = "File Manager Professional Pro", contentScale = androidx.compose.ui.layout.ContentScale.Fit, modifier = Modifier.width(132.dp).height(52.dp))
                                 } else {
                                     Text(
-                                        if (selectedTab == 5) "Video Player" else if (selectedTab == 6) "MP3 Player" else if (selectedTab == 4) "Storage Analyzer" else if (selectedTab == 3) "Pro Transfer" else if (selectedTab == 2) "Converter Center" else "Copy Queue",
+                                        if (selectedTab == 5) "Video Player" else if (selectedTab == 6) "MP3 Player" else if (selectedTab == 4) "Storage Analyzer" else if (selectedTab == 3) "Pro Transfer" else if (selectedTab == 2) "Converter Center" else if (selectedTab == 7) "Settings" else "File Console",
                                         color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis,
                                         style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold
                                     )
                                 }
                                 Text(
-                                    if (selectedTab == 5) "Browse • Play • Resume" else if (selectedTab == 6) "Music library • Playlists • Audio" else if (selectedTab == 4) "Large files • Duplicate detection" else if (selectedTab == 3) "Private device-to-device sharing" else if (selectedTab == 2) "File conversion tools" else if (selectedTab == 1) "Copy jobs • Progress • History" else if (homeScreen) "Manage files and storage" else (activeState.stack.joinToString("  /  ") { it.name ?: "Folder" }.ifBlank { "Storage browser" }),
+                                    if (selectedTab == 5) "Browse • Play • Resume" else if (selectedTab == 6) "Music library • Playlists • Audio" else if (selectedTab == 4) "Large files • Duplicate detection" else if (selectedTab == 3) "Private device-to-device sharing" else if (selectedTab == 2) "File conversion tools" else if (selectedTab == 1) "Copy jobs • Progress • History" else if (selectedTab == 7) "Personalize and manage your app" else if (homeScreen) "Manage files and storage" else (activeState.stack.joinToString("  /  ") { it.name ?: "Folder" }.ifBlank { "Storage browser" }),
                                     color = Color.White.copy(alpha = 0.78f), maxLines = 1, overflow = TextOverflow.Ellipsis,
                                     style = MaterialTheme.typography.labelSmall
                                 )
@@ -1066,7 +1085,23 @@ private fun ProFileManagerApp() {
                 }
             },
         ) { padding ->
-            if (selectedTab == 5 || selectedTab == 6) {
+            if (selectedTab == 7) {
+                AppSettingsScreen(
+                    modifier = Modifier.fillMaxSize().padding(padding),
+                    themeMode = themeMode,
+                    onThemeModeChange = { value -> themeMode = value; context.getSharedPreferences("file_manager_settings", android.content.Context.MODE_PRIVATE).edit().putString("theme_mode", value).apply() },
+                    accentName = accentName,
+                    onAccentChange = { value -> accentName = value; context.getSharedPreferences("file_manager_settings", android.content.Context.MODE_PRIVATE).edit().putString("accent_name", value).apply() },
+                    gridMode = gridMode,
+                    onGridModeChange = { value -> gridMode = value; viewStyle = if (value) "Medium icons" else "List"; context.getSharedPreferences("file_manager_settings", android.content.Context.MODE_PRIVATE).edit().putString("view_style", viewStyle).apply() },
+                    showThumbnails = showThumbnails,
+                    onThumbnailsChange = { value -> showThumbnails = value; context.getSharedPreferences("file_manager_settings", android.content.Context.MODE_PRIVATE).edit().putBoolean("show_video_thumbnails", value).apply() },
+                    showHiddenFiles = showHiddenSystemFiles,
+                    onShowHiddenFilesChange = { value -> showHiddenSystemFiles = value; context.getSharedPreferences("file_manager_settings", android.content.Context.MODE_PRIVATE).edit().putBoolean("show_hidden_system_files", value).apply() },
+                    confirmBeforeDelete = confirmBeforeDelete,
+                    onConfirmBeforeDeleteChange = { value -> confirmBeforeDelete = value; context.getSharedPreferences("file_manager_settings", android.content.Context.MODE_PRIVATE).edit().putBoolean("confirm_before_delete", value).apply() }
+                )
+            } else if (selectedTab == 5 || selectedTab == 6) {
                 MediaLibraryScreen(
                     mediaType = if (selectedTab == 5) MediaLibraryType.VIDEO else MediaLibraryType.AUDIO,
                     modifier = Modifier.fillMaxSize().padding(padding),
@@ -1091,7 +1126,7 @@ private fun ProFileManagerApp() {
                         val failedJobs = history.count { it.state in setOf("Failed", "Skipped") }
                         Card(Modifier.fillMaxWidth()) {
                             Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                Text("Copy Queue", style = MaterialTheme.typography.titleLarge)
+                                Text("File Console", style = MaterialTheme.typography.titleLarge)
                                 Text("${activeJobs.size} active • $completedJobs completed • $failedJobs failed / skipped", style = MaterialTheme.typography.bodySmall)
                                 Text("Active data: ${formatBytes(activeJobs.sumOf { it.size })}", style = MaterialTheme.typography.labelMedium)
                                 Text(message, style = MaterialTheme.typography.bodySmall)
