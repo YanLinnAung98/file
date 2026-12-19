@@ -9,6 +9,7 @@ import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.DefaultLoadControl
+import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
 
@@ -33,7 +34,12 @@ class PlaybackService : MediaSessionService() {
             .setBufferDurationsMs(15_000, 50_000, 1_000, 2_000)
             .build()
 
-        val exoPlayer = ExoPlayer.Builder(this)
+        // If a preferred hardware decoder fails to initialize, allow Media3 to try
+        // another compatible decoder exposed by the device before giving up.
+        val renderersFactory = DefaultRenderersFactory(this)
+            .setEnableDecoderFallback(true)
+
+        val exoPlayer = ExoPlayer.Builder(this, renderersFactory)
             .setLoadControl(loadControl)
             .setAudioAttributes(audioAttributes, true)
             .setHandleAudioBecomingNoisy(true)

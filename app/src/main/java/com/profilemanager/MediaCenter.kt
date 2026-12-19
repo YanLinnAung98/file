@@ -265,9 +265,17 @@ internal fun MediaCenter(uri: android.net.Uri, fileName: String, fileSize: Long,
             val resumeUri = queueUris.getOrNull(resumeIndex) ?: uri
             val resumePosition = prefs.getLong("position:" + resumeUri.toString(), 0L)
             val items = queueUris.map { itemUri ->
+                val itemName = if (itemUri == uri) fileName else itemUri.lastPathSegment ?: "Media"
+                val itemMime = runCatching {
+                    context.contentResolver.getType(itemUri)
+                        ?: android.webkit.MimeTypeMap.getSingleton().getMimeTypeFromExtension(
+                            itemName.substringAfterLast('.', "").lowercase()
+                        )
+                }.getOrNull()
                 MediaItem.Builder().setUri(itemUri)
+                    .apply { itemMime?.let { setMimeType(it) } }
                     .setMediaMetadata(androidx.media3.common.MediaMetadata.Builder()
-                        .setTitle(if (itemUri == uri) fileName else itemUri.lastPathSegment ?: "Media")
+                        .setTitle(itemName)
                         .build())
                     .build()
             }
