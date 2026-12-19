@@ -177,7 +177,7 @@ private fun BrowserFolderGlyph(
 
 private data class PaneState(val root: DocumentFile? = null, val stack: List<DocumentFile> = emptyList(), val items: List<BrowserItem> = emptyList(), val loading: Boolean = false)
 private enum class Pane { SOURCE, PHONE }
-private data class LayerShortcut(val pane: Pane, val folder: DocumentFile, val root: DocumentFile, val stack: List<DocumentFile>, val label: String, val backStack: List<List<DocumentFile>> = emptyList(), val forwardStack: List<List<DocumentFile>> = emptyList())
+private data class LayerShortcut(val pane: Pane, val folder: DocumentFile, val root: DocumentFile, val stack: List<DocumentFile>, val label: String, val backStack: List<List<DocumentFile>> = emptyList(), val forwardStack: List<List<DocumentFile>> = emptyList(), val isHome: Boolean = false)
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -261,7 +261,7 @@ private fun ProFileManagerApp() {
             if (pageLabelAtStart.isNotBlank()) {
                 layerShortcuts = layerShortcuts.map { page ->
                     if (page.pane == which && page.label == pageLabelAtStart) {
-                        page.copy(folder = folder, root = root, stack = stack.toList())
+                        page.copy(folder = folder, root = root, stack = stack.toList(), isHome = false)
                     } else page
                 }
             }
@@ -479,6 +479,7 @@ private fun ProFileManagerApp() {
     }
 
     fun openHomeCategory(category: String) {
+        layerShortcuts = layerShortcuts.map { if (it.pane == activePane && it.label == activeLayerLabel) it.copy(isHome = false) else it }
         homeScreen = false
         categoryFilter = category
         activePane = Pane.PHONE
@@ -570,7 +571,7 @@ private fun ProFileManagerApp() {
                         }.takeLast(40)
                     }
                     val pane = if (item.optString("pane") == "SOURCE") Pane.SOURCE else Pane.PHONE
-                    restored.add(LayerShortcut(pane, stack.last(), root, stack, item.optString("label"), historyStacks("back"), historyStacks("forward")))
+                    restored.add(LayerShortcut(pane, stack.last(), root, stack, item.optString("label"), historyStacks("back"), historyStacks("forward"), item.optBoolean("isHome", false)))
                 }
                 if (restored.isNotEmpty()) {
                     restoredPagesFound = true
@@ -580,8 +581,8 @@ private fun ProFileManagerApp() {
                     val page = layerShortcuts.firstOrNull { it.label == activeLayerLabel && it.pane == activePane } ?: layerShortcuts.first()
                     activeLayerLabel = page.label
                     activePane = page.pane
-                    homeScreen = false
-                    scan(page.pane, page.folder, page.root, page.stack, page.label)
+                    homeScreen = page.isHome
+                    if (!page.isHome) scan(page.pane, page.folder, page.root, page.stack, page.label)
                 }
             }
         } catch (_: Throwable) { }
@@ -639,6 +640,7 @@ private fun ProFileManagerApp() {
                 pages.put(JSONObject().apply {
                     put("pane", page.pane.name)
                     put("label", page.label)
+                    put("isHome", page.isHome)
                     put("rootUri", page.root.uri.toString())
                     put("stack", encodeStack(page.stack))
                     put("stackUris", encodeStackUris(page.stack))
@@ -854,27 +856,26 @@ private fun ProFileManagerApp() {
                                     style = MaterialTheme.typography.labelSmall
                                 )
                             }
-                            if (!homeScreen && selectedTab == 0) {
+                            if (selectedTab == 0) {
                                 IconButton(onClick = {
-                                    val current = activeState.stack.lastOrNull() ?: activeState.root
-                                    if (current != null) {
-                                        if (layerShortcuts.size >= 8) {
-                                            message = "Maximum 8 layers are supported. Close a layer before duplicating."
-                                        } else {
-                                            if (layerShortcuts.isEmpty()) {
-                                                val first = LayerShortcut(activePane, current, activeState.root ?: current, activeState.stack.toList(), "Page 1")
-                                                layerShortcuts = listOf(first)
-                                            }
-                                            val nextNumber = (layerShortcuts.mapNotNull { it.label.removePrefix("Page ").toIntOrNull() }.maxOrNull() ?: 0) + 1
-                                            val page = LayerShortcut(activePane, current, activeState.root ?: current, activeState.stack.toList(), "Page $nextNumber")
-                                            layerShortcuts = (layerShortcuts + page).take(8)
-                                            activeLayerLabel = page.label
-                                            scan(activePane, current, activeState.root ?: current, activeState.stack, page.label)
-                                            message = "${page.label} opened. Navigate to a different folder without changing the other pages."
-                                        }
+                                    if (layerShortcuts.size >= 8) {
+                                        message = "Maximum 8 pages are supported. Close a page before opening another."
+                                    } else {
+                                        val fallbackRoot = DocumentFile.fromFile(Environment.getExternalStorageDirectory())
+                                        val pageRoot = activeState.root ?: if (activePane == Pane.SOURCE) source.root ?: fallbackRoot else phone.root ?: fallbackRoot
+                                        val nextNumber = (layerShortcuts.mapNotNull { it.label.removePrefix("Page ").toIntOrNull() }.maxOrNull() ?: 0) + 1
+                                        val page = LayerShortcut(Pane.PHONE, pageRoot, pageRoot, listOf(pageRoot), "Page $nextNumber", isHome = true)
+                                        layerShortcuts = layerShortcuts + page
+                                        activePane = Pane.PHONE
+                                        activeLayerLabel = page.label
+                                        homeScreen = true
+                                        categoryFilter = "All"
+                                        search = ""
+                                        searchExpanded = false
+                                        message = "${page.label} opened at Home. Choose Phone Storage or USB / OTG Storage."
                                     }
                                 }, modifier = Modifier.size(40.dp)) {
-                                    Icon(Icons.Default.Add, contentDescription = "Open new page", tint = Color.White)
+                                    Icon(Icons.Default.Add, contentDescription = "Open new Home page", tint = Color.White)
                                 }
                             }
                             IconButton(onClick = { globalSearchOpen = true }, modifier = Modifier.size(40.dp)) {
@@ -950,7 +951,7 @@ private fun ProFileManagerApp() {
                             }
                         }
                         // Dedicated layer strip: contains only open layers, never the current path.
-                        if (layerShortcuts.size > 1) Surface(color = Color(0xFF104B98)) {
+                        if (layerShortcuts.isNotEmpty()) Surface(color = Color(0xFF104B98)) {
                             Row(
                                 Modifier.fillMaxWidth().height(38.dp).padding(horizontal = 8.dp).horizontalScroll(rememberScrollState()),
                                 verticalAlignment = Alignment.CenterVertically,
@@ -977,8 +978,8 @@ private fun ProFileManagerApp() {
                                             Modifier.clickable {
                                                 activePane = shortcut.pane
                                                 activeLayerLabel = shortcut.label
-                                                homeScreen = false; selectedTab = 0; categoryFilter = "All"
-                                                scan(shortcut.pane, shortcut.folder, shortcut.root, shortcut.stack, shortcut.label)
+                                                homeScreen = shortcut.isHome; selectedTab = 0; categoryFilter = "All"
+                                                if (!shortcut.isHome) scan(shortcut.pane, shortcut.folder, shortcut.root, shortcut.stack, shortcut.label)
                                             }.padding(vertical = 5.dp),
                                             verticalAlignment = Alignment.CenterVertically
                                         ) {
@@ -986,7 +987,7 @@ private fun ProFileManagerApp() {
                                             Spacer(Modifier.width(4.dp))
                                             Column {
                                                 Text(shortcut.label, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelSmall)
-                                                Text(shortcut.folder.name ?: "Folder", color = Color.White.copy(alpha = 0.72f), maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelSmall)
+                                                Text(if (shortcut.isHome) "Home • Choose storage" else (shortcut.folder.name ?: "Folder"), color = Color.White.copy(alpha = 0.72f), maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelSmall)
                                             }
                                         }
                                         IconButton(
@@ -1000,9 +1001,9 @@ private fun ProFileManagerApp() {
                                                         val next = remaining[minOf(pageIndex, remaining.lastIndex)]
                                                         activePane = next.pane
                                                         activeLayerLabel = next.label
-                                                        homeScreen = false
+                                                        homeScreen = next.isHome
                                                         selectedTab = 0
-                                                        scan(next.pane, next.folder, next.root, next.stack, next.label)
+                                                        if (!next.isHome) scan(next.pane, next.folder, next.root, next.stack, next.label)
                                                     } else {
                                                         activeLayerLabel = ""
                                                         homeScreen = true
@@ -1072,9 +1073,31 @@ private fun ProFileManagerApp() {
                 val availableBytes = stats?.availableBytes ?: freeBytes
                 val usedBytes = (totalBytes - availableBytes).coerceAtLeast(0L)
                 Column(Modifier.fillMaxSize().padding(padding).verticalScroll(rememberScrollState()).padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                    if (layerShortcuts.isNotEmpty()) {
+                        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(top = 10.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                            layerShortcuts.forEach { page ->
+                                val selected = page.pane == activePane && page.label == activeLayerLabel
+                                Surface(color = if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant, shape = MaterialTheme.shapes.large, modifier = Modifier.clickable {
+                                    activePane = page.pane
+                                    activeLayerLabel = page.label
+                                    homeScreen = page.isHome
+                                    selectedTab = 0
+                                    categoryFilter = "All"
+                                    if (!page.isHome) scan(page.pane, page.folder, page.root, page.stack, page.label)
+                                }) {
+                                    Row(Modifier.padding(horizontal = 12.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                                        Icon(if (page.isHome) Icons.Default.Home else if (page.pane == Pane.SOURCE) Icons.Default.Usb else Icons.Default.Folder, null, modifier = Modifier.size(16.dp))
+                                        Spacer(Modifier.width(5.dp))
+                                        Text(page.label, style = MaterialTheme.typography.labelMedium)
+                                    }
+                                }
+                            }
+                        }
+                    }
                     Text("Storage", style = MaterialTheme.typography.titleLarge, modifier = Modifier.padding(top = 16.dp))
                     Card(Modifier.fillMaxWidth().clickable {
                         homeScreen = false; categoryFilter = "All"; activePane = Pane.PHONE
+                        layerShortcuts = layerShortcuts.map { if (it.label == activeLayerLabel && it.pane == Pane.PHONE) it.copy(isHome = false) else it }
                         if (phone.root == null) requestAllFilesAccess() else phone.root?.let { scan(Pane.PHONE, it, it, listOf(it)) }
                     }, colors = CardDefaults.cardColors(containerColor = Color(0xFFEAF2FF))) {
                         Column(Modifier.fillMaxWidth().padding(18.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1095,6 +1118,7 @@ private fun ProFileManagerApp() {
                     }
                     Card(Modifier.fillMaxWidth().clickable {
                         homeScreen = false; categoryFilter = "All"; activePane = Pane.SOURCE
+                        layerShortcuts = layerShortcuts.map { if (it.label == activeLayerLabel && it.pane == Pane.SOURCE) it.copy(isHome = false) else it }
                         if (source.root == null || !source.root!!.exists()) sourcePicker.launch(null)
                         else source.root?.let { scan(Pane.SOURCE, it, it, listOf(it)) }
                     }) {
