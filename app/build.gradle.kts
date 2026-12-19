@@ -47,28 +47,21 @@ dependencies {
     debugImplementation("androidx.compose.ui:ui-tooling")
 }
 
-// TEMP DIAGNOSTIC (remove after CI is green): surface failure details as
-// GitHub annotations so they are visible without log access.
+// TEMP DIAGNOSTIC (remove after CI is green): surface lint errors as one
+// multiline GitHub annotation so they are visible without log access.
 gradle.buildFinished {
-    val failure = this.failure
-    if (failure != null) {
-        var e: Throwable? = failure
-        var depth = 0
-        while (e != null && depth < 6) {
-            e.message?.lineSequence()?.take(100)?.forEach { println("::error::BUILD $it") }
-            e = e.cause
-            depth++
-        }
+    if (this.failure != null) {
+        val lines = mutableListOf<String>()
         val report = file("build/reports/lint-results-debug.txt")
         if (report.exists()) {
-            report.readLines().filter { it.contains("Error:") || it.contains("error:") }
-                .take(60).forEach { println("::error::LINT $it") }
+            val all = report.readLines()
+            lines += all.filter { it.contains("Error", ignoreCase = true) }.take(40)
+            lines += all.takeLast(5)
+        } else {
+            lines += "no lint report; reports dir: " +
+                (file("build/reports").listFiles()?.joinToString { it.name } ?: "missing")
         }
-        file("build/test-results/testDebugUnitTest").listFiles()
-            ?.filter { it.name.endsWith(".xml") }
-            ?.forEach { xml ->
-                xml.readLines().filter { it.contains("<failure") || it.contains("<error") }
-                    .take(20).forEach { println("::error::TEST $it") }
-            }
+        val msg = lines.joinToString("%0A") { it.replace("%", "%25").replace("\r", "") }
+        println("::error::LINTDIAG $msg")
     }
 }
