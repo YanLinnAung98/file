@@ -70,9 +70,8 @@ internal fun MediaLibraryScreen(
         android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.R || Environment.isExternalStorageManager()
     }
     val entries by produceState<List<MediaLibraryEntry>>(emptyList(), mediaType, refreshKey, hasAccess) {
-        value = emptyList()
-        if (hasAccess) value = withContext(Dispatchers.IO) {
-            runCatching {
+        value = withContext(Dispatchers.IO) {
+            if (!hasAccess) emptyList() else runCatching {
                 val collection = if (mediaType == MediaLibraryType.VIDEO)
                     MediaStore.Video.Media.EXTERNAL_CONTENT_URI else MediaStore.Audio.Media.EXTERNAL_CONTENT_URI
                 val projection = arrayOf(
