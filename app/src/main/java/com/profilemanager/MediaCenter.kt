@@ -10,6 +10,8 @@ import android.content.ContextWrapper
 import android.content.ComponentName
 import android.media.AudioManager
 import android.media.MediaMetadataRetriever
+import android.content.ContentValues
+import android.provider.MediaStore
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.pdf.PdfRenderer
@@ -59,6 +61,7 @@ import androidx.media3.ui.TrackSelectionDialogBuilder
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.zip.ZipInputStream
 
@@ -112,6 +115,8 @@ private tailrec fun Context.findActivity(): Activity? = when (this) {
 @Composable
 internal fun MediaCenter(uri: android.net.Uri, fileName: String, fileSize: Long, onClose: () -> Unit) {
     val context = androidx.compose.ui.platform.LocalContext.current
+    val frameCaptureScope = rememberCoroutineScope()
+    var frameCaptureBusy by remember(uri) { mutableStateOf(false) }
     val isLandscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
     val mediaSettings = remember(context) { context.getSharedPreferences("media_player_settings", Context.MODE_PRIVATE) }
     val mime = remember(uri, fileName) {
@@ -454,6 +459,62 @@ internal fun MediaCenter(uri: android.net.Uri, fileName: String, fileSize: Long,
                         Text("${kind.name} • ${mediaFormatBytes(fileSize)}", color = Color.LightGray, style = MaterialTheme.typography.labelSmall)
                     }
                     if (kind == MediaKind.VIDEO) {
+                        IconButton(onClick = {
+                            if (!frameCaptureBusy) {
+                                val capturePositionMs = player?.currentPosition ?: 0L
+                                frameCaptureBusy = true
+                                frameCaptureScope.launch {
+                                    val result = withContext(Dispatchers.IO) {
+                                        runCatching {
+                                            val retriever = MediaMetadataRetriever()
+                                            try {
+                                                retriever.setDataSource(context, uri)
+                                                val frame = retriever.getFrameAtTime(capturePositionMs * 1_000L, MediaMetadataRetriever.OPTION_CLOSEST)
+                                                    ?: error("This frame could not be captured.")
+                                                val stamp = java.text.SimpleDateFormat("yyyyMMdd_HHmmss_SSS", java.util.Locale.US).format(java.util.Date())
+                                                val values = ContentValues().apply {
+                                                    put(MediaStore.Images.Media.DISPLAY_NAME, "ProFrame_$stamp.jpg")
+                                                    put(MediaStore.Images.Media.MIME_TYPE, "image/jpeg")
+                                                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                                                        put(MediaStore.Images.Media.RELATIVE_PATH, "Pictures/Pro File Manager")
+                                                        put(MediaStore.Images.Media.IS_PENDING, 1)
+                                                    }
+                                                }
+                                                val output = context.contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
+                                                    ?: error("Could not create photo in Gallery.")
+                                                try {
+                                                    context.contentResolver.openOutputStream(output)?.use { stream ->
+                                                        check(frame.compress(Bitmap.CompressFormat.JPEG, 96, stream)) { "Could not save captured frame." }
+                                                    } ?: error("Could not open photo output.")
+                                                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                                                        context.contentResolver.update(output, ContentValues().apply {
+                                                            put(MediaStore.Images.Media.IS_PENDING, 0)
+                                                        }, null, null)
+                                                    }
+                                                    output
+                                                } catch (failure: Throwable) {
+                                                    context.contentResolver.delete(output, null, null)
+                                                    throw failure
+                                                } finally {
+                                                    frame.recycle()
+                                                }
+                                            } finally {
+                                                retriever.release()
+                                            }
+                                        }
+                                    }
+                                    frameCaptureBusy = false
+                                    result.onSuccess {
+                                        android.widget.Toast.makeText(context, "Frame saved to Gallery • Pictures/Pro File Manager", android.widget.Toast.LENGTH_LONG).show()
+                                    }.onFailure {
+                                        android.widget.Toast.makeText(context, it.message ?: "Could not capture frame.", android.widget.Toast.LENGTH_LONG).show()
+                                    }
+                                }
+                            }
+                        }, enabled = !frameCaptureBusy) {
+                            if (frameCaptureBusy) CircularProgressIndicator(Modifier.size(20.dp), color = Color.White, strokeWidth = 2.dp)
+                            else Icon(Icons.Default.PhotoCamera, "Capture video frame", tint = Color.White)
+                        }
                         IconButton(onClick = { controlsLocked = !controlsLocked }) {
                             Icon(if (controlsLocked) Icons.Default.Lock else Icons.Default.LockOpen, if (controlsLocked) "Unlock controls" else "Lock controls", tint = Color.White)
                         }
