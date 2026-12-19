@@ -474,7 +474,8 @@ internal fun MediaCenter(uri: android.net.Uri, fileName: String, fileSize: Long,
                                     overflow = TextOverflow.Ellipsis,
                                     style = MaterialTheme.typography.labelSmall
                                 )
-                            }\n                            Spacer(Modifier.height(18.dp))
+                            }
+                            Spacer(Modifier.height(18.dp))
                             Slider(
                                 value = if (audioDuration > 0L) audioPosition.coerceAtMost(audioDuration).toFloat() else 0f,
                                 onValueChange = { audioPosition = it.toLong() },
