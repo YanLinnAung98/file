@@ -62,7 +62,7 @@ import java.util.zip.ZipInputStream
 
 private enum class MediaKind { VIDEO, AUDIO, IMAGE, PDF, TEXT, ARCHIVE, OTHER }
 
-private data class AudioTrackMetadata(val title: String?, val artist: String?, val album: String?, val artwork: Bitmap?)
+private data class AudioTrackMetadata(val title: String?, val artist: String?, val album: String?, val artwork: Bitmap?, val artworkBytes: ByteArray?)
 
 private fun mediaKind(name: String, mime: String?): MediaKind {
     val ext = name.substringAfterLast('.', "").lowercase()
@@ -245,19 +245,59 @@ internal fun MediaCenter(uri: android.net.Uri, fileName: String, fileSize: Long,
                     val artist = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ARTIST)
                         ?: retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ALBUMARTIST)
                     val album = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ALBUM)
-                    val artwork = retriever.embeddedPicture?.let { bytes -> BitmapFactory.decodeByteArray(bytes, 0, bytes.size) }
-                    AudioTrackMetadata(title, artist, album, artwork)
+                    val artworkBytes = retriever.embeddedPicture?.let { bytes ->
+                        val decoded = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+                        if (decoded == null) null else {
+                            val maxSide = 512
+                            val scale = minOf(1f, maxSide.toFloat() / maxOf(decoded.width, decoded.height).coerceAtLeast(1))
+                            val scaled = if (scale < 1f) Bitmap.createScaledBitmap(
+                                decoded,
+                                (decoded.width * scale).toInt().coerceAtLeast(1),
+                                (decoded.height * scale).toInt().coerceAtLeast(1),
+                                true
+                            ) else decoded
+                            val output = java.io.ByteArrayOutputStream()
+                            scaled.compress(Bitmap.CompressFormat.JPEG, 85, output)
+                            if (scaled !== decoded) scaled.recycle()
+                            decoded.recycle()
+                            output.toByteArray()
+                        }
+                    }
+                    val artwork = artworkBytes?.let { bytes -> BitmapFactory.decodeByteArray(bytes, 0, bytes.size) }
+                    AudioTrackMetadata(title, artist, album, artwork, artworkBytes)
                 } finally {
                     retriever.release()
                 }
             }.getOrNull()
         }
     }
-    LaunchedEffect(trackMetadata, currentAudioUri) {
+    LaunchedEffect(trackMetadata, currentAudioUri, player) {
         val metadata = trackMetadata
         audioArtist = metadata?.artist?.takeIf { it.isNotBlank() } ?: "Local audio"
         audioAlbum = metadata?.album.orEmpty()
         metadata?.title?.takeIf { it.isNotBlank() }?.let { audioTitle = it }
+
+        // Publish embedded tags and a reasonably sized cover image to the Android
+        // MediaSession so the lock screen, Bluetooth displays and notification agree.
+        val controller = player
+        val currentItem = controller?.currentMediaItem
+        val itemUri = currentItem?.localConfiguration?.uri
+        if (controller != null && currentItem != null && itemUri == currentAudioUri) {
+            val sessionMetadata = currentItem.mediaMetadata.buildUpon()
+                .setTitle(metadata?.title?.takeIf { it.isNotBlank() } ?: currentItem.mediaMetadata.title ?: fileName)
+                .setArtist(metadata?.artist?.takeIf { it.isNotBlank() } ?: "Local audio")
+                .setAlbumTitle(metadata?.album?.takeIf { it.isNotBlank() })
+                .apply {
+                    metadata?.artworkBytes?.let {
+                        setArtworkData(it, androidx.media3.common.MediaMetadata.PICTURE_TYPE_FRONT_COVER)
+                    }
+                }
+                .build()
+            val itemIndex = controller.currentMediaItemIndex
+            if (itemIndex >= 0) {
+                controller.replaceMediaItem(itemIndex, currentItem.buildUpon().setMediaMetadata(sessionMetadata).build())
+            }
+        }
     }
     DisposableEffect(trackMetadata) {
         val artwork = trackMetadata?.artwork
