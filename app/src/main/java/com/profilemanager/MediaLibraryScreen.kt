@@ -38,6 +38,23 @@ internal data class MediaLibraryEntry(
     val mime: String?
 )
 
+private fun libraryMediaClock(ms: Long): String {
+    val totalSeconds = (ms / 1000L).coerceAtLeast(0L)
+    val hours = totalSeconds / 3600L
+    val minutes = (totalSeconds % 3600L) / 60L
+    val seconds = totalSeconds % 60L
+    return if (hours > 0) "%d:%02d:%02d".format(hours, minutes, seconds) else "%d:%02d".format(minutes, seconds)
+}
+
+private fun libraryFormatBytes(bytes: Long): String {
+    if (bytes < 1024L) return "$bytes B"
+    val units = listOf("KB", "MB", "GB", "TB")
+    var value = bytes.toDouble()
+    var index = -1
+    do { value /= 1024.0; index++ } while (value >= 1024.0 && index < units.lastIndex)
+    return "%.1f %s".format(value, units[index])
+}
+
 @Composable
 internal fun MediaLibraryScreen(
     mediaType: MediaLibraryType,
@@ -197,7 +214,7 @@ internal fun MediaLibraryScreen(
                             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                 Text(entry.name, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
                                 Text(
-                                    "${if (entry.durationMs > 0) mediaClock(entry.durationMs) else "Unknown duration"} • ${mediaFormatBytes(entry.size)}",
+                                    "${if (entry.durationMs > 0) libraryMediaClock(entry.durationMs) else "Unknown duration"} • ${libraryFormatBytes(entry.size)}",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
