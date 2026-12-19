@@ -46,22 +46,3 @@ dependencies {
     testImplementation("junit:junit:4.13.2")
     debugImplementation("androidx.compose.ui:ui-tooling")
 }
-
-// TEMP DIAGNOSTIC (remove after CI is green): surface lint errors as one
-// multiline GitHub annotation so they are visible without log access.
-gradle.buildFinished {
-    if (this.failure != null) {
-        val lines = mutableListOf<String>()
-        val report = file("build/reports/lint-results-debug.txt")
-        if (report.exists()) {
-            val all = report.readLines()
-            lines += all.filter { it.contains("Error", ignoreCase = true) }.take(40)
-            lines += all.takeLast(5)
-        } else {
-            lines += "no lint report; reports dir: " +
-                (file("build/reports").listFiles()?.joinToString { it.name } ?: "missing")
-        }
-        val msg = lines.joinToString("%0A") { it.replace("%", "%25").replace("\r", "") }
-        println("::error::LINTDIAG $msg")
-    }
-}
