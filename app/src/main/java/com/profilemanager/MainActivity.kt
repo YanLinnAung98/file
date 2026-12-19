@@ -27,13 +27,14 @@ import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.animateColorAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
-import androidx.compose.ui.draw.animateContentSize
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
@@ -1754,8 +1755,8 @@ private fun PaneBrowser(
                                     }
                                 }
                             }
-                            AnimatedVisibility(visible = checked, modifier = Modifier.align(Alignment.BottomEnd), enter = scaleIn(animationSpec = tween(150)) + fadeIn(tween(150)), exit = scaleOut(animationSpec = tween(120)) + fadeOut(tween(120))) {
-                                Icon(Icons.Default.CheckCircle, "Selected", tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(22.dp))
+                            if (checked) {
+                                Icon(Icons.Default.CheckCircle, "Selected", tint = MaterialTheme.colorScheme.primary, modifier = Modifier.align(Alignment.BottomEnd).size(22.dp))
                             }
                         }
                         Text(item.name, maxLines = 2, overflow = TextOverflow.Ellipsis,
