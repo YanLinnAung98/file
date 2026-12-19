@@ -68,6 +68,8 @@ internal fun MediaLibraryScreen(
     val context = androidx.compose.ui.platform.LocalContext.current
     var query by remember(mediaType) { mutableStateOf("") }
     var sortNewest by remember(mediaType) { mutableStateOf(true) }
+    var libraryTab by remember(mediaType) { mutableStateOf("All Videos") }
+    var favoriteUris by remember(mediaType) { mutableStateOf(context.getSharedPreferences("video_library", android.content.Context.MODE_PRIVATE).getStringSet("favorites", emptySet())?.toSet() ?: emptySet()) }
     var refreshKey by remember(mediaType) { mutableIntStateOf(0) }
     var hasAccess by remember {
         mutableStateOf(
@@ -146,13 +148,16 @@ internal fun MediaLibraryScreen(
             }
         }
     }
-    val visible = remember(entries, query, sortNewest) {
-        entries.filter {
-            it.name.contains(query, true) ||
-                it.artist?.contains(query, true) == true ||
-                it.album?.contains(query, true) == true
-        }
-            .let { list -> if (sortNewest) list.sortedByDescending { it.modified } else list.sortedBy { it.name.lowercase() } }
+    val visible = remember(entries, query, sortNewest, libraryTab, favoriteUris) {
+        entries.filter { entry ->
+            val queryMatch = entry.name.contains(query, true) || entry.artist?.contains(query, true) == true || entry.album?.contains(query, true) == true
+            val tabMatch = when (libraryTab) {
+                "Recent" -> entry.modified >= System.currentTimeMillis() - 7L * 24L * 60L * 60L * 1000L
+                "Favorites" -> entry.uri.toString() in favoriteUris
+                else -> true
+            }
+            queryMatch && tabMatch
+        }.let { list -> if (sortNewest) list.sortedByDescending { it.modified } else list.sortedBy { it.name.lowercase() } }
     }
     Column(modifier.background(MaterialTheme.colorScheme.background)) {
         Column(Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 14.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
@@ -178,6 +183,13 @@ internal fun MediaLibraryScreen(
                             }
                         }
                         Icon(if (mediaType == MediaLibraryType.VIDEO) Icons.Default.PlayCircleFilled else Icons.Default.LibraryMusic, null, tint = Color.White.copy(alpha = .92f), modifier = Modifier.size(62.dp))
+                    }
+                }
+            }
+            if (mediaType == MediaLibraryType.VIDEO) {
+                Row(Modifier.fillMaxWidth().horizontalScroll(androidx.compose.foundation.rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf("All Videos", "Folders", "Recent", "Favorites").forEach { tab ->
+                        FilterChip(selected = libraryTab == tab, onClick = { libraryTab = tab }, label = { Text(tab) })
                     }
                 }
             }
