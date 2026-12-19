@@ -508,7 +508,7 @@ private fun ProFileManagerApp() {
                     if (change == null) {
                         tracking = false
                     } else {
-                        val delta = change.positionChange()
+                        val delta = change.position - change.previousPosition
                         totalX += delta.x
                         totalY += delta.y
                         if (abs(totalX) > abs(totalY) * 1.2f && abs(totalX) > 18f) change.consume()
