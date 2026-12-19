@@ -115,6 +115,8 @@ internal fun MediaCenter(uri: android.net.Uri, fileName: String, fileSize: Long,
     var sleepMenu by remember(uri) { mutableStateOf(false) }
     var gestureHint by remember(uri) { mutableStateOf("Left: brightness • Right: volume") }
     var showEqualizer by remember(uri) { mutableStateOf(false) }
+    var equalizerData by remember(uri) { mutableStateOf<EqualizerSnapshot?>(null) }
+    var equalizerPresetMenu by remember(uri) { mutableStateOf(false) }
     var shuffleEnabled by remember(uri) { mutableStateOf(mediaSettings.getBoolean("shuffle_enabled", false)) }
     var repeatMode by remember(uri) { mutableIntStateOf(mediaSettings.getInt("repeat_mode", androidx.media3.common.Player.REPEAT_MODE_OFF).coerceIn(androidx.media3.common.Player.REPEAT_MODE_OFF, androidx.media3.common.Player.REPEAT_MODE_ONE)) }
     var audioIsPlaying by remember(uri) { mutableStateOf(false) }
@@ -260,6 +262,60 @@ internal fun MediaCenter(uri: android.net.Uri, fileName: String, fileSize: Long,
     DisposableEffect(trackMetadata) {
         val artwork = trackMetadata?.artwork
         onDispose { if (artwork != null && !artwork.isRecycled) artwork.recycle() }
+    }
+
+    if (showEqualizer) {
+        AlertDialog(
+            onDismissRequest = { showEqualizer = false },
+            title = { Text("Audio Equalizer") },
+            text = {
+                val info = equalizerData
+                if (info == null) {
+                    Text("Equalizer is not available on this device or audio session.")
+                } else {
+                    Column(Modifier.heightIn(max = 520.dp).verticalScroll(rememberScrollState())) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
+                            Text(if (info.enabled) "Enabled" else "Disabled")
+                            Switch(checked = info.enabled, onCheckedChange = {
+                                PlaybackService.setEqualizerEnabled(it)
+                                equalizerData = PlaybackService.snapshotEqualizer()
+                            })
+                        }
+                        Box {
+                            OutlinedButton(onClick = { equalizerPresetMenu = true }, enabled = info.presets.isNotEmpty()) { Text("Presets") }
+                            DropdownMenu(expanded = equalizerPresetMenu, onDismissRequest = { equalizerPresetMenu = false }) {
+                                info.presets.forEachIndexed { index, preset ->
+                                    DropdownMenuItem(text = { Text(preset) }, onClick = {
+                                        PlaybackService.useEqualizerPreset(index)
+                                        equalizerData = PlaybackService.snapshotEqualizer()
+                                        equalizerPresetMenu = false
+                                    })
+                                }
+                            }
+                        }
+                        info.bandLevels.forEachIndexed { index, level ->
+                            val frequency = info.bandFrequenciesHz.getOrNull(index) ?: 0
+                            Column(Modifier.fillMaxWidth().padding(top = 8.dp)) {
+                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                    Text(if (frequency >= 1000) "${frequency / 1000} kHz" else "$frequency Hz", style = MaterialTheme.typography.labelMedium)
+                                    Text("${level / 100} dB", style = MaterialTheme.typography.labelMedium)
+                                }
+                                Slider(
+                                    value = level.toFloat(),
+                                    onValueChange = { value ->
+                                        PlaybackService.setEqualizerBand(index, value.toInt())
+                                        equalizerData = equalizerData?.copy(bandLevels = equalizerData!!.bandLevels.toMutableList().also { it[index] = value.toInt() })
+                                    },
+                                    valueRange = info.minLevel.toFloat()..info.maxLevel.toFloat(),
+                                    enabled = info.enabled
+                                )
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { showEqualizer = false }) { Text("Done") } }
+        )
     }
 
     Dialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
@@ -562,6 +618,10 @@ internal fun MediaCenter(uri: android.net.Uri, fileName: String, fileSize: Long,
                                 IconButton(onClick = { player?.seekToNextMediaItem() }, enabled = (player?.mediaItemCount ?: 0) > 1) {
                                     Icon(Icons.Default.SkipNext, "Next track", tint = Color.White, modifier = Modifier.size(34.dp))
                                 }
+                                IconButton(onClick = {
+                                    equalizerData = PlaybackService.snapshotEqualizer()
+                                    showEqualizer = true
+                                }) { Icon(Icons.Default.Equalizer, "Open equalizer", tint = Color.White) }
                                 IconButton(onClick = {
                                     repeatMode = when (repeatMode) {
                                         androidx.media3.common.Player.REPEAT_MODE_OFF -> androidx.media3.common.Player.REPEAT_MODE_ALL

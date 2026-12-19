@@ -2,15 +2,22 @@ package com.profilemanager
 
 import android.app.PendingIntent
 import android.content.Intent
+import android.content.Context
+import android.media.AudioManager
+import android.media.audiofx.Equalizer
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
 
+data class EqualizerSnapshot(val enabled: Boolean, val bandLevels: List<Int>, val bandFrequenciesHz: List<Int>, val minLevel: Int, val maxLevel: Int, val presets: List<String>)
+
+@androidx.media3.common.util.UnstableApi
 class PlaybackService : MediaSessionService() {
     private var player: ExoPlayer? = null
     private var mediaSession: MediaSession? = null
+    private var audioEqualizer: Equalizer? = null
 
     override fun onCreate() {
         super.onCreate()
@@ -27,6 +34,15 @@ class PlaybackService : MediaSessionService() {
             .build()
 
         player = exoPlayer
+        val audioManager = getSystemService(Context.AUDIO_SERVICE) as AudioManager
+        val audioSessionId = audioManager.generateAudioSessionId()
+        if (audioSessionId > 0) {
+            runCatching {
+                exoPlayer.setAudioSessionId(audioSessionId)
+                audioEqualizer = Equalizer(0, audioSessionId).apply { enabled = false }
+                activeEqualizer = audioEqualizer
+            }
+        }
 
         val launchIntent = packageManager.getLaunchIntentForPackage(packageName)
             ?: Intent(this, MainActivity::class.java)
@@ -42,8 +58,42 @@ class PlaybackService : MediaSessionService() {
             .build()
     }
 
-    override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? =
-        mediaSession
+    override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? = mediaSession
+
+    companion object {
+        @Volatile private var activeEqualizer: Equalizer? = null
+
+        fun snapshotEqualizer(): EqualizerSnapshot? = runCatching {
+            val effect = activeEqualizer ?: return null
+            val range = effect.bandLevelRange
+            val bands = (0 until effect.numberOfBands.toInt()).map { it.toShort() }
+            EqualizerSnapshot(
+                effect.enabled,
+                bands.map { effect.getBandLevel(it).toInt() },
+                bands.map { (effect.getCenterFreq(it) / 1000).toInt() },
+                range[0].toInt(),
+                range[1].toInt(),
+                (0 until effect.numberOfPresets.toInt()).map { effect.getPresetName(it.toShort()) }
+            )
+        }.getOrNull()
+
+        fun setEqualizerEnabled(enabled: Boolean) { runCatching { activeEqualizer?.enabled = enabled } }
+        fun setEqualizerBand(band: Int, level: Int) {
+            runCatching {
+                val effect = activeEqualizer ?: return
+                if (band in 0 until effect.numberOfBands.toInt()) {
+                    val range = effect.bandLevelRange
+                    effect.setBandLevel(band.toShort(), level.coerceIn(range[0].toInt(), range[1].toInt()).toShort())
+                }
+            }
+        }
+        fun useEqualizerPreset(preset: Int) {
+            runCatching {
+                val effect = activeEqualizer ?: return
+                if (preset in 0 until effect.numberOfPresets.toInt()) effect.usePreset(preset.toShort())
+            }
+        }
+    }
 
     override fun onTaskRemoved(rootIntent: Intent?) {
         val activePlayer = player
@@ -55,6 +105,9 @@ class PlaybackService : MediaSessionService() {
 
     override fun onDestroy() {
         // Release the session before its player so no controller can dispatch new commands.
+        runCatching { audioEqualizer?.release() }
+        audioEqualizer = null
+        activeEqualizer = null
         mediaSession?.release()
         mediaSession = null
         player?.release()
