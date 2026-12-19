@@ -140,6 +140,13 @@ internal fun MediaCenter(uri: android.net.Uri, fileName: String, fileSize: Long,
     val context = androidx.compose.ui.platform.LocalContext.current
     val frameCaptureScope = rememberCoroutineScope()
     var frameCaptureBusy by remember(uri) { mutableStateOf(false) }
+    var capturedFrame by remember(uri) { mutableStateOf<Bitmap?>(null) }
+    var capturedPositionMs by remember(uri) { mutableLongStateOf(0L) }
+    var capturedVideoName by remember(uri) { mutableStateOf(fileName) }
+    var captureFormat by remember(uri) { mutableStateOf("JPG") }
+    var captureQuality by remember(uri) { mutableIntStateOf(95) }
+    var captureSaving by remember(uri) { mutableStateOf(false) }
+    var captureWasPlaying by remember(uri) { mutableStateOf(false) }
     val isLandscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
     val mediaSettings = remember(context) { context.getSharedPreferences("media_player_settings", Context.MODE_PRIVATE) }
     val mime = remember(uri, fileName) {
@@ -573,6 +580,111 @@ internal fun MediaCenter(uri: android.net.Uri, fileName: String, fileSize: Long,
         )
       }
     }
+    // Frame capture export dialog: preview + format + quality, saved to
+    // Pictures/Pro File Manager/Frame Captures (Exports hub + Gallery).
+    capturedFrame?.let { frame ->
+        MaterialTheme(colorScheme = PlayerDarkScheme) {
+            AlertDialog(
+                onDismissRequest = {
+                    if (!captureSaving) {
+                        capturedFrame = null
+                        frame.recycle()
+                        if (captureWasPlaying) player?.play()
+                    }
+                },
+                title = { Text("Save frame as photo") },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Image(
+                            bitmap = frame.asImageBitmap(),
+                            contentDescription = "Captured frame preview",
+                            contentScale = androidx.compose.ui.layout.ContentScale.Fit,
+                            modifier = Modifier.fillMaxWidth().heightIn(max = 240.dp)
+                        )
+                        Text(
+                            "Frame at " + formatCaptureTimestamp(capturedPositionMs) + " • " + frame.width + " × " + frame.height,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Text("Photo format", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            listOf("JPG", "PNG", "WebP").forEach { format ->
+                                FilterChip(
+                                    selected = captureFormat == format,
+                                    onClick = { captureFormat = format },
+                                    label = { Text(format) },
+                                    enabled = !captureSaving
+                                )
+                            }
+                        }
+                        if (captureFormat != "PNG") {
+                            Text("Quality", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                listOf(95 to "High", 85 to "Medium", 70 to "Small file").forEach { (quality, label) ->
+                                    FilterChip(
+                                        selected = captureQuality == quality,
+                                        onClick = { captureQuality = quality },
+                                        label = { Text(label) },
+                                        enabled = !captureSaving
+                                    )
+                                }
+                            }
+                        } else {
+                            Text("PNG is lossless — larger file, exact quality.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        Text(
+                            "Saved to Exports • Frame Captures (Pictures / Pro File Manager / Frame Captures) and your Gallery.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                },
+                confirmButton = {
+                    TextButton(enabled = !captureSaving, onClick = {
+                        captureSaving = true
+                        val format = captureFormat
+                        val quality = captureQuality
+                        val positionMs = capturedPositionMs
+                        val videoName = capturedVideoName
+                        frameCaptureScope.launch {
+                            val result = withContext(Dispatchers.IO) {
+                                runCatching {
+                                    saveCapturedFrame(context, frame, videoName, positionMs, format, quality)
+                                }
+                            }
+                            captureSaving = false
+                            capturedFrame = null
+                            frame.recycle()
+                            if (captureWasPlaying) player?.play()
+                            result.onSuccess { savedName ->
+                                android.widget.Toast.makeText(
+                                    context,
+                                    "Saved $savedName to Exports • Frame Captures",
+                                    android.widget.Toast.LENGTH_LONG
+                                ).show()
+                            }.onFailure { error ->
+                                android.widget.Toast.makeText(
+                                    context,
+                                    error.message ?: "Could not save the frame. Please try again.",
+                                    android.widget.Toast.LENGTH_LONG
+                                ).show()
+                            }
+                        }
+                    }) { Text(if (captureSaving) "Saving…" else "Save photo") }
+                },
+                dismissButton = {
+                    TextButton(enabled = !captureSaving, onClick = {
+                        capturedFrame = null
+                        frame.recycle()
+                        if (captureWasPlaying) player?.play()
+                    }) { Text("Cancel") }
+                }
+            )
+        }
+    }
+
 
     Dialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
       MaterialTheme(colorScheme = PlayerDarkScheme) {
@@ -588,60 +700,43 @@ internal fun MediaCenter(uri: android.net.Uri, fileName: String, fileSize: Long,
                     if (kind == MediaKind.VIDEO) {
                         IconButton(onClick = {
                             if (!frameCaptureBusy) {
-                                val capturePositionMs = player?.currentPosition ?: 0L
+                                val controller = player
+                                val captureUri = controller?.currentMediaItem?.localConfiguration?.uri ?: uri
+                                val capturePositionMs = controller?.currentPosition ?: 0L
+                                captureWasPlaying = controller?.isPlaying == true
+                                controller?.pause()
                                 frameCaptureBusy = true
                                 frameCaptureScope.launch {
                                     val result = withContext(Dispatchers.IO) {
                                         runCatching {
                                             val retriever = MediaMetadataRetriever()
                                             try {
-                                                retriever.setDataSource(context, uri)
-                                                val frame = retriever.getFrameAtTime(capturePositionMs * 1_000L, MediaMetadataRetriever.OPTION_CLOSEST)
-                                                    ?: error("This frame could not be captured.")
-                                                val stamp = java.text.SimpleDateFormat("yyyyMMdd_HHmmss_SSS", java.util.Locale.US).format(java.util.Date())
-                                                val values = ContentValues().apply {
-                                                    put(MediaStore.Images.Media.DISPLAY_NAME, "ProFrame_$stamp.jpg")
-                                                    put(MediaStore.Images.Media.MIME_TYPE, "image/jpeg")
-                                                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                                                        put(MediaStore.Images.Media.RELATIVE_PATH, "Pictures/Pro File Manager")
-                                                        put(MediaStore.Images.Media.IS_PENDING, 1)
-                                                    }
-                                                }
-                                                val output = context.contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
-                                                    ?: error("Could not create photo in Gallery.")
-                                                try {
-                                                    context.contentResolver.openOutputStream(output)?.use { stream ->
-                                                        check(frame.compress(Bitmap.CompressFormat.JPEG, 96, stream)) { "Could not save captured frame." }
-                                                    } ?: error("Could not open photo output.")
-                                                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                                                        context.contentResolver.update(output, ContentValues().apply {
-                                                            put(MediaStore.Images.Media.IS_PENDING, 0)
-                                                        }, null, null)
-                                                    }
-                                                    output
-                                                } catch (failure: Throwable) {
-                                                    context.contentResolver.delete(output, null, null)
-                                                    throw failure
-                                                } finally {
-                                                    frame.recycle()
-                                                }
+                                                retriever.setDataSource(context, captureUri)
+                                                retriever.getFrameAtTime(capturePositionMs * 1_000L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                                                    ?: retriever.getFrameAtTime(capturePositionMs * 1_000L, MediaMetadataRetriever.OPTION_CLOSEST)
+                                                    ?: error("This frame could not be captured. Try pausing on a clearer moment.")
                                             } finally {
                                                 retriever.release()
                                             }
                                         }
                                     }
                                     frameCaptureBusy = false
-                                    result.onSuccess {
-                                        android.widget.Toast.makeText(context, "Frame saved to Gallery • Pictures/Pro File Manager", android.widget.Toast.LENGTH_LONG).show()
-                                    }.onFailure {
-                                        android.widget.Toast.makeText(context, it.message ?: "Could not capture frame.", android.widget.Toast.LENGTH_LONG).show()
+                                    result.onSuccess { frame ->
+                                        capturedFrame?.recycle()
+                                        capturedFrame = frame
+                                        capturedPositionMs = capturePositionMs
+                                        capturedVideoName = queueNames[captureUri] ?: fileName
+                                    }.onFailure { error ->
+                                        if (captureWasPlaying) player?.play()
+                                        android.widget.Toast.makeText(context, error.message ?: "Could not capture frame.", android.widget.Toast.LENGTH_LONG).show()
                                     }
                                 }
                             }
                         }, enabled = !frameCaptureBusy) {
                             if (frameCaptureBusy) CircularProgressIndicator(Modifier.size(20.dp), color = Color.White, strokeWidth = 2.dp)
-                            else Icon(Icons.Default.PhotoCamera, "Capture video frame", tint = Color.White)
+                            else Icon(Icons.Default.PhotoCamera, "Capture frame as photo", tint = Color.White)
                         }
+                        Text("Frame", color = Color.White, style = MaterialTheme.typography.labelMedium)
                         IconButton(onClick = { controlsLocked = !controlsLocked }) {
                             Icon(if (controlsLocked) Icons.Default.Lock else Icons.Default.LockOpen, if (controlsLocked) "Unlock controls" else "Lock controls", tint = Color.White)
                         }
@@ -1245,4 +1340,63 @@ private fun mediaFormatBytes(bytes: Long): String {
     var index = -1
     do { value /= 1024.0; index++ } while (value >= 1024.0 && index < units.lastIndex)
     return java.text.DecimalFormat("#,##0.##").format(value) + " " + units[index]
+}
+
+
+private fun formatCaptureTimestamp(positionMs: Long): String {
+    val totalSeconds = (positionMs / 1000L).coerceAtLeast(0L)
+    val hours = totalSeconds / 3600L
+    val minutes = (totalSeconds % 3600L) / 60L
+    val seconds = totalSeconds % 60L
+    return if (hours > 0) String.format(java.util.Locale.US, "%d:%02d:%02d", hours, minutes, seconds)
+    else String.format(java.util.Locale.US, "%02d:%02d", minutes, seconds)
+}
+
+private fun saveCapturedFrame(
+    context: Context,
+    frame: Bitmap,
+    videoName: String,
+    positionMs: Long,
+    format: String,
+    quality: Int
+): String {
+    val extension = when (format) { "PNG" -> "png"; "WebP" -> "webp"; else -> "jpg" }
+    val mime = when (format) { "PNG" -> "image/png"; "WebP" -> "image/webp"; else -> "image/jpeg" }
+    val compressFormat = when (format) {
+        "PNG" -> Bitmap.CompressFormat.PNG
+        "WebP" -> if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) Bitmap.CompressFormat.WEBP_LOSSY
+            else @Suppress("DEPRECATION") Bitmap.CompressFormat.WEBP
+        else -> Bitmap.CompressFormat.JPEG
+    }
+    val baseName = videoName.substringBeforeLast('.').ifBlank { "video" }
+        .replace(Regex("[^A-Za-z0-9._-]+"), "_").trim('_').ifBlank { "video" }
+    val stamp = formatCaptureTimestamp(positionMs).replace(':', '-')
+    val unique = System.currentTimeMillis() % 100000L
+    val displayName = baseName + "_" + stamp + "_" + unique + "." + extension
+    val values = ContentValues().apply {
+        put(MediaStore.Images.Media.DISPLAY_NAME, displayName)
+        put(MediaStore.Images.Media.MIME_TYPE, mime)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            put(MediaStore.Images.Media.RELATIVE_PATH, ExportFolders.relativePath(ExportFolders.FRAME_CAPTURES))
+            put(MediaStore.Images.Media.IS_PENDING, 1)
+        }
+    }
+    val output = context.contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
+        ?: error("Could not create the photo. Check storage space and try again.")
+    try {
+        context.contentResolver.openOutputStream(output)?.use { stream ->
+            check(frame.compress(compressFormat, if (format == "PNG") 100 else quality, stream)) {
+                "Could not save the captured frame."
+            }
+        } ?: error("Could not open the photo for writing.")
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            context.contentResolver.update(output, ContentValues().apply {
+                put(MediaStore.Images.Media.IS_PENDING, 0)
+            }, null, null)
+        }
+        return displayName
+    } catch (failure: Throwable) {
+        runCatching { context.contentResolver.delete(output, null, null) }
+        throw failure
+    }
 }
