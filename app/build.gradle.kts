@@ -46,27 +46,3 @@ dependencies {
     testImplementation("junit:junit:4.13.2")
     debugImplementation("androidx.compose.ui:ui-tooling")
 }
-
-// TEMP DIAGNOSTIC (remove after CI is green)
-gradle.buildFinished {
-    if (this.failure != null) {
-        val lines = mutableListOf<String>()
-        val report = file("build/reports/lint-results-debug.txt")
-        if (report.exists()) {
-            val all = report.readLines()
-            lines += all.filter { it.contains("Error", ignoreCase = true) }.take(30)
-            lines += all.takeLast(3)
-        } else lines += "no lint report"
-        file("build/test-results/testDebugUnitTest").listFiles()
-            ?.filter { it.name.endsWith(".xml") }
-            ?.forEach { xml ->
-                val text = xml.readText()
-                if (text.contains("<failure") || text.contains("<error")) {
-                    lines += "TESTFAIL " + xml.name
-                    lines += text.lineSequence().filter { it.contains("<failure") || it.contains("<error") || it.contains("message=") }.take(10)
-                }
-            }
-        val msg = lines.joinToString("%0A") { it.replace("%", "%25").replace("\r", "") }
-        println("::error::DIAG $msg")
-    }
-}

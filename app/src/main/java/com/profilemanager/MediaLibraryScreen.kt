@@ -79,8 +79,9 @@ private fun libraryFormatBytes(bytes: Long): String {
 @Composable
 private fun VideoThumbnail(entry: MediaLibraryEntry, modifier: Modifier) {
     val context = LocalContext.current
-    val bitmap by produceState<Bitmap?>(initialValue = null, entry.uri) {
-        val loaded = withContext(Dispatchers.IO) {
+    var bitmap by remember(entry.uri) { mutableStateOf<Bitmap?>(null) }
+    LaunchedEffect(entry.uri) {
+        bitmap = withContext(Dispatchers.IO) {
             runCatching {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                     context.contentResolver.loadThumbnail(entry.uri, Size(384, 216), null)
@@ -95,7 +96,6 @@ private fun VideoThumbnail(entry: MediaLibraryEntry, modifier: Modifier) {
                 }
             }.getOrNull()
         }
-        value = loaded
     }
     Box(
         modifier.background(MaterialTheme.colorScheme.surfaceVariant),
