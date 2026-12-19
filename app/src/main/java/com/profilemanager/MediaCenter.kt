@@ -102,6 +102,7 @@ internal fun MediaCenter(uri: android.net.Uri, fileName: String, fileSize: Long,
     var volume by remember(uri) { mutableFloatStateOf(mediaSettings.getFloat("player_volume", 1f).coerceIn(0f, 1f)) }
     var audioPosition by remember(uri) { mutableLongStateOf(0L) }
     var audioDuration by remember(uri) { mutableLongStateOf(0L) }
+    var audioSeekInProgress by remember(uri) { mutableStateOf(false) }
     var fitMode by remember(uri) { mutableIntStateOf(AspectRatioFrameLayout.RESIZE_MODE_FIT) }
     var rotationDegrees by remember(uri) { mutableIntStateOf(0) }
     var orientationLocked by remember(uri) { mutableStateOf(false) }
@@ -225,7 +226,9 @@ internal fun MediaCenter(uri: android.net.Uri, fileName: String, fileSize: Long,
         if (kind == MediaKind.AUDIO) {
             while (true) {
                 audioDuration = (player?.duration ?: 0L).coerceAtLeast(0L)
-                audioPosition = (player?.currentPosition ?: 0L).coerceAtLeast(0L)
+                if (!audioSeekInProgress) {
+                    audioPosition = (player?.currentPosition ?: 0L).coerceAtLeast(0L)
+                }
                 audioIsPlaying = player?.isPlaying == true
                 currentAudioUri = player?.currentMediaItem?.localConfiguration?.uri ?: uri
                 audioTitle = player?.currentMediaItem?.mediaMetadata?.title?.toString()?.takeIf { it.isNotBlank() } ?: fileName.substringBeforeLast(".")
@@ -624,8 +627,14 @@ internal fun MediaCenter(uri: android.net.Uri, fileName: String, fileSize: Long,
                             Spacer(Modifier.height(18.dp))
                             Slider(
                                 value = if (audioDuration > 0L) audioPosition.coerceAtMost(audioDuration).toFloat() else 0f,
-                                onValueChange = { audioPosition = it.toLong() },
-                                onValueChangeFinished = { player?.seekTo(audioPosition) },
+                                onValueChange = {
+                                    audioSeekInProgress = true
+                                    audioPosition = it.toLong()
+                                },
+                                onValueChangeFinished = {
+                                    player?.seekTo(audioPosition.coerceIn(0L, audioDuration.coerceAtLeast(0L)))
+                                    audioSeekInProgress = false
+                                },
                                 valueRange = 0f..audioDuration.coerceAtLeast(1L).toFloat(),
                                 modifier = Modifier.fillMaxWidth().padding(horizontal = 18.dp)
                             )
