@@ -1233,7 +1233,7 @@ private fun ProFileManagerApp() {
                                 LinearProgressIndicator(progress = { job.progress.coerceIn(0,100) / 100f }, modifier = Modifier.fillMaxWidth())
                                 Text("${job.progress}% • ${formatBytes(job.size)} • ${job.message}", style = MaterialTheme.typography.bodySmall)
                                 if (job.state == "Queued" || job.state == "Running") TextButton(onClick = { TransferQueue.cancel(context, job); history = TransferQueue.all(context) }) { Text("Cancel") }
-                                if (job.state in setOf("Failed","Interrupted","Cancelled")) TextButton(onClick = { TransferQueue.retry(context, job); history = TransferQueue.all(context) }) { Text("Retry") }
+                                if (job.state in setOf("Failed","Interrupted","Cancelled","Skipped")) TextButton(onClick = { TransferQueue.retry(context, job); history = TransferQueue.all(context) }) { Text("Retry") }
                             }
                         }
                     }

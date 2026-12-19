@@ -65,8 +65,12 @@ object TransferQueue {
             (current.state in setOf("Running", "Interrupted", "Finalizing", "DestinationVerified") &&
                 (current.workerId == workerId || current.workerId.isBlank()))
         if (!canClaim) return false
+        // Recovery states must survive re-claim: overwriting Finalizing /
+        // DestinationVerified with Running would lose the commit boundary.
+        val recovering = current.state in setOf("Finalizing", "DestinationVerified")
         return save(context, current.copy(
-            state = "Running", progress = 0,
+            state = if (recovering) current.state else "Running",
+            progress = if (recovering) current.progress else 0,
             message = "Preparing or recovering file", workerId = workerId
         ))
     }
@@ -145,7 +149,7 @@ object TransferQueue {
     @Synchronized
     fun retry(context: Context, old: TransferJob) {
         val current = get(context, old.id) ?: return
-        if (current.state !in setOf("Failed", "Interrupted", "Cancelled")) return
+        if (current.state !in setOf("Failed", "Interrupted", "Cancelled", "Skipped")) return
         val retry = current.copy(
             state = "Queued", progress = 0, message = "Retry queued",
             attempt = current.attempt + 1, workerId = ""
@@ -161,8 +165,11 @@ object TransferQueue {
             .addTag("job-" + job.id)
             .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 20, java.util.concurrent.TimeUnit.SECONDS)
             .build()
+        // One unique work per job: a failed/cancelled job must never cancel
+        // the jobs queued behind it (the old single APPEND chain did that).
+        // Serialization happens inside the worker via a semaphore.
         WorkManager.getInstance(context)
-            .beginUniqueWork("editor-transfer-queue", ExistingWorkPolicy.APPEND_OR_REPLACE, request)
+            .beginUniqueWork("transfer-" + job.id, ExistingWorkPolicy.REPLACE, request)
             .enqueue()
     }
 

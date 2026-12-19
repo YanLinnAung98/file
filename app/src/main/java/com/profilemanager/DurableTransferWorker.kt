@@ -31,9 +31,21 @@ class DurableTransferWorker(
     companion object {
         const val KEY_JOB_ID = "job_id"
         private const val CHANNEL = "durable_transfers"
+        // Jobs are scheduled independently (so one failure cannot strand the
+        // queue) but copies still run one at a time.
+        private val copySemaphore = kotlinx.coroutines.sync.Semaphore(1)
     }
 
-    override suspend fun doWork(): Result = withContext(Dispatchers.IO) {
+    override suspend fun doWork(): Result {
+        copySemaphore.acquire()
+        try {
+            return doWorkLocked()
+        } finally {
+            copySemaphore.release()
+        }
+    }
+
+    private suspend fun doWorkLocked(): Result = withContext(Dispatchers.IO) {
         val jobId = inputData.getString(KEY_JOB_ID) ?: return@withContext Result.failure()
         val job = TransferQueue.get(applicationContext, jobId) ?: return@withContext Result.failure()
         val recoveringFinalizing = job.state == "Finalizing"
@@ -115,7 +127,7 @@ class DurableTransferWorker(
             val available = StatFs(android.os.Environment.getDataDirectory().absolutePath).availableBytes
             val reserve = 128L * 1024L * 1024L
             val requiredWithReserve = if (job.size > Long.MAX_VALUE - reserve) Long.MAX_VALUE else job.size + reserve
-            if (available <= reserve || job.size > available - reserve) {
+            if (job.size > 0L && (available <= reserve || job.size > available - reserve)) {
                 if (!TransferQueue.saveUnlessCancelled(applicationContext, job.copy(state = "Failed", message = "Not enough internal storage. Need about ${formatBytes(requiredWithReserve)}; available ${formatBytes(available)}"), id.toString())) {
                     throw IllegalStateException("Could not persist insufficient-storage state")
                 }
@@ -123,7 +135,7 @@ class DurableTransferWorker(
             }
 
             // Use a per-job temporary name; never delete a user file that merely shares the source filename.
-            val tempName = ".profilemanager-${job.id}.part"
+            val tempName = ".profilemanager-${job.id}-${job.attempt}.part"
             val staleTemp = destination.findFile(tempName)
             if (staleTemp != null && !staleTemp.delete()) {
                 throw IllegalStateException("Cannot remove this job's previous partial file")
@@ -161,7 +173,7 @@ class DurableTransferWorker(
                         dst.flush()
                     }
                 }
-                if (bytesCopied != job.size) throw IllegalStateException("File size changed during transfer")
+                if (job.size > 0L && bytesCopied != job.size) throw IllegalStateException("File size changed during transfer")
                 if (isStopped) throw CancellationException("Transfer cancelled")
 
                 val destinationDigest = MessageDigest.getInstance("SHA-256")
@@ -324,12 +336,12 @@ class DurableTransferWorker(
 
         val available = StatFs(destination.absolutePath).availableBytes
         val reserve = 128L * 1024L * 1024L
-        if (available <= reserve || job.size > available - reserve) {
+        if (job.size > 0L && (available <= reserve || job.size > available - reserve)) {
             if (!TransferQueue.saveUnlessCancelled(applicationContext, job.copy(state="Failed", message="Not enough internal storage"), id.toString())) throw IllegalStateException("Could not persist insufficient-storage state")
             return Result.success()
         }
 
-        val temp = File(destination, ".profilemanager-${job.id}.part")
+        val temp = File(destination, ".profilemanager-${job.id}-${job.attempt}.part")
         if (temp.exists() && (!temp.isFile || !temp.delete())) throw IllegalStateException("Cannot remove this job's stale partial file")
         val sourceDigest = MessageDigest.getInstance("SHA-256")
         var bytesCopied = 0L
@@ -358,7 +370,7 @@ class DurableTransferWorker(
                     output.fd.sync()
                 }
             }
-            if (bytesCopied != job.size) throw IllegalStateException("File size changed during transfer")
+            if (job.size > 0L && bytesCopied != job.size) throw IllegalStateException("File size changed during transfer")
             if (isStopped) throw CancellationException("Worker stopped")
             if (TransferQueue.get(applicationContext, job.id)?.state == "Cancelled") throw JobCancelledException()
             val destinationDigest = MessageDigest.getInstance("SHA-256")

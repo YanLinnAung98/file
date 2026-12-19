@@ -173,11 +173,17 @@ class ProTransferNetwork(private val context: Context) {
     }
 
     fun connect(peer: Peer): Session {
-        val socket = Socket(peer.host, peer.port).apply { soTimeout = 120_000; tcpNoDelay = true; keepAlive = true }
+        val socket = Socket().apply {
+            connect(java.net.InetSocketAddress(peer.host, peer.port), 5_000)
+            soTimeout = 120_000; tcpNoDelay = true; keepAlive = true
+        }
         val socketKey = "client-${System.identityHashCode(socket)}"
         sockets[socketKey] = socket
         return try {
-            val key = clientHandshake(socket)
+            val (key, remote) = clientHandshake(socket)
+            require(remote.deviceId == peer.deviceId) {
+                "Connected device is not the one you selected. Transfer stopped."
+            }
             Session(socket, key, peer)
         } catch (t: Throwable) {
             runCatching { socket.close() }
@@ -249,7 +255,7 @@ class ProTransferNetwork(private val context: Context) {
         return ProTransferCrypto.decodeEcPublicKey(hello.identity)
     }
 
-    private fun clientHandshake(socket: Socket): SecretKey {
+    private fun clientHandshake(socket: Socket): Pair<SecretKey, Hello> {
         val input = DataInputStream(BufferedInputStream(socket.getInputStream()))
         val out = DataOutputStream(BufferedOutputStream(socket.getOutputStream()))
         val (local, ephemeral) = ownHello()
@@ -264,7 +270,7 @@ class ProTransferNetwork(private val context: Context) {
         writeFrame(out, TransferIdentityStore.signChallenge(transcript)); out.flush()
         require(String(readFrame(input), Charsets.UTF_8) == "AUTH_OK") { "Peer rejected authentication" }
         return ProTransferCrypto.deriveSessionKey(ephemeral.private,
-            ProTransferCrypto.decodeEcPublicKey(remote.ephemeral), ProTransferCrypto.sha256(transcript))
+            ProTransferCrypto.decodeEcPublicKey(remote.ephemeral), ProTransferCrypto.sha256(transcript)) to remote
     }
 
     private fun serverHandshake(socket: Socket): Pair<SecretKey, Hello> {
@@ -295,7 +301,7 @@ class ProTransferNetwork(private val context: Context) {
         require(runCatching { UUID.fromString(transferId) }.isSuccess) { "Invalid transfer ID" }
         val resolver = context.contentResolver
         val sourceDocument = if (source.scheme == "file") DocumentFile.fromFile(java.io.File(source.path ?: "")) else DocumentFile.fromSingleUri(context, source)
-        val name = sourceDocument?.name ?: "received-file"
+        val name = safeName(sourceDocument?.name ?: "received-file")
         val size = resolver.openAssetFileDescriptor(source, "r")?.use { it.length } ?: -1L
         require(size >= 0) { "Source size is unavailable" }
         val savedSourceUri = history().firstOrNull { it.id == transferId }?.sourceUri
@@ -308,14 +314,20 @@ class ProTransferNetwork(private val context: Context) {
         }
         val input = DataInputStream(BufferedInputStream(session.socket.getInputStream()))
         val out = DataOutputStream(BufferedOutputStream(session.socket.getOutputStream()))
-        writeFrame(out, JSONObject().put("id", transferId).put("name", safeName(name))
+        writeFrame(out, JSONObject().put("id", transferId).put("name", name)
             .put("size", size).put("sha256", digest).toString().toByteArray())
         out.flush()
-        val offset = input.readLong()
+        val reply = String(readFrame(input), Charsets.UTF_8)
+        if (reply.startsWith("ERROR:")) {
+            throw IllegalStateException("Receiver refused the file: " + reply.removePrefix("ERROR:").trim())
+        }
+        val offset = reply.removePrefix("OK:").toLongOrNull()
+            ?: throw IllegalStateException("Receiver sent an invalid reply")
         require(offset in 0..size) { "Invalid resume offset" }
         resolver.openInputStream(source)!!.use { file ->
             skipFully(file, offset)
             var sent = offset
+            var lastPersisted = offset
             var index = offset / CHUNK_SIZE
             val buffer = ByteArray(CHUNK_SIZE)
             while (sent < size) {
@@ -331,7 +343,10 @@ class ProTransferNetwork(private val context: Context) {
                 out.writeLong(index); out.writeLong(sent); out.writeInt(count)
                 writeFrame(out, sealed.nonce); writeFrame(out, sealed.ciphertext); out.flush()
                 sent += count; index++
-                persistRecord(TransferRecord(transferId, session.peer.deviceId, name, size, sent, "Transferring", System.currentTimeMillis(), savedSourceUri))
+                if (sent - lastPersisted >= 8L * 1024L * 1024L || sent == size) {
+                    lastPersisted = sent
+                    persistRecord(TransferRecord(transferId, session.peer.deviceId, name, size, sent, "Transferring", System.currentTimeMillis(), savedSourceUri))
+                }
                 onProgress(sent, size)
             }
         }
@@ -354,22 +369,48 @@ class ProTransferNetwork(private val context: Context) {
         val input = DataInputStream(BufferedInputStream(session.socket.getInputStream()))
         val out = DataOutputStream(BufferedOutputStream(session.socket.getOutputStream()))
         val meta = JSONObject(String(readFrame(input), Charsets.UTF_8))
-        val id = meta.getString("id")
-        require(runCatching { UUID.fromString(id) }.isSuccess) { "Invalid transfer ID" }
-        val name = safeName(meta.getString("name"))
-        val size = meta.getLong("size")
-        val expectedHash = meta.getString("sha256")
-        require(size >= 0) { "Invalid file size" }
-        val available = StatFs(destinationDirectory.absolutePath).availableBytes
-        require(size <= (available - 128L * 1024L * 1024L).coerceAtLeast(0L)) { "Not enough staging storage (128 MiB reserve required)" }
-        validateDestination(name)
-        val part = File(destinationDirectory, ".$id.part")
-        val offset = if (part.exists()) part.length() else 0L
+        val id = meta.optString("id")
+        val name: String
+        val size: Long
+        val expectedHash: String
+        val part: File
+        val offset: Long
+        try {
+            require(runCatching { UUID.fromString(id) }.isSuccess) { "Invalid transfer ID" }
+            name = safeName(meta.getString("name"))
+            size = meta.getLong("size")
+            expectedHash = meta.getString("sha256")
+            require(size >= 0) { "Invalid file size" }
+            validateDestination(name)
+            part = File(destinationDirectory, ".$id.part")
+            // Bind the partial file to this exact transfer: if a previous
+            // partial belongs to a different file/hash, discard it instead
+            // of appending the new file's tail to the old file's prefix.
+            val binding = File(destinationDirectory, ".$id.part.meta")
+            val expectedBinding = "$name|$size|$expectedHash"
+            if (part.exists() && (!binding.exists() || binding.readText() != expectedBinding)) {
+                part.delete()
+            }
+            binding.writeText(expectedBinding)
+            offset = if (part.exists()) part.length() else 0L
+            require(offset <= size) { "Partial file is larger than source" }
+            val available = StatFs(destinationDirectory.absolutePath).availableBytes
+            require(size - offset <= (available - 128L * 1024L * 1024L).coerceAtLeast(0L)) {
+                "Not enough free space on the receiving phone"
+            }
+        } catch (refusal: Throwable) {
+            // Tell the sender immediately instead of leaving it hanging.
+            runCatching {
+                writeFrame(out, ("ERROR: " + (refusal.message ?: "Receiver refused the file")).toByteArray(Charsets.UTF_8))
+                out.flush()
+            }
+            throw refusal
+        }
         persistRecord(TransferRecord(id, session.peer.deviceId, name, size, offset, "Transferring", System.currentTimeMillis()))
-        require(offset <= size) { "Partial file is larger than source" }
-        out.writeLong(offset); out.flush()
+        writeFrame(out, "OK:$offset".toByteArray(Charsets.UTF_8)); out.flush()
         RandomAccessFileOutput(part, offset).use { file ->
             var received = offset
+            var lastPersisted = offset
             var index = offset / CHUNK_SIZE
             while (received < size) {
                 val remoteIndex = input.readLong()
@@ -384,7 +425,10 @@ class ProTransferNetwork(private val context: Context) {
                 require(plain.size == plainSize) { "Chunk length mismatch" }
                 file.write(plain)
                 received += plain.size; index++
-                persistRecord(TransferRecord(id, session.peer.deviceId, name, size, received, "Transferring", System.currentTimeMillis()))
+                if (received - lastPersisted >= 8L * 1024L * 1024L || received == size) {
+                    lastPersisted = received
+                    persistRecord(TransferRecord(id, session.peer.deviceId, name, size, received, "Transferring", System.currentTimeMillis()))
+                }
                 onProgress(received, size)
             }
             require(String(readFrame(input), Charsets.UTF_8) == "FILE_END") { "Transfer ended unexpectedly" }
@@ -396,21 +440,34 @@ class ProTransferNetwork(private val context: Context) {
             while (true) { val n = stream.read(buffer); if (n < 0) break; md.update(buffer, 0, n) }
             md.digest().hex()
         }
-        require(actualHash == expectedHash) { "File integrity check failed" }
+        if (actualHash != expectedHash) {
+            // A corrupt partial must not poison every future resume.
+            part.delete()
+            File(destinationDirectory, ".$id.part.meta").delete()
+            runCatching {
+                writeFrame(out, "ERROR: File integrity check failed; please send again".toByteArray(Charsets.UTF_8))
+                out.flush()
+            }
+            throw IllegalStateException("File integrity check failed; partial data discarded, please send again")
+        }
         val record = TransferRecord(id, session.peer.deviceId, name, size, size, "Completed", System.currentTimeMillis())
         // Commit to the user-selected SAF destination before acknowledging the sender.
         finalizeDestination(part, record, actualHash)
         persistRecord(record)
         writeFrame(out, actualHash.toByteArray()); out.flush()
         part.delete()
+        File(destinationDirectory, ".$id.part.meta").delete()
         return record
     }
 
     /** Receive into a user-granted SAF tree. Interrupted encrypted chunks remain in app-private staging for resume. */
     fun receiveFileToTree(session: Session, destinationTree: Uri,
                           onProgress: (Long, Long) -> Unit = { _, _ -> }): TransferRecord {
-        val tree = DocumentFile.fromTreeUri(context, destinationTree)
-            ?: throw IllegalArgumentException("Invalid destination folder")
+        val tree = (if (destinationTree.scheme == "file") {
+            destinationTree.path?.let { DocumentFile.fromFile(java.io.File(it)) }
+        } else {
+            DocumentFile.fromTreeUri(context, destinationTree)
+        }) ?: throw IllegalArgumentException("Invalid destination folder")
         require(tree.isDirectory && tree.canWrite()) { "Destination folder is not writable" }
         val staging = File(context.filesDir, "protransfer-incoming").apply { mkdirs() }
         return receiveFile(session, staging, onProgress,
@@ -418,6 +475,9 @@ class ProTransferNetwork(private val context: Context) {
                 require(tree.findFile(name) == null) { "Destination already contains this filename" }
             },
             finalizeDestination = { part, record, expectedHash ->
+                require(tree.findFile(record.fileName) == null) {
+                    "Destination already contains this filename"
+                }
                 val target = tree.createFile("application/octet-stream", record.fileName)
                     ?: throw java.io.IOException("Could not create destination file")
                 try {
@@ -451,6 +511,7 @@ class ProTransferNetwork(private val context: Context) {
         persistRecord(record.copy(state = "Paused", updatedAt = System.currentTimeMillis()))
     }
 
+    @Synchronized
     fun history(): List<TransferRecord> {
         val raw = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString("records", "[]") ?: "[]"
         return runCatching {
@@ -462,8 +523,9 @@ class ProTransferNetwork(private val context: Context) {
         }.getOrDefault(emptyList())
     }
 
+    @Synchronized
     fun persistRecord(record: TransferRecord) {
-        val all = (history().filterNot { it.id == record.id } + record).take(100)
+        val all = (listOf(record) + history().filterNot { it.id == record.id }).take(100)
         val arr = org.json.JSONArray()
         all.forEach { arr.put(JSONObject().put("id", it.id).put("peerId", it.peerId)
             .put("fileName", it.fileName).put("bytes", it.bytes).put("transferred", it.transferred)
@@ -489,8 +551,19 @@ class ProTransferNetwork(private val context: Context) {
     private fun unb64(value: String) = Base64.decode(value, Base64.NO_WRAP)
     private fun ByteArray.hex() = joinToString("") { "%02x".format(it) }
     private fun safeName(value: String): String {
-        val clean = value.replace('\\', '_').replace('/', '_').trim()
-        require(clean.isNotBlank() && clean != "." && clean != ".." && clean.length <= 180) { "Unsafe file name" }
+        var clean = value.replace('\\', '_').replace('/', '_')
+            .filter { !it.isISOControl() }.trim().trim('.')
+        require(clean.isNotBlank()) { "Unsafe file name" }
+        // Keep the name within filesystem limits (bytes, not chars),
+        // preserving the extension.
+        if (clean.toByteArray(Charsets.UTF_8).size > 180) {
+            val ext = clean.substringAfterLast('.', "").let { if (it.isNotBlank() && it.length <= 10) ".$it" else "" }
+            var base = clean.removeSuffix(ext)
+            while ((base + ext).toByteArray(Charsets.UTF_8).size > 180 && base.isNotEmpty()) {
+                base = base.dropLast(1)
+            }
+            clean = base.trim().ifBlank { "file" } + ext
+        }
         return clean
     }
     private fun skipFully(input: java.io.InputStream, count: Long) {

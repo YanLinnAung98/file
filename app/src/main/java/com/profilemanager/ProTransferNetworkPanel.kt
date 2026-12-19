@@ -81,6 +81,12 @@ fun ProTransferNetworkPanel() {
         val sourceDoc = selectedDocument ?: (DocumentFile.fromSingleUri(context, uri) ?: DocumentFile.fromFile(java.io.File(uri.path ?: "")))
         val sourceName = sourceDoc.name ?: "file"
         val sourceSize = sourceDoc.length().coerceAtLeast(0L)
+        // A reused transfer ID must belong to the same file; picking a
+        // different file starts a fresh transfer (resume stays per-file).
+        val previous = network.history().firstOrNull { it.id == transferId }
+        if (previous != null && previous.sourceUri != null && previous.sourceUri != uri.toString()) {
+            transferId = UUID.randomUUID().toString()
+        }
         val id = transferId
         network.persistRecord(ProTransferNetwork.TransferRecord(id, active.peer.deviceId, sourceName, sourceSize, 0L, "Queued", System.currentTimeMillis(), uri.toString()))
         busy = true
@@ -416,7 +422,12 @@ fun ProTransferNetworkPanel() {
                             hosting = true
                             network.startHosting(
                                 onAuthenticated = { incoming -> main.post { session = incoming; status = "Trusted sender ချိတ်ဆက်ပြီးပါပြီ။ ဖိုင်လက်ခံနိုင်ပါပြီ။" } },
-                                onError = { error -> main.post { status = error; hosting = false } }
+                                onError = { error -> main.post {
+                                    // A rejected connection must not mark the
+                                    // receiver as stopped while it still listens.
+                                    status = error
+                                    if (!error.startsWith("Secure connection rejected")) hosting = false
+                                } }
                             )
                             status = "Receiver ဖွင့်ထားသည်။ Sender ချိတ်ဆက်မှုကို စောင့်နေသည်…"
                         }, modifier = Modifier.fillMaxWidth()) {
@@ -475,10 +486,12 @@ fun ProTransferNetworkPanel() {
                                 Icon(Icons.Default.Download, null); Spacer(Modifier.width(8.dp)); Text("Receive file")
                             }
                         }
-                        OutlinedButton(enabled = !busy, onClick = {
+                        OutlinedButton(onClick = {
+                            // Pause must work during a transfer: closing the
+                            // socket interrupts the IO and partial data is kept.
                             activeRecord?.let { network.pause(active, it) } ?: network.closeSession(active)
                             session = null
-                            status = "Session ပိတ်ပြီးပါပြီ။ Partial receive data ကို ထိန်းထားပါတယ်။"
+                            status = "Session ပိတ်ပြီးပါပြီ။ Partial data ကို resume အတွက် ထိန်းထားပါတယ်။"
                         }, modifier = Modifier.fillMaxWidth()) { Text("Disconnect / Pause") }
                     }
                 }
