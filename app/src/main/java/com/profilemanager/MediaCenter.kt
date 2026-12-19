@@ -45,6 +45,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.documentfile.provider.DocumentFile
+import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.session.MediaController
@@ -52,6 +53,7 @@ import androidx.media3.session.SessionToken
 import com.google.common.util.concurrent.MoreExecutors
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
+import androidx.media3.ui.TrackSelectionDialogBuilder
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import kotlinx.coroutines.Dispatchers
@@ -282,6 +284,26 @@ internal fun MediaCenter(uri: android.net.Uri, fileName: String, fileSize: Long,
                             activity?.requestedOrientation = if (orientationLocked) ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE else ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
                         }) { Icon(if (orientationLocked) Icons.Default.Lock else Icons.Default.ScreenLockRotation, "Lock orientation", tint = Color.White) }
                     }
+                    if (kind == MediaKind.VIDEO || kind == MediaKind.AUDIO) {
+                        val hasAudioTracks = player?.currentTracks?.groups?.any { it.type == C.TRACK_TYPE_AUDIO && it.isSupported } == true
+                        if (hasAudioTracks) {
+                            IconButton(onClick = {
+                                player?.let { controller ->
+                                    runCatching { TrackSelectionDialogBuilder(context, "Audio track", controller, C.TRACK_TYPE_AUDIO).build().show() }
+                                }
+                            }) { Icon(Icons.Default.Audiotrack, "Select audio track", tint = Color.White) }
+                        }
+                        if (kind == MediaKind.VIDEO) {
+                            val hasTextTracks = player?.currentTracks?.groups?.any { it.type == C.TRACK_TYPE_TEXT && it.isSupported } == true
+                            if (hasTextTracks) {
+                                IconButton(onClick = {
+                                    player?.let { controller ->
+                                        runCatching { TrackSelectionDialogBuilder(context, "Subtitles", controller, C.TRACK_TYPE_TEXT).build().show() }
+                                    }
+                                }) { Icon(Icons.Default.Subtitles, "Select subtitles", tint = Color.White) }
+                            }
+                        }
+                    }
                     if (kind == MediaKind.VIDEO && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                         TextButton(onClick = {
                             runCatching {
@@ -362,7 +384,7 @@ internal fun MediaCenter(uri: android.net.Uri, fileName: String, fileSize: Long,
                                     this.player = player
                                     useController = !controlsLocked
                                     controllerShowTimeoutMs = 4000
-                                    setShowSubtitleButton(false)
+                                    setShowSubtitleButton(true)
                                     setShowBuffering(PlayerView.SHOW_BUFFERING_WHEN_PLAYING)
                                     resizeMode = fitMode
                                     keepScreenOn = true
