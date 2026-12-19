@@ -139,7 +139,8 @@ internal fun MediaCenter(uri: android.net.Uri, fileName: String, fileSize: Long,
             ?.sortedBy { it.name?.lowercase() ?: "" }?.map { it.uri }.orEmpty()
         }.getOrDefault(emptyList()).let { if (uri in it) it else listOf(uri) }
     }
-    val startIndex = playlist.indexOf(uri).coerceAtLeast(0)
+    val queueUris = remember(uri, kind) { mutableStateListOf<android.net.Uri>().apply { addAll(playlist) } }
+    val startIndex = queueUris.indexOf(uri).coerceAtLeast(0)
 
     val sessionToken = remember(context) {
         SessionToken(context, ComponentName(context, PlaybackService::class.java))
@@ -177,11 +178,11 @@ internal fun MediaCenter(uri: android.net.Uri, fileName: String, fileSize: Long,
         val controller = player ?: return@LaunchedEffect
         if (kind == MediaKind.VIDEO || kind == MediaKind.AUDIO) {
             val savedUri = prefs.getString(currentItemKey, null)?.let { android.net.Uri.parse(it) }
-            val resumeIndex = savedUri?.let { saved -> playlist.indexOf(saved) }
+            val resumeIndex = savedUri?.let { saved -> queueUris.indexOf(saved) }
                 ?.takeIf { it >= 0 } ?: startIndex
-            val resumeUri = playlist.getOrNull(resumeIndex) ?: uri
+            val resumeUri = queueUris.getOrNull(resumeIndex) ?: uri
             val resumePosition = prefs.getLong("position:" + resumeUri.toString(), 0L)
-            val items = playlist.map { itemUri ->
+            val items = queueUris.map { itemUri ->
                 MediaItem.Builder().setUri(itemUri)
                     .setMediaMetadata(androidx.media3.common.MediaMetadata.Builder()
                         .setTitle(if (itemUri == uri) fileName else itemUri.lastPathSegment ?: "Media")
@@ -294,12 +295,39 @@ internal fun MediaCenter(uri: android.net.Uri, fileName: String, fileSize: Long,
                     }
                     if (kind == MediaKind.VIDEO || kind == MediaKind.AUDIO) {
                         Box {
-                            TextButton(onClick = { playlistMenu = true }) { Text("List " + playlist.size, color = Color.White) }
+                            TextButton(onClick = { playlistMenu = true }) { Text("Queue " + queueUris.size, color = Color.White) }
                             DropdownMenu(expanded = playlistMenu, onDismissRequest = { playlistMenu = false }) {
-                                playlist.forEachIndexed { index, itemUri ->
+                                queueUris.forEachIndexed { index, itemUri ->
                                     DropdownMenuItem(
                                         text = { Text(itemUri.lastPathSegment?.substringAfterLast('/') ?: "Track " + (index + 1), maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                                        onClick = { player?.seekTo(index, 0L); player?.play(); playlistMenu = false }
+                                        onClick = { player?.seekTo(index, 0L); player?.play(); playlistMenu = false },
+                                        trailingIcon = {
+                                            Row {
+                                                IconButton(
+                                                    enabled = index > 0,
+                                                    onClick = {
+                                                        player?.moveMediaItem(index, index - 1)
+                                                        val moved = queueUris.removeAt(index)
+                                                        queueUris.add(index - 1, moved)
+                                                    }
+                                                ) { Icon(Icons.Default.KeyboardArrowUp, "Move up") }
+                                                IconButton(
+                                                    enabled = index < queueUris.lastIndex,
+                                                    onClick = {
+                                                        player?.moveMediaItem(index, index + 1)
+                                                        val moved = queueUris.removeAt(index)
+                                                        queueUris.add(index + 1, moved)
+                                                    }
+                                                ) { Icon(Icons.Default.KeyboardArrowDown, "Move down") }
+                                                IconButton(
+                                                    enabled = queueUris.size > 1 && index != (player?.currentMediaItemIndex ?: -1),
+                                                    onClick = {
+                                                        player?.removeMediaItem(index)
+                                                        queueUris.removeAt(index)
+                                                    }
+                                                ) { Icon(Icons.Default.Close, "Remove from queue") }
+                                            }
+                                        }
                                     )
                                 }
                             }
