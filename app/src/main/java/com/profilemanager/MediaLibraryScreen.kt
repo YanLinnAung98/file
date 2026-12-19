@@ -69,9 +69,12 @@ internal fun MediaLibraryScreen(
     val hasAccess = remember {
         android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.R || Environment.isExternalStorageManager()
     }
-    val entries by produceState<List<MediaLibraryEntry>>(emptyList(), mediaType, refreshKey, hasAccess) {
-        value = withContext(Dispatchers.IO) {
-            if (!hasAccess) emptyList() else runCatching {
+    var entries by remember(mediaType) { mutableStateOf<List<MediaLibraryEntry>>(emptyList()) }
+    LaunchedEffect(mediaType, refreshKey, hasAccess) {
+        entries = emptyList()
+        if (hasAccess) {
+            entries = withContext(Dispatchers.IO) {
+                runCatching {
                 val collection = if (mediaType == MediaLibraryType.VIDEO)
                     MediaStore.Video.Media.EXTERNAL_CONTENT_URI else MediaStore.Audio.Media.EXTERNAL_CONTENT_URI
                 val projection = arrayOf(
@@ -111,6 +114,7 @@ internal fun MediaLibraryScreen(
                 }
                 result
             }.getOrDefault(emptyList())
+            }
         }
     }
     val visible = remember(entries, query, sortNewest) {
