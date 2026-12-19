@@ -298,7 +298,13 @@ internal fun MediaCenter(uri: android.net.Uri, fileName: String, fileSize: Long,
         val itemUri = currentItem?.localConfiguration?.uri
         if (controller != null && currentItem != null && itemUri == currentAudioUri) {
             val sessionMetadata = currentItem.mediaMetadata.buildUpon()
-                .setTitle(metadata?.title?.takeIf { it.isNotBlank() } ?: currentItem.mediaMetadata.title ?: fileName)
+                .setTitle(
+                    metadata?.title?.takeIf { it.isNotBlank() }
+                        ?: currentItem.mediaMetadata.title?.toString()?.takeIf { it.isNotBlank() }
+                        ?: itemUri?.lastPathSegment?.substringAfterLast('/')?.substringBeforeLast('.')
+                            ?.takeIf { it.isNotBlank() }
+                        ?: "Unknown track"
+                )
                 .setArtist(metadata?.artist?.takeIf { it.isNotBlank() } ?: "Local audio")
                 .setAlbumTitle(metadata?.album?.takeIf { it.isNotBlank() })
                 .apply {
