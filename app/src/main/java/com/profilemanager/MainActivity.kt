@@ -862,7 +862,7 @@ private fun ProFileManagerApp() {
                                         message = "Maximum 8 pages are supported. Close a page before opening another."
                                     } else {
                                         val fallbackRoot = DocumentFile.fromFile(Environment.getExternalStorageDirectory())
-                                        val pageRoot = activeState.root ?: if (activePane == Pane.SOURCE) source.root ?: fallbackRoot else phone.root ?: fallbackRoot
+                                        val pageRoot = phone.root ?: fallbackRoot
                                         val nextNumber = (layerShortcuts.mapNotNull { it.label.removePrefix("Page ").toIntOrNull() }.maxOrNull() ?: 0) + 1
                                         val page = LayerShortcut(Pane.PHONE, pageRoot, pageRoot, listOf(pageRoot), "Page $nextNumber", isHome = true)
                                         layerShortcuts = layerShortcuts + page
