@@ -35,7 +35,10 @@ internal data class MediaLibraryEntry(
     val size: Long,
     val durationMs: Long,
     val modified: Long,
-    val mime: String?
+    val mime: String?,
+    val artist: String? = null,
+    val album: String? = null,
+    val albumArtUri: android.net.Uri? = null
 )
 
 private fun libraryMediaClock(ms: Long): String {
@@ -84,7 +87,11 @@ internal fun MediaLibraryScreen(
                     MediaStore.MediaColumns.DATE_MODIFIED,
                     MediaStore.MediaColumns.MIME_TYPE,
                     if (mediaType == MediaLibraryType.VIDEO) MediaStore.Video.Media.DURATION else MediaStore.Audio.Media.DURATION
-                )
+                ) + if (mediaType == MediaLibraryType.AUDIO) arrayOf(
+                    MediaStore.Audio.Media.ARTIST,
+                    MediaStore.Audio.Media.ALBUM,
+                    MediaStore.Audio.Media.ALBUM_ID
+                ) else emptyArray()
                 val selection = if (mediaType == MediaLibraryType.AUDIO) "${MediaStore.Audio.Media.IS_MUSIC} != 0" else null
                 val result = mutableListOf<MediaLibraryEntry>()
                 context.contentResolver.query(
@@ -99,6 +106,9 @@ internal fun MediaLibraryScreen(
                     val durationCol = cursor.getColumnIndexOrThrow(
                         if (mediaType == MediaLibraryType.VIDEO) MediaStore.Video.Media.DURATION else MediaStore.Audio.Media.DURATION
                     )
+                    val artistCol = if (mediaType == MediaLibraryType.AUDIO) cursor.getColumnIndex(MediaStore.Audio.Media.ARTIST) else -1
+                    val albumCol = if (mediaType == MediaLibraryType.AUDIO) cursor.getColumnIndex(MediaStore.Audio.Media.ALBUM) else -1
+                    val albumIdCol = if (mediaType == MediaLibraryType.AUDIO) cursor.getColumnIndex(MediaStore.Audio.Media.ALBUM_ID) else -1
                     while (cursor.moveToNext()) {
                         val id = cursor.getLong(idCol)
                         val contentUri = ContentUris.withAppendedId(collection, id)
@@ -108,7 +118,12 @@ internal fun MediaLibraryScreen(
                             cursor.getLong(sizeCol).coerceAtLeast(0L),
                             cursor.getLong(durationCol).coerceAtLeast(0L),
                             cursor.getLong(dateCol).coerceAtLeast(0L) * 1000L,
-                            cursor.getString(mimeCol)
+                            cursor.getString(mimeCol),
+                            if (artistCol >= 0) cursor.getString(artistCol)?.takeUnless { it == MediaStore.UNKNOWN_STRING } else null,
+                            if (albumCol >= 0) cursor.getString(albumCol)?.takeUnless { it == MediaStore.UNKNOWN_STRING } else null,
+                            if (albumIdCol >= 0) cursor.getLong(albumIdCol).takeIf { it > 0L }?.let {
+                                ContentUris.withAppendedId("content://media/external/audio/albumart".toUri(), it)
+                            } else null
                         )
                     }
                 }
@@ -118,7 +133,11 @@ internal fun MediaLibraryScreen(
         }
     }
     val visible = remember(entries, query, sortNewest) {
-        entries.filter { it.name.contains(query, true) }
+        entries.filter {
+            it.name.contains(query, true) ||
+                it.artist?.contains(query, true) == true ||
+                it.album?.contains(query, true) == true
+        }
             .let { list -> if (sortNewest) list.sortedByDescending { it.modified } else list.sortedBy { it.name.lowercase() } }
     }
     Column(modifier.background(MaterialTheme.colorScheme.background)) {
@@ -211,12 +230,30 @@ internal fun MediaLibraryScreen(
                                 Box(Modifier.size(68.dp).clip(RoundedCornerShape(13.dp)).background(
                                     Brush.linearGradient(listOf(Color(0xFF312E81), Color(0xFF9333EA)))
                                 ), contentAlignment = Alignment.Center) {
-                                    Icon(Icons.Default.MusicNote, null, tint = Color.White, modifier = Modifier.size(32.dp))
+                                    if (entry.albumArtUri != null) {
+                                        AsyncImage(
+                                            model = entry.albumArtUri,
+                                            contentDescription = "Album artwork for ${entry.album ?: entry.name}",
+                                            modifier = Modifier.fillMaxSize(),
+                                            contentScale = androidx.compose.ui.layout.ContentScale.Crop
+                                        )
+                                    } else {
+                                        Icon(Icons.Default.MusicNote, null, tint = Color.White, modifier = Modifier.size(32.dp))
+                                    }
                                 }
                             }
                             Spacer(Modifier.width(12.dp))
                             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                 Text(entry.name, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                if (mediaType == MediaLibraryType.AUDIO && (entry.artist != null || entry.album != null)) {
+                                    Text(
+                                        listOfNotNull(entry.artist, entry.album).joinToString(" • "),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
                                 Text(
                                     "${if (entry.durationMs > 0) libraryMediaClock(entry.durationMs) else "Unknown duration"} • ${libraryFormatBytes(entry.size)}",
                                     style = MaterialTheme.typography.labelSmall,
