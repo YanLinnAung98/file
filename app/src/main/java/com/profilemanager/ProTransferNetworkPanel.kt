@@ -46,8 +46,7 @@ fun ProTransferNetworkPanel() {
     val scope = rememberCoroutineScope()
     val network = remember(context) { ProTransferNetwork(context.applicationContext) }
     val main = remember { Handler(Looper.getMainLooper()) }
-    var mode by remember { mutableStateOf("Send") }
-    var selectedPanel by remember { mutableStateOf("Transfer") }
+    var selectedPanel by remember { mutableStateOf("Send") }
     var peers by remember { mutableStateOf<List<ProTransferNetwork.Peer>>(emptyList()) }
     var session by remember { mutableStateOf<ProTransferNetwork.Session?>(null) }
     val latestSession by rememberUpdatedState(session)
@@ -276,7 +275,7 @@ fun ProTransferNetworkPanel() {
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primary),
         elevation = CardDefaults.cardElevation(defaultElevation = 5.dp)
       ) {
-        Column(Modifier.fillMaxWidth().padding(20.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+        Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Surface(shape = RoundedCornerShape(17.dp), color = MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.14f), modifier = Modifier.size(54.dp)) {
                     Box(contentAlignment = Alignment.Center) {
@@ -285,13 +284,13 @@ fun ProTransferNetworkPanel() {
                 }
                 Spacer(Modifier.width(13.dp))
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                    Text("Pro Transfer", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onPrimary)
+                    Text("Pro Transfer", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onPrimary)
                     Text("Fast • Private • Device to device", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.78f))
                 }
                 StatusPill(if (session != null) "Connected" else if (hosting) "Receiver on" else "Offline", session != null || hosting)
             }
-            Text("အင်တာနက် Cloud မလိုဘဲ အနီးအနား Device များအကြား ဖိုင်များကို တိုက်ရိုက်လွှဲပြောင်းပါ။",
-                style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.9f))
+            Text("အနီးအနား Device များအကြား တိုက်ရိုက်ဖိုင်လွှဲပြောင်းပါ။",
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.9f))
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 listOf("ENCRYPTED", "LOCAL TRANSFER", "NO CLOUD").forEach { label ->
                     Surface(
@@ -308,7 +307,7 @@ fun ProTransferNetworkPanel() {
       }
       Card(Modifier.fillMaxWidth(), shape = RoundedCornerShape(18.dp)) {
         Row(Modifier.fillMaxWidth().padding(6.dp), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-          listOf("Transfer" to Icons.Default.Send, "History" to Icons.Default.History, "Security" to Icons.Default.Shield).forEach { (tab, icon) ->
+          listOf("Send" to Icons.Default.Send, "Receive" to Icons.Default.Download, "History" to Icons.Default.History, "Security" to Icons.Default.Shield).forEach { (tab, icon) ->
             val selected = selectedPanel == tab
             Surface(onClick = { selectedPanel = tab }, modifier = Modifier.weight(1f), shape = RoundedCornerShape(13.dp),
               color = if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface) {
@@ -320,31 +319,10 @@ fun ProTransferNetworkPanel() {
           }
         }
       }
-      if (selectedPanel == "Transfer") {
+      if (selectedPanel == "Send" || selectedPanel == "Receive") {
       ElevatedCard(Modifier.fillMaxWidth(), shape = RoundedCornerShape(24.dp), elevation = CardDefaults.elevatedCardElevation(defaultElevation = 2.dp)) {
         Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
-            Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(MaterialTheme.colorScheme.surfaceVariant).padding(4.dp),
-                horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                listOf("Send", "Receive").forEach { option ->
-                    val selected = mode == option
-                    Surface(
-                        onClick = { mode = option },
-                        modifier = Modifier.weight(1f),
-                        shape = RoundedCornerShape(11.dp),
-                        color = if (selected) MaterialTheme.colorScheme.surface else MaterialTheme.colorScheme.surfaceVariant,
-                        shadowElevation = if (selected) 1.dp else 0.dp
-                    ) {
-                        Row(Modifier.padding(vertical = 11.dp), horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
-                            Icon(if (option == "Send") Icons.Default.Send else Icons.Default.Download, null, modifier = Modifier.size(17.dp),
-                                tint = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
-                            Spacer(Modifier.width(7.dp))
-                            Text(option, fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal)
-                        }
-                    }
-                }
-            }
-
-            if (mode == "Send") {
+            if (selectedPanel == "Send") {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Button(enabled = !busy && !scanning, onClick = {
                         if (!hasWifiNetwork()) {
@@ -465,7 +443,7 @@ fun ProTransferNetworkPanel() {
                                 Text("Device ID • ${active.peer.deviceId}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onPrimaryContainer)
                             }
                         }
-                        if (mode == "Send") {
+                        if (selectedPanel == "Send") {
                             Button(enabled = !busy, onClick = { openInAppPicker() }, modifier = Modifier.fillMaxWidth()) {
                                 Icon(Icons.Default.Send, null); Spacer(Modifier.width(8.dp)); Text("Choose file to send")
                             }
