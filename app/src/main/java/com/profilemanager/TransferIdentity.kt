@@ -8,11 +8,11 @@ import android.security.keystore.KeyProperties
 import android.util.Base64
 import androidx.compose.foundation.Image
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.animation.core.tween
-import androidx.compose.foundation.animateContentSize
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -158,8 +158,8 @@ fun ProTransferCenter(modifier:Modifier=Modifier) {
                 }
             }
         }
-        AnimatedContent(targetState = selectedTab, transitionSpec = { fadeIn(tween(180)) togetherWith fadeOut(tween(120)) }, label = "pro-transfer-section") { tab ->
-            LazyColumn(Modifier.fillMaxWidth().fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+        AnimatedContent(targetState = selectedTab, modifier = Modifier.weight(1f).fillMaxWidth(), transitionSpec = { fadeIn(tween(180)) togetherWith fadeOut(tween(120)) }, label = "pro-transfer-section") { tab ->
+            LazyColumn(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(14.dp)) {
                 if (tab == "My Device") {
         item {
             Card(Modifier.fillMaxWidth()) {
