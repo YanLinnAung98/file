@@ -22,6 +22,13 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
+import android.provider.OpenableColumns
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.horizontalScroll
@@ -111,10 +118,25 @@ private tailrec fun Context.findActivity(): Activity? = when (this) {
     else -> null
 }
 
+// One dark theme for the whole player, matching the file manager's dark
+// scheme, so dialogs/menus never fall back to the platform light theme.
+private val PlayerDarkScheme = darkColorScheme(
+    primary = Color(0xFF2475E8), onPrimary = Color.White, secondary = Color(0xFF57C7B8),
+    background = Color(0xFF10141D), surface = Color(0xFF171D28), surfaceVariant = Color(0xFF252D3A),
+    onSurface = Color(0xFFE8EDF5), onSurfaceVariant = Color(0xFFA6B0C0), outline = Color(0xFF3B4657)
+)
+
+/** Real display name for a media uri. Never returns a raw MediaStore id. */
+private fun queryDisplayName(context: Context, uri: android.net.Uri): String? = runCatching {
+    context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+        if (cursor.moveToFirst()) cursor.getString(0)?.takeIf { it.isNotBlank() } else null
+    }
+}.getOrNull() ?: DocumentFile.fromSingleUri(context, uri)?.name?.takeIf { it.isNotBlank() }
+
 @androidx.media3.common.util.UnstableApi
 @SuppressLint("ProduceStateDoesNotAssignValue")
 @Composable
-internal fun MediaCenter(uri: android.net.Uri, fileName: String, fileSize: Long, onClose: () -> Unit) {
+internal fun MediaCenter(uri: android.net.Uri, fileName: String, fileSize: Long, onClose: () -> Unit, queue: List<Pair<android.net.Uri, String>> = emptyList()) {
     val context = androidx.compose.ui.platform.LocalContext.current
     val frameCaptureScope = rememberCoroutineScope()
     var frameCaptureBusy by remember(uri) { mutableStateOf(false) }
@@ -142,7 +164,8 @@ internal fun MediaCenter(uri: android.net.Uri, fileName: String, fileSize: Long,
     var sleepMinutes by remember(uri) { mutableIntStateOf(0) }
     var sleepRemaining by remember(uri) { mutableIntStateOf(0) }
     var sleepMenu by remember(uri) { mutableStateOf(false) }
-    var gestureHint by remember(uri) { mutableStateOf("Left: brightness • Right: volume") }
+    var gestureHint by remember(uri) { mutableStateOf("") }
+    var inPip by remember(uri) { mutableStateOf(false) }
     var showEqualizer by remember(uri) { mutableStateOf(false) }
     var equalizerData by remember(uri) { mutableStateOf<EqualizerSnapshot?>(null) }
     var equalizerPresetMenu by remember(uri) { mutableStateOf(false) }
@@ -152,7 +175,7 @@ internal fun MediaCenter(uri: android.net.Uri, fileName: String, fileSize: Long,
     var repeatMode by remember(uri) { mutableIntStateOf(mediaSettings.getInt("repeat_mode", androidx.media3.common.Player.REPEAT_MODE_OFF).coerceIn(androidx.media3.common.Player.REPEAT_MODE_OFF, androidx.media3.common.Player.REPEAT_MODE_ONE)) }
     var audioIsPlaying by remember(uri) { mutableStateOf(false) }
     var audioTitle by remember(uri) { mutableStateOf(fileName.substringBeforeLast(".")) }
-    var audioArtist by remember(uri) { mutableStateOf("Local audio") }
+    var audioArtist by remember(uri) { mutableStateOf("") }
     var audioAlbum by remember(uri) { mutableStateOf("") }
     var currentAudioUri by remember(uri) { mutableStateOf(uri) }
     val audioManager = remember(context) { context.getSystemService(Context.AUDIO_SERVICE) as AudioManager }
@@ -168,11 +191,21 @@ internal fun MediaCenter(uri: android.net.Uri, fileName: String, fileSize: Long,
     }
     val prefs = remember(context) { context.getSharedPreferences("media_resume", android.content.Context.MODE_PRIVATE) }
     val resumeKey = remember(uri) { "position:" + uri.toString() }
-    val playlist = remember(uri, kind) {
-        runCatching { DocumentFile.fromSingleUri(context, uri)?.parentFile?.listFiles()
+    val playlist = remember(uri, kind, queue) {
+        val fromLibrary = queue.map { it.first }
+        if (uri in fromLibrary && (kind == MediaKind.VIDEO || kind == MediaKind.AUDIO)) fromLibrary
+        else runCatching { DocumentFile.fromSingleUri(context, uri)?.parentFile?.listFiles()
             ?.filter { it.isFile && mediaKind(it.name ?: "", it.type) == kind && (kind == MediaKind.VIDEO || kind == MediaKind.AUDIO) }
             ?.sortedBy { it.name?.lowercase() ?: "" }?.map { it.uri }.orEmpty()
         }.getOrDefault(emptyList()).let { if (uri in it) it else listOf(uri) }
+    }
+    // uri -> real title. Seeded from the library queue; filled from
+    // MediaStore for folder siblings. Raw ids are never shown.
+    val queueNames = remember(uri) {
+        mutableStateMapOf<android.net.Uri, String>().apply {
+            putAll(queue.toMap())
+            put(uri, fileName)
+        }
     }
     val queueUris = remember(uri, kind) { mutableStateListOf<android.net.Uri>().apply { addAll(playlist) } }
     val startIndex = queueUris.indexOf(uri).coerceAtLeast(0)
@@ -224,7 +257,7 @@ internal fun MediaCenter(uri: android.net.Uri, fileName: String, fileSize: Long,
         if (controller == null) return@DisposableEffect onDispose { }
         val listener = object : androidx.media3.common.Player.Listener {
             override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
-                playbackError = "${error.errorCodeName}: ${error.message ?: "Playback failed"}"
+                playbackError = "This file could not be played. It may use a format this device does not support."
             }
             override fun onPlaybackStateChanged(playbackState: Int) {
                 if (playbackState == androidx.media3.common.Player.STATE_READY) playbackError = null
@@ -260,18 +293,35 @@ internal fun MediaCenter(uri: android.net.Uri, fileName: String, fileSize: Long,
             .putString(currentItemKey, currentUri.toString())
             .putLong("position:" + currentUri.toString(), position)
             .apply()
+        context.getSharedPreferences("media_history", Context.MODE_PRIVATE).edit()
+            .putLong("watched:" + currentUri.toString(), System.currentTimeMillis())
+            .apply()
     }
 
     LaunchedEffect(player, uri, kind) {
         val controller = player ?: return@LaunchedEffect
         if (kind == MediaKind.VIDEO || kind == MediaKind.AUDIO) {
+            // Reopening the item that is already loaded (e.g. from the
+            // mini-player bar) must not restart it or lose the queue.
+            if (controller.currentMediaItem?.localConfiguration?.uri == uri && controller.mediaItemCount > 0) {
+                controller.playWhenReady = true
+                return@LaunchedEffect
+            }
             val savedUri = prefs.getString(currentItemKey, null)?.let { android.net.Uri.parse(it) }
             val resumeIndex = savedUri?.let { saved -> queueUris.indexOf(saved) }
                 ?.takeIf { it >= 0 } ?: startIndex
             val resumeUri = queueUris.getOrNull(resumeIndex) ?: uri
             val resumePosition = prefs.getLong("position:" + resumeUri.toString(), 0L)
+            val resolvedNames = withContext(Dispatchers.IO) {
+                queueUris.mapIndexed { index, itemUri ->
+                    itemUri to (queueNames[itemUri]
+                        ?: queryDisplayName(context, itemUri)
+                        ?: if (kind == MediaKind.AUDIO) "Track " + (index + 1) else "Video " + (index + 1))
+                }.toMap()
+            }
+            queueNames.putAll(resolvedNames)
             val items = queueUris.map { itemUri ->
-                val itemName = if (itemUri == uri) fileName else itemUri.lastPathSegment ?: "Media"
+                val itemName = resolvedNames[itemUri] ?: fileName
                 val itemMime = runCatching {
                     context.contentResolver.getType(itemUri)
                         ?: android.webkit.MimeTypeMap.getSingleton().getMimeTypeFromExtension(
@@ -281,13 +331,81 @@ internal fun MediaCenter(uri: android.net.Uri, fileName: String, fileSize: Long,
                 MediaItem.Builder().setUri(itemUri)
                     .apply { itemMime?.let { setMimeType(it) } }
                     .setMediaMetadata(androidx.media3.common.MediaMetadata.Builder()
-                        .setTitle(itemName)
+                        .setTitle(if (kind == MediaKind.AUDIO) itemName.substringBeforeLast(".") else itemName)
+                        .setMediaType(
+                            if (kind == MediaKind.VIDEO)
+                                androidx.media3.common.MediaMetadata.MEDIA_TYPE_VIDEO
+                            else androidx.media3.common.MediaMetadata.MEDIA_TYPE_MUSIC
+                        )
                         .build())
                     .build()
             }
             controller.setMediaItems(items, resumeIndex, resumePosition)
             controller.prepare()
             controller.playWhenReady = true
+        }
+    }
+
+    // Transient gesture hint: shows briefly, then disappears on its own.
+    LaunchedEffect(gestureHint) {
+        if (gestureHint.isNotEmpty()) {
+            kotlinx.coroutines.delay(1_100)
+            gestureHint = ""
+        }
+    }
+
+    // Track PiP so controls/overlays hide and only the video shows.
+    LaunchedEffect(kind) {
+        if (kind == MediaKind.VIDEO) {
+            while (true) {
+                inPip = activity?.isInPictureInPictureMode == true
+                kotlinx.coroutines.delay(400)
+            }
+        }
+    }
+
+    fun pipParams(): PictureInPictureParams {
+        val videoSize = player?.videoSize
+        val width = videoSize?.width?.takeIf { it > 0 } ?: 16
+        val height = videoSize?.height?.takeIf { it > 0 } ?: 9
+        val ratio = (width.toFloat() / height.toFloat()).coerceIn(0.42f, 2.38f)
+        val builder = PictureInPictureParams.Builder()
+            .setAspectRatio(Rational((ratio * 1000).toInt(), 1000))
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            builder.setAutoEnterEnabled(true)
+        }
+        return builder.build()
+    }
+
+    // Pressing Home during a video enters PiP automatically (Android 12+).
+    LaunchedEffect(player, kind) {
+        if (kind == MediaKind.VIDEO && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            runCatching { activity?.setPictureInPictureParams(pipParams()) }
+        }
+    }
+    DisposableEffect(kind) {
+        onDispose {
+            if (kind == MediaKind.VIDEO && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                runCatching {
+                    activity?.setPictureInPictureParams(
+                        PictureInPictureParams.Builder().setAutoEnterEnabled(false).build()
+                    )
+                }
+            }
+        }
+    }
+
+    // True fullscreen in landscape: system bars hide, swipe brings them back.
+    DisposableEffect(isLandscape, kind, activity) {
+        val window = activity?.window
+        if (window != null && kind == MediaKind.VIDEO && isLandscape) {
+            val controller = WindowCompat.getInsetsController(window, window.decorView)
+            controller.systemBarsBehavior =
+                WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            controller.hide(WindowInsetsCompat.Type.systemBars())
+            onDispose { controller.show(WindowInsetsCompat.Type.systemBars()) }
+        } else {
+            onDispose { }
         }
     }
     DisposableEffect(player, uri) {
@@ -322,7 +440,7 @@ internal fun MediaCenter(uri: android.net.Uri, fileName: String, fileSize: Long,
                 }
                 audioIsPlaying = player?.isPlaying == true
                 currentAudioUri = player?.currentMediaItem?.localConfiguration?.uri ?: uri
-                audioTitle = player?.currentMediaItem?.mediaMetadata?.title?.toString()?.takeIf { it.isNotBlank() } ?: fileName.substringBeforeLast(".")
+                audioTitle = player?.currentMediaItem?.mediaMetadata?.title?.toString()?.takeIf { it.isNotBlank() } ?: queueNames[currentAudioUri]?.substringBeforeLast(".") ?: fileName.substringBeforeLast(".")
                 kotlinx.coroutines.delay(500)
             }
         }
@@ -358,7 +476,7 @@ internal fun MediaCenter(uri: android.net.Uri, fileName: String, fileSize: Long,
     }
     LaunchedEffect(trackMetadata, currentAudioUri, player) {
         val metadata = trackMetadata
-        audioArtist = metadata?.artist?.takeIf { it.isNotBlank() } ?: "Local audio"
+        audioArtist = metadata?.artist?.takeIf { it.isNotBlank() } ?: ""
         audioAlbum = metadata?.album.orEmpty()
         metadata?.title?.takeIf { it.isNotBlank() }?.let { audioTitle = it }
 
@@ -372,11 +490,11 @@ internal fun MediaCenter(uri: android.net.Uri, fileName: String, fileSize: Long,
                 .setTitle(
                     metadata?.title?.takeIf { it.isNotBlank() }
                         ?: currentItem.mediaMetadata.title?.toString()?.takeIf { it.isNotBlank() }
-                        ?: itemUri?.lastPathSegment?.substringAfterLast('/')?.substringBeforeLast('.')
+                        ?: itemUri?.let { queueNames[it] }?.substringBeforeLast('.')
                             ?.takeIf { it.isNotBlank() }
                         ?: "Unknown track"
                 )
-                .setArtist(metadata?.artist?.takeIf { it.isNotBlank() } ?: "Local audio")
+                .setArtist(metadata?.artist?.takeIf { it.isNotBlank() })
                 .setAlbumTitle(metadata?.album?.takeIf { it.isNotBlank() })
                 .apply {
                     metadata?.artworkBytes?.let {
@@ -396,6 +514,7 @@ internal fun MediaCenter(uri: android.net.Uri, fileName: String, fileSize: Long,
     }
 
     if (showEqualizer) {
+      MaterialTheme(colorScheme = PlayerDarkScheme) {
         AlertDialog(
             onDismissRequest = { showEqualizer = false },
             title = { Text("Audio Equalizer") },
@@ -412,15 +531,20 @@ internal fun MediaCenter(uri: android.net.Uri, fileName: String, fileSize: Long,
                                 equalizerData = PlaybackService.snapshotEqualizer()
                             })
                         }
-                        Box {
-                            OutlinedButton(onClick = { equalizerPresetMenu = true }, enabled = info.presets.isNotEmpty()) { Text("Presets") }
-                            DropdownMenu(expanded = equalizerPresetMenu, onDismissRequest = { equalizerPresetMenu = false }) {
+                        if (info.presets.isNotEmpty()) {
+                            Row(
+                                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(vertical = 6.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
                                 info.presets.forEachIndexed { index, preset ->
-                                    DropdownMenuItem(text = { Text(preset) }, onClick = {
-                                        PlaybackService.useEqualizerPreset(index)
-                                        equalizerData = PlaybackService.snapshotEqualizer()
-                                        equalizerPresetMenu = false
-                                    })
+                                    FilterChip(
+                                        selected = false,
+                                        onClick = {
+                                            PlaybackService.useEqualizerPreset(index)
+                                            equalizerData = PlaybackService.snapshotEqualizer()
+                                        },
+                                        label = { Text(preset) }
+                                    )
                                 }
                             }
                         }
@@ -447,15 +571,17 @@ internal fun MediaCenter(uri: android.net.Uri, fileName: String, fileSize: Long,
             },
             confirmButton = { TextButton(onClick = { showEqualizer = false }) { Text("Done") } }
         )
+      }
     }
 
     Dialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
+      MaterialTheme(colorScheme = PlayerDarkScheme) {
         Surface(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding(), color = Color(0xFF080B12)) {
             Column(Modifier.fillMaxSize()) {
-                if (!isLandscape || kind != MediaKind.VIDEO) {
-                Row(Modifier.fillMaxWidth().background(Color(0xFF111827)).padding(horizontal = 8.dp, vertical = 5.dp), verticalAlignment = Alignment.CenterVertically) {
+                if ((!isLandscape || kind != MediaKind.VIDEO) && !inPip) {
+                Row(Modifier.fillMaxWidth().background(Color(0xFF111827)).horizontalScroll(rememberScrollState()).padding(horizontal = 8.dp, vertical = 5.dp), verticalAlignment = Alignment.CenterVertically) {
                     IconButton(onClick = onClose) { Icon(Icons.Default.Close, "Close", tint = Color.White) }
-                    Column(Modifier.weight(1f)) {
+                    Column(Modifier.widthIn(min = 140.dp, max = 260.dp)) {
                         Text(fileName, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         Text("${kind.name} • ${mediaFormatBytes(fileSize)}", color = Color.LightGray, style = MaterialTheme.typography.labelSmall)
                     }
@@ -553,24 +679,44 @@ internal fun MediaCenter(uri: android.net.Uri, fileName: String, fileSize: Long,
                     if (kind == MediaKind.VIDEO && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                         TextButton(onClick = {
                             runCatching {
-                                activity?.enterPictureInPictureMode(
-                                    PictureInPictureParams.Builder()
-                                        .setAspectRatio(Rational(16, 9))
-                                        .build()
-                                )
+                                activity?.enterPictureInPictureMode(pipParams())
                             }
                         }) { Text("PiP", color = Color.White) }
                     }
                     if (kind == MediaKind.VIDEO || kind == MediaKind.AUDIO) {
-                        Box {
-                            TextButton(onClick = { playlistMenu = true }) { Text("Queue " + queueUris.size, color = Color.White) }
-                            DropdownMenu(expanded = playlistMenu, onDismissRequest = { playlistMenu = false }) {
-                                queueUris.forEachIndexed { index, itemUri ->
-                                    DropdownMenuItem(
-                                        text = { Text(itemUri.lastPathSegment?.substringAfterLast('/') ?: "Track " + (index + 1), maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                                        onClick = { player?.seekTo(index, 0L); player?.play(); playlistMenu = false },
-                                        trailingIcon = {
-                                            Row {
+                        TextButton(onClick = { playlistMenu = true }) {
+                            Icon(Icons.Default.QueueMusic, null, tint = Color.White, modifier = Modifier.size(20.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("Queue " + queueUris.size, color = Color.White, maxLines = 1, softWrap = false)
+                        }
+                        if (playlistMenu) {
+                            AlertDialog(
+                                onDismissRequest = { playlistMenu = false },
+                                title = { Text("Queue • " + queueUris.size) },
+                                text = {
+                                    LazyColumn(Modifier.heightIn(max = 440.dp)) {
+                                        itemsIndexed(queueUris, key = { _, itemUri -> itemUri.toString() }) { index, itemUri ->
+                                            val isCurrent = index == (player?.currentMediaItemIndex ?: -1)
+                                            Row(
+                                                Modifier.fillMaxWidth().padding(vertical = 2.dp),
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                if (isCurrent) {
+                                                    Icon(Icons.Default.PlayArrow, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
+                                                } else {
+                                                    Spacer(Modifier.width(20.dp))
+                                                }
+                                                Text(
+                                                    queueNames[itemUri] ?: if (kind == MediaKind.AUDIO) "Track " + (index + 1) else "Video " + (index + 1),
+                                                    modifier = Modifier.weight(1f).padding(horizontal = 8.dp),
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                    fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Normal,
+                                                    color = if (isCurrent) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
+                                                )
+                                                IconButton(onClick = { player?.seekTo(index, 0L); player?.play(); playlistMenu = false }) {
+                                                    Icon(Icons.Default.PlayCircle, "Play")
+                                                }
                                                 IconButton(
                                                     enabled = index > 0,
                                                     onClick = {
@@ -588,7 +734,7 @@ internal fun MediaCenter(uri: android.net.Uri, fileName: String, fileSize: Long,
                                                     }
                                                 ) { Icon(Icons.Default.KeyboardArrowDown, "Move down") }
                                                 IconButton(
-                                                    enabled = queueUris.size > 1 && index != (player?.currentMediaItemIndex ?: -1),
+                                                    enabled = queueUris.size > 1 && !isCurrent,
                                                     onClick = {
                                                         player?.removeMediaItem(index)
                                                         queueUris.removeAt(index)
@@ -596,12 +742,13 @@ internal fun MediaCenter(uri: android.net.Uri, fileName: String, fileSize: Long,
                                                 ) { Icon(Icons.Default.Close, "Remove from queue") }
                                             }
                                         }
-                                    )
-                                }
-                            }
+                                    }
+                                },
+                                confirmButton = { TextButton(onClick = { playlistMenu = false }) { Text("Done") } }
+                            )
                         }
                         Box {
-                            TextButton(onClick = { sleepMenu = true }) { Text(if (sleepRemaining > 0) "Sleep " + sleepRemaining + "m" else "Timer", color = Color.White) }
+                            TextButton(onClick = { sleepMenu = true }) { Text(if (sleepRemaining > 0) "Sleep " + sleepRemaining + "m" else "Timer", color = Color.White, maxLines = 1, softWrap = false) }
                             DropdownMenu(expanded = sleepMenu, onDismissRequest = { sleepMenu = false }) {
                                 listOf(0, 15, 30, 45, 60, 90).forEach { minutes ->
                                     DropdownMenuItem(text = { Text(if (minutes == 0) "Cancel timer" else minutes.toString() + " minutes") }, onClick = { sleepMinutes = minutes; if (minutes == 0) sleepRemaining = 0; sleepMenu = false })
@@ -609,7 +756,7 @@ internal fun MediaCenter(uri: android.net.Uri, fileName: String, fileSize: Long,
                             }
                         }
                         Box {
-                            TextButton(onClick = { speedMenu = true }) { Text("${speed}×", color = Color.White) }
+                            TextButton(onClick = { speedMenu = true }) { Text("${speed}×", color = Color.White, maxLines = 1, softWrap = false) }
                             DropdownMenu(expanded = speedMenu, onDismissRequest = { speedMenu = false }) {
                                 listOf(0.5f, 0.75f, 1f, 1.25f, 1.5f, 1.75f, 2f).forEach { value ->
                                     DropdownMenuItem(text = { Text("${value}×") }, onClick = {
@@ -624,12 +771,12 @@ internal fun MediaCenter(uri: android.net.Uri, fileName: String, fileSize: Long,
                 when (kind) {
                     MediaKind.VIDEO, MediaKind.AUDIO -> {
                         if (kind == MediaKind.VIDEO) {
-                            Box(if (isLandscape) Modifier.fillMaxWidth().weight(1f) else Modifier.fillMaxWidth().aspectRatio(16f / 9f), contentAlignment = Alignment.Center) {
+                            Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
                             AndroidView(factory = { viewContext ->
                                 PlayerView(viewContext).apply {
                                     this.player = player
-                                    useController = !controlsLocked
-                                    controllerShowTimeoutMs = 5000
+                                    useController = !controlsLocked && !inPip
+                                    controllerShowTimeoutMs = 3000
                                     controllerHideOnTouch = true
                                     setShowSubtitleButton(true)
                                     setShowBuffering(PlayerView.SHOW_BUFFERING_ALWAYS)
@@ -637,7 +784,7 @@ internal fun MediaCenter(uri: android.net.Uri, fileName: String, fileSize: Long,
                                     resizeMode = fitMode
                                     keepScreenOn = true
                                 }
-                            }, update = { it.player = player; it.resizeMode = fitMode; it.useController = !controlsLocked; it.setShowSubtitleButton(true) }, modifier = (if (isLandscape) Modifier.fillMaxSize() else Modifier.fillMaxWidth().aspectRatio(16f / 9f)).graphicsLayer { rotationZ = rotationDegrees.toFloat() })
+                            }, update = { it.player = player; it.resizeMode = fitMode; it.useController = !controlsLocked && !inPip; it.setShowSubtitleButton(true) }, modifier = Modifier.fillMaxSize().graphicsLayer { rotationZ = rotationDegrees.toFloat() })
                             playbackError?.let { errorText ->
                                 Surface(
                                     modifier = Modifier.align(Alignment.Center).padding(20.dp),
@@ -664,7 +811,7 @@ internal fun MediaCenter(uri: android.net.Uri, fileName: String, fileSize: Long,
                                     Icon(Icons.Default.Close, "Close player", tint = Color.White)
                                 }
                             }
-                            if (!controlsLocked) {
+                            if (!controlsLocked && !inPip) {
                             Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.SpaceBetween) {
                                 Box(Modifier.fillMaxHeight().fillMaxWidth(0.22f).pointerInput(uri) {
                                     detectVerticalDragGestures { change, dragAmount ->
@@ -675,6 +822,22 @@ internal fun MediaCenter(uri: android.net.Uri, fileName: String, fileSize: Long,
                                     }
                                 })
                                 Box(Modifier.fillMaxHeight().weight(1f).pointerInput(uri, player) {
+                                    detectTapGestures(
+                                        onTap = {
+                                            player?.let { if (it.isPlaying) it.pause() else it.play() }
+                                        },
+                                        onDoubleTap = { offset ->
+                                            player?.let { controller ->
+                                                val delta = if (offset.x < size.width / 2) -10_000L else 10_000L
+                                                controller.seekTo(
+                                                    (controller.currentPosition + delta)
+                                                        .coerceIn(0L, controller.duration.coerceAtLeast(0L))
+                                                )
+                                                gestureHint = if (delta < 0) "-10s" else "+10s"
+                                            }
+                                        }
+                                    )
+                                }.pointerInput(uri, player) {
                                     detectHorizontalDragGestures(
                                         onDragStart = {
                                             seekPreviewPosition = player?.currentPosition ?: 0L
@@ -688,12 +851,12 @@ internal fun MediaCenter(uri: android.net.Uri, fileName: String, fileSize: Long,
                                             val base = player?.currentPosition ?: seekPreviewPosition
                                             val limit = duration.takeIf { it > 0L } ?: Long.MAX_VALUE
                                             seekPreviewPosition = (base + (seekDragOffset * 100f).toLong()).coerceIn(0L, limit)
-                                            gestureHint = "Seek preview • " + (seekPreviewPosition / 1000L) + "s"
+                                            gestureHint = "Seek • " + mediaClock(seekPreviewPosition)
                                         },
                                         onDragEnd = {
                                             player?.seekTo(seekPreviewPosition)
                                             draggingSeek = false
-                                            gestureHint = "Seeked to " + (seekPreviewPosition / 1000L) + "s"
+                                            gestureHint = mediaClock(seekPreviewPosition)
                                         },
                                         onDragCancel = { draggingSeek = false; seekDragOffset = 0f }
                                     )
@@ -711,8 +874,22 @@ internal fun MediaCenter(uri: android.net.Uri, fileName: String, fileSize: Long,
                                 })
                             }
                             }
+                            if (gestureHint.isNotEmpty() || draggingSeek) {
+                                Surface(
+                                    modifier = Modifier.align(Alignment.TopCenter).padding(top = 14.dp),
+                                    color = Color.Black.copy(alpha = 0.6f),
+                                    shape = MaterialTheme.shapes.extraLarge
+                                ) {
+                                    Text(
+                                        if (draggingSeek) "Seek • " + mediaClock(seekPreviewPosition) else gestureHint,
+                                        color = Color.White,
+                                        style = MaterialTheme.typography.labelLarge,
+                                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp)
+                                    )
+                                }
                             }
-                            if (controlsLocked) {
+                            }
+                            if (controlsLocked && !inPip) {
                                 Surface(modifier = Modifier.align(Alignment.CenterHorizontally), color = Color.Black.copy(alpha = 0.55f), shape = MaterialTheme.shapes.extraLarge, onClick = { controlsLocked = false }) {
                                     Row(Modifier.padding(horizontal = 16.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
                                         Icon(Icons.Default.Lock, null, tint = Color.White)
@@ -721,7 +898,7 @@ internal fun MediaCenter(uri: android.net.Uri, fileName: String, fileSize: Long,
                                     }
                                 }
                             }
-                            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                            if (!inPip) Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
                                 if (isLandscape) {
                                     IconButton(onClick = onClose) { Icon(Icons.Default.Close, "Close player", tint = Color.White) }
                                     IconButton(onClick = { controlsLocked = !controlsLocked }) {
@@ -739,7 +916,7 @@ internal fun MediaCenter(uri: android.net.Uri, fileName: String, fileSize: Long,
                                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                                         TextButton(onClick = {
                                             runCatching {
-                                                activity?.enterPictureInPictureMode(PictureInPictureParams.Builder().setAspectRatio(Rational(16, 9)).build())
+                                                activity?.enterPictureInPictureMode(pipParams())
                                             }
                                         }) { Text("PiP", color = Color.White) }
                                     }
@@ -749,33 +926,12 @@ internal fun MediaCenter(uri: android.net.Uri, fileName: String, fileSize: Long,
                                 IconButton(onClick = { player?.let { it.seekTo((it.currentPosition - 10_000).coerceAtLeast(0)) } }) { Icon(Icons.Default.FastRewind, "Back 10 seconds", tint = Color.White) }
                                 IconButton(onClick = { player?.let { it.seekTo((it.currentPosition + 10_000).coerceAtMost(it.duration.coerceAtLeast(0))) } }) { Icon(Icons.Default.FastForward, "Forward 10 seconds", tint = Color.White) }
                                 TextButton(onClick = {
-                                    fitMode = when (fitMode) {
-                                        AspectRatioFrameLayout.RESIZE_MODE_FIT -> AspectRatioFrameLayout.RESIZE_MODE_ZOOM
-                                        AspectRatioFrameLayout.RESIZE_MODE_ZOOM -> AspectRatioFrameLayout.RESIZE_MODE_FILL
-                                        else -> AspectRatioFrameLayout.RESIZE_MODE_FIT
-                                    }
-                                }) { Text(when (fitMode) { AspectRatioFrameLayout.RESIZE_MODE_ZOOM -> "Zoom"; AspectRatioFrameLayout.RESIZE_MODE_FILL -> "Fill"; else -> "Fit" }, color = Color.White) }
-                            }
-                            Text(
-                                if (draggingSeek) "Seeking • " + (seekPreviewPosition / 1000L) + "s"
-                                else externalSubtitleName?.let { "Subtitle: " + it } ?: gestureHint,
-                                color = Color.LightGray,
-                                style = MaterialTheme.typography.labelSmall,
-                                modifier = Modifier.padding(horizontal = 16.dp),
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            if (!isLandscape) {
-                                Column(Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                                    Text(fileName, color = Color.White, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                                    Text("LOCAL VIDEO  •  " + mediaFormatBytes(fileSize), color = Color(0xFF9CA3AF), style = MaterialTheme.typography.labelMedium)
-                                    Text("Up Next", color = Color.White, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                                    queueUris.forEachIndexed { index, queuedUri ->
-                                        if (index != (player?.currentMediaItemIndex ?: -1)) {
-                                            TextButton(onClick = { player?.seekTo(index, 0L); player?.play() }) { Text(queuedUri.lastPathSegment?.substringAfterLast("/") ?: "Queued video", maxLines = 1, overflow = TextOverflow.Ellipsis) }
-                                        }
-                                    }
-                                }
+                                    // Fit <-> Zoom only. Fill would stretch and
+                                    // distort the picture, so it is not offered.
+                                    fitMode = if (fitMode == AspectRatioFrameLayout.RESIZE_MODE_FIT)
+                                        AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+                                    else AspectRatioFrameLayout.RESIZE_MODE_FIT
+                                }) { Text(if (fitMode == AspectRatioFrameLayout.RESIZE_MODE_ZOOM) "Zoom" else "Fit", color = Color.White, maxLines = 1, softWrap = false) }
                             }
                         } else {
                             Spacer(Modifier.weight(0.6f))
@@ -792,16 +948,44 @@ internal fun MediaCenter(uri: android.net.Uri, fileName: String, fileSize: Long,
                                         modifier = Modifier.fillMaxSize()
                                     )
                                 } else {
-                                    Box(contentAlignment = Alignment.Center) {
-                                        Icon(Icons.Default.Album, null, tint = Color(0xFF8CB8FF), modifier = Modifier.size(132.dp))
-                                        Icon(Icons.Default.MusicNote, null, tint = Color.White, modifier = Modifier.size(52.dp))
+                                    val albumArtUri by produceState<android.net.Uri?>(null, currentAudioUri) {
+                                        value = withContext(Dispatchers.IO) {
+                                            runCatching {
+                                                context.contentResolver.query(
+                                                    currentAudioUri,
+                                                    arrayOf(MediaStore.Audio.Media.ALBUM_ID), null, null, null
+                                                )?.use { cursor ->
+                                                    if (cursor.moveToFirst()) {
+                                                        cursor.getLong(0).takeIf { it > 0L }?.let { albumId ->
+                                                            android.content.ContentUris.withAppendedId(
+                                                                android.net.Uri.parse("content://media/external/audio/albumart"),
+                                                                albumId
+                                                            )
+                                                        }
+                                                    } else null
+                                                }
+                                            }.getOrNull()
+                                        }
+                                    }
+                                    if (albumArtUri != null) {
+                                        AsyncImage(
+                                            model = albumArtUri,
+                                            contentDescription = "Album artwork",
+                                            contentScale = ContentScale.Crop,
+                                            modifier = Modifier.fillMaxSize()
+                                        )
+                                    } else {
+                                        Box(contentAlignment = Alignment.Center) {
+                                            Icon(Icons.Default.Album, null, tint = Color(0xFF8CB8FF), modifier = Modifier.size(132.dp))
+                                            Icon(Icons.Default.MusicNote, null, tint = Color.White, modifier = Modifier.size(52.dp))
+                                        }
                                     }
                                 }
                             }
                             Spacer(Modifier.height(20.dp))
                             Text(audioTitle, color = Color.White, modifier = Modifier.align(Alignment.CenterHorizontally).padding(horizontal = 20.dp), maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleLarge)
                             Text(
-                                audioArtist,
+                                audioArtist.ifBlank { "Unknown artist" },
                                 color = Color.LightGray, modifier = Modifier.align(Alignment.CenterHorizontally), style = MaterialTheme.typography.bodySmall
                             )
                             if (audioAlbum.isNotBlank()) {
@@ -884,7 +1068,7 @@ internal fun MediaCenter(uri: android.net.Uri, fileName: String, fileSize: Long,
                             )
                             Spacer(Modifier.weight(0.6f))
                         }
-                        Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        if (kind == MediaKind.AUDIO && !inPip) Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                             Icon(Icons.Default.VolumeUp, null, tint = Color.White)
                             Slider(value = volume, onValueChange = { volume = it; mediaSettings.edit().putFloat("player_volume", it).apply(); player?.volume = it }, valueRange = 0f..1f, modifier = Modifier.weight(1f))
                             Text("${(volume * 100).toInt()}%", color = Color.White, style = MaterialTheme.typography.labelSmall)
@@ -1041,6 +1225,7 @@ internal fun MediaCenter(uri: android.net.Uri, fileName: String, fileSize: Long,
                 }
             }
         }
+      }
     }
 }
 

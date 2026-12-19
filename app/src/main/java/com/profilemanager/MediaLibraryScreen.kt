@@ -1,14 +1,23 @@
 package com.profilemanager
 
 import android.content.ContentUris
-import android.provider.MediaStore
+import android.graphics.Bitmap
+import android.media.MediaMetadataRetriever
+import android.os.Build
 import android.os.Environment
+import android.provider.MediaStore
+import android.util.Size
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items as gridItems
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
@@ -17,8 +26,9 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -30,6 +40,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 internal enum class MediaLibraryType { VIDEO, AUDIO }
+
 internal data class MediaLibraryEntry(
     val uri: android.net.Uri,
     val name: String,
@@ -39,7 +50,8 @@ internal data class MediaLibraryEntry(
     val mime: String?,
     val artist: String? = null,
     val album: String? = null,
-    val albumArtUri: android.net.Uri? = null
+    val albumArtUri: android.net.Uri? = null,
+    val folder: String? = null
 )
 
 private fun libraryMediaClock(ms: Long): String {
@@ -59,29 +71,115 @@ private fun libraryFormatBytes(bytes: Long): String {
     return "%.1f %s".format(value, units[index])
 }
 
+/**
+ * Real video thumbnail. Coil's core decoder cannot decode video frames, which
+ * is why the list used to show blank boxes. MediaStore thumbnails are fast and
+ * cached by the system; fall back to a retriever frame on older Android.
+ */
+@Composable
+private fun VideoThumbnail(entry: MediaLibraryEntry, modifier: Modifier) {
+    val context = LocalContext.current
+    val bitmap by produceState<Bitmap?>(initialValue = null, entry.uri) {
+        value = withContext(Dispatchers.IO) {
+            runCatching {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    context.contentResolver.loadThumbnail(entry.uri, Size(384, 216), null)
+                } else {
+                    val retriever = MediaMetadataRetriever()
+                    try {
+                        retriever.setDataSource(context, entry.uri)
+                        retriever.getFrameAtTime(1_000_000L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                    } finally {
+                        retriever.release()
+                    }
+                }
+            }.getOrNull()
+        }
+    }
+    Box(
+        modifier.background(MaterialTheme.colorScheme.surfaceVariant),
+        contentAlignment = Alignment.Center
+    ) {
+        val frame = bitmap
+        if (frame != null && !frame.isRecycled) {
+            Image(
+                bitmap = frame.asImageBitmap(),
+                contentDescription = entry.name,
+                modifier = Modifier.fillMaxSize(),
+                contentScale = ContentScale.Crop
+            )
+            Icon(
+                Icons.Default.PlayCircleFilled, null,
+                tint = androidx.compose.ui.graphics.Color.White.copy(alpha = 0.85f),
+                modifier = Modifier.size(30.dp)
+            )
+        } else {
+            Icon(
+                Icons.Default.Movie, null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(30.dp)
+            )
+        }
+    }
+}
+
+@Composable
+private fun AlbumArtwork(entry: MediaLibraryEntry, modifier: Modifier) {
+    Box(
+        modifier.background(MaterialTheme.colorScheme.surfaceVariant),
+        contentAlignment = Alignment.Center
+    ) {
+        if (entry.albumArtUri != null) {
+            AsyncImage(
+                model = entry.albumArtUri,
+                contentDescription = "Album artwork for ${entry.album ?: entry.name}",
+                modifier = Modifier.fillMaxSize(),
+                contentScale = ContentScale.Crop
+            )
+        } else {
+            Icon(
+                Icons.Default.MusicNote, null,
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(32.dp)
+            )
+        }
+    }
+}
+
 @Composable
 internal fun MediaLibraryScreen(
     mediaType: MediaLibraryType,
     modifier: Modifier = Modifier,
-    onOpen: (MediaLibraryEntry) -> Unit,
+    onOpen: (MediaLibraryEntry, List<MediaLibraryEntry>) -> Unit,
     onRequestAccess: () -> Unit
 ) {
-    val context = androidx.compose.ui.platform.LocalContext.current
+    val context = LocalContext.current
+    val isVideo = mediaType == MediaLibraryType.VIDEO
     var query by remember(mediaType) { mutableStateOf("") }
     var sortNewest by remember(mediaType) { mutableStateOf(true) }
-    var libraryTab by remember(mediaType) { mutableStateOf("All Videos") }
-    var favoriteUris by remember(mediaType) { mutableStateOf(context.getSharedPreferences("video_library", android.content.Context.MODE_PRIVATE).getStringSet("favorites", emptySet())?.toSet() ?: emptySet()) }
+    var gridMode by remember(mediaType) { mutableStateOf(false) }
+    val tabs = if (isVideo) listOf("All", "Folders", "Recent", "Favorites")
+    else listOf("All", "Albums", "Artists", "Folders", "Favorites")
+    var libraryTab by remember(mediaType) { mutableStateOf("All") }
+    var selectedGroup by remember(mediaType) { mutableStateOf<String?>(null) }
+    val favoritesPrefsName = if (isVideo) "video_library" else "audio_library"
+    var favoriteUris by remember(mediaType) {
+        mutableStateOf(
+            context.getSharedPreferences(favoritesPrefsName, android.content.Context.MODE_PRIVATE)
+                .getStringSet("favorites", emptySet())?.toSet() ?: emptySet()
+        )
+    }
     var refreshKey by remember(mediaType) { mutableIntStateOf(0) }
     var hasAccess by remember {
         mutableStateOf(
-            android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.R || Environment.isExternalStorageManager()
+            Build.VERSION.SDK_INT < Build.VERSION_CODES.R || Environment.isExternalStorageManager()
         )
     }
     val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner) {
         val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
             if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
-                hasAccess = android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.R ||
+                hasAccess = Build.VERSION.SDK_INT < Build.VERSION_CODES.R ||
                     Environment.isExternalStorageManager()
                 refreshKey++
             }
@@ -89,13 +187,17 @@ internal fun MediaLibraryScreen(
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
-    var entries by remember(mediaType) { mutableStateOf<List<MediaLibraryEntry>>(emptyList()) }
+
+    // null = still loading, so the screen never flashes "No media found".
+    var entries by remember(mediaType) { mutableStateOf<List<MediaLibraryEntry>?>(null) }
     LaunchedEffect(mediaType, refreshKey, hasAccess) {
-        entries = emptyList()
-        if (hasAccess) {
-            entries = withContext(Dispatchers.IO) {
-                runCatching {
-                val collection = if (mediaType == MediaLibraryType.VIDEO)
+        if (!hasAccess) {
+            entries = emptyList()
+            return@LaunchedEffect
+        }
+        entries = withContext(Dispatchers.IO) {
+            runCatching {
+                val collection = if (isVideo)
                     MediaStore.Video.Media.EXTERNAL_CONTENT_URI else MediaStore.Audio.Media.EXTERNAL_CONTENT_URI
                 val projection = arrayOf(
                     MediaStore.MediaColumns._ID,
@@ -103,13 +205,14 @@ internal fun MediaLibraryScreen(
                     MediaStore.MediaColumns.SIZE,
                     MediaStore.MediaColumns.DATE_MODIFIED,
                     MediaStore.MediaColumns.MIME_TYPE,
-                    if (mediaType == MediaLibraryType.VIDEO) MediaStore.Video.Media.DURATION else MediaStore.Audio.Media.DURATION
-                ) + if (mediaType == MediaLibraryType.AUDIO) arrayOf(
+                    if (isVideo) MediaStore.Video.Media.DURATION else MediaStore.Audio.Media.DURATION,
+                    "bucket_display_name"
+                ) + if (!isVideo) arrayOf(
                     MediaStore.Audio.Media.ARTIST,
                     MediaStore.Audio.Media.ALBUM,
                     MediaStore.Audio.Media.ALBUM_ID
                 ) else emptyArray()
-                val selection = if (mediaType == MediaLibraryType.AUDIO) "${MediaStore.Audio.Media.IS_MUSIC} != 0" else null
+                val selection = if (!isVideo) "${MediaStore.Audio.Media.IS_MUSIC} != 0" else null
                 val result = mutableListOf<MediaLibraryEntry>()
                 context.contentResolver.query(
                     collection, projection, selection, null,
@@ -121,198 +224,406 @@ internal fun MediaLibraryScreen(
                     val dateCol = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns.DATE_MODIFIED)
                     val mimeCol = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns.MIME_TYPE)
                     val durationCol = cursor.getColumnIndexOrThrow(
-                        if (mediaType == MediaLibraryType.VIDEO) MediaStore.Video.Media.DURATION else MediaStore.Audio.Media.DURATION
+                        if (isVideo) MediaStore.Video.Media.DURATION else MediaStore.Audio.Media.DURATION
                     )
-                    val artistCol = if (mediaType == MediaLibraryType.AUDIO) cursor.getColumnIndex(MediaStore.Audio.Media.ARTIST) else -1
-                    val albumCol = if (mediaType == MediaLibraryType.AUDIO) cursor.getColumnIndex(MediaStore.Audio.Media.ALBUM) else -1
-                    val albumIdCol = if (mediaType == MediaLibraryType.AUDIO) cursor.getColumnIndex(MediaStore.Audio.Media.ALBUM_ID) else -1
+                    val bucketCol = cursor.getColumnIndex("bucket_display_name")
+                    val artistCol = if (!isVideo) cursor.getColumnIndex(MediaStore.Audio.Media.ARTIST) else -1
+                    val albumCol = if (!isVideo) cursor.getColumnIndex(MediaStore.Audio.Media.ALBUM) else -1
+                    val albumIdCol = if (!isVideo) cursor.getColumnIndex(MediaStore.Audio.Media.ALBUM_ID) else -1
                     while (cursor.moveToNext()) {
                         val id = cursor.getLong(idCol)
-                        val contentUri = ContentUris.withAppendedId(collection, id)
                         result += MediaLibraryEntry(
-                            contentUri,
-                            cursor.getString(nameCol) ?: "Untitled",
-                            cursor.getLong(sizeCol).coerceAtLeast(0L),
-                            cursor.getLong(durationCol).coerceAtLeast(0L),
-                            cursor.getLong(dateCol).coerceAtLeast(0L) * 1000L,
-                            cursor.getString(mimeCol),
-                            if (artistCol >= 0) cursor.getString(artistCol)?.takeUnless { it == MediaStore.UNKNOWN_STRING } else null,
-                            if (albumCol >= 0) cursor.getString(albumCol)?.takeUnless { it == MediaStore.UNKNOWN_STRING } else null,
-                            if (albumIdCol >= 0) cursor.getLong(albumIdCol).takeIf { it > 0L }?.let {
+                            uri = ContentUris.withAppendedId(collection, id),
+                            name = cursor.getString(nameCol) ?: "Untitled",
+                            size = cursor.getLong(sizeCol).coerceAtLeast(0L),
+                            durationMs = cursor.getLong(durationCol).coerceAtLeast(0L),
+                            modified = cursor.getLong(dateCol).coerceAtLeast(0L) * 1000L,
+                            mime = cursor.getString(mimeCol),
+                            artist = if (artistCol >= 0) cursor.getString(artistCol)
+                                ?.takeUnless { it == MediaStore.UNKNOWN_STRING || it.isBlank() } else null,
+                            album = if (albumCol >= 0) cursor.getString(albumCol)
+                                ?.takeUnless { it == MediaStore.UNKNOWN_STRING || it.isBlank() } else null,
+                            albumArtUri = if (albumIdCol >= 0) cursor.getLong(albumIdCol).takeIf { it > 0L }?.let {
                                 ContentUris.withAppendedId("content://media/external/audio/albumart".toUri(), it)
-                            } else null
+                            } else null,
+                            folder = if (bucketCol >= 0) cursor.getString(bucketCol)?.takeIf { it.isNotBlank() } else null
                         )
                     }
                 }
                 result
             }.getOrDefault(emptyList())
-            }
         }
     }
-    val visible = remember(entries, query, sortNewest, libraryTab, favoriteUris) {
-        entries.filter { entry ->
-            val queryMatch = entry.name.contains(query, true) || entry.artist?.contains(query, true) == true || entry.album?.contains(query, true) == true
-            val tabMatch = when (libraryTab) {
-                "Recent" -> entry.modified >= System.currentTimeMillis() - 7L * 24L * 60L * 60L * 1000L
-                "Favorites" -> entry.uri.toString() in favoriteUris
-                else -> true
-            }
-            queryMatch && tabMatch
-        }.let { list -> if (sortNewest) list.sortedByDescending { it.modified } else list.sortedBy { it.name.lowercase() } }
+
+    val allEntries = entries ?: emptyList()
+    // Watch/listen history written by the player (uri -> last played time).
+    val history = remember(refreshKey, libraryTab) {
+        runCatching {
+            context.getSharedPreferences("media_history", android.content.Context.MODE_PRIVATE)
+                .all.entries.mapNotNull { (key, value) ->
+                    if (key.startsWith("watched:") && value is Long) key.removePrefix("watched:") to value else null
+                }.toMap()
+        }.getOrDefault(emptyMap())
     }
+    val resumePositions = remember(refreshKey, libraryTab) {
+        runCatching {
+            context.getSharedPreferences("media_resume", android.content.Context.MODE_PRIVATE)
+                .all.entries.mapNotNull { (key, value) ->
+                    if (key.startsWith("position:") && value is Long && value > 0L)
+                        key.removePrefix("position:") to value else null
+                }.toMap()
+        }.getOrDefault(emptyMap())
+    }
+
+    fun groupKey(entry: MediaLibraryEntry): String = when (libraryTab) {
+        "Albums" -> entry.album ?: "Unknown album"
+        "Artists" -> entry.artist ?: "Unknown artist"
+        else -> entry.folder ?: "Other"
+    }
+
+    val searched = remember(allEntries, query) {
+        if (query.isBlank()) allEntries else allEntries.filter { entry ->
+            entry.name.contains(query, true) ||
+                entry.artist?.contains(query, true) == true ||
+                entry.album?.contains(query, true) == true ||
+                entry.folder?.contains(query, true) == true
+        }
+    }
+    val isGroupTab = libraryTab in listOf("Folders", "Albums", "Artists")
+    val groups = remember(searched, libraryTab) {
+        if (!isGroupTab) emptyList()
+        else searched.groupBy { groupKey(it) }.entries
+            .map { it.key to it.value.size }
+            .sortedByDescending { it.second }
+    }
+    val visible = remember(searched, sortNewest, libraryTab, favoriteUris, selectedGroup, history) {
+        val filtered = when {
+            libraryTab == "Recent" -> searched
+                .filter { history.containsKey(it.uri.toString()) }
+                .sortedByDescending { history[it.uri.toString()] ?: 0L }
+            libraryTab == "Favorites" -> searched.filter { it.uri.toString() in favoriteUris }
+            isGroupTab && selectedGroup != null -> searched.filter { groupKey(it) == selectedGroup }
+            else -> searched
+        }
+        if (libraryTab == "Recent") filtered
+        else if (sortNewest) filtered.sortedByDescending { it.modified }
+        else filtered.sortedBy { it.name.lowercase() }
+    }
+    fun tabCount(tab: String): Int = when (tab) {
+        "All" -> allEntries.size
+        "Recent" -> allEntries.count { history.containsKey(it.uri.toString()) }
+        "Favorites" -> allEntries.count { it.uri.toString() in favoriteUris }
+        "Folders" -> allEntries.map { it.folder ?: "Other" }.distinct().size
+        "Albums" -> allEntries.map { it.album ?: "Unknown album" }.distinct().size
+        "Artists" -> allEntries.map { it.artist ?: "Unknown artist" }.distinct().size
+        else -> 0
+    }
+
+    fun toggleFavorite(entry: MediaLibraryEntry) {
+        val updated = favoriteUris.toMutableSet()
+        if (!updated.add(entry.uri.toString())) updated.remove(entry.uri.toString())
+        favoriteUris = updated
+        context.getSharedPreferences(favoritesPrefsName, android.content.Context.MODE_PRIVATE)
+            .edit().putStringSet("favorites", updated).apply()
+    }
+
     Column(modifier.background(MaterialTheme.colorScheme.background)) {
-        Column(Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 14.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+        Column(
+            Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 14.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
             Surface(
                 modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(26.dp),
-                color = Color.Transparent
+                shape = RoundedCornerShape(20.dp),
+                color = MaterialTheme.colorScheme.surfaceVariant
             ) {
-                Box(Modifier.background(
-                    Brush.linearGradient(
-                        if (mediaType == MediaLibraryType.VIDEO)
-                            listOf(Color(0xFF172554), Color(0xFF1D4ED8), Color(0xFF0891B2))
-                        else listOf(Color(0xFF312E81), Color(0xFF6D28D9), Color(0xFFBE185D))
-                    )
-                ).padding(20.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(7.dp)) {
-                            Text(if (mediaType == MediaLibraryType.VIDEO) "YOUR VIDEO SPACE" else "YOUR MUSIC SPACE", color = Color.White.copy(alpha = .76f), style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
-                            Text(if (mediaType == MediaLibraryType.VIDEO) "Video Library" else "Music Library", color = Color.White, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
-                            Text(if (mediaType == MediaLibraryType.VIDEO) "All your videos, ready to play." else "Your music collection, beautifully organised.", color = Color.White.copy(alpha = .88f), style = MaterialTheme.typography.bodySmall)
-                            Surface(color = Color.White.copy(alpha = .16f), shape = RoundedCornerShape(50)) {
-                                Text("${entries.size} ${if (mediaType == MediaLibraryType.VIDEO) "videos" else "tracks"}", color = Color.White, modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp), style = MaterialTheme.typography.labelMedium)
-                            }
-                        }
-                        Icon(if (mediaType == MediaLibraryType.VIDEO) Icons.Default.PlayCircleFilled else Icons.Default.LibraryMusic, null, tint = Color.White.copy(alpha = .92f), modifier = Modifier.size(62.dp))
+                Row(
+                    Modifier.padding(horizontal = 18.dp, vertical = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                        Text(
+                            if (isVideo) "Video Library" else "Music Library",
+                            style = MaterialTheme.typography.titleLarge,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Text(
+                            when {
+                                entries == null -> "Loading…"
+                                isVideo -> "${allEntries.size} videos on this device"
+                                else -> "${allEntries.size} songs on this device"
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
                     }
+                    Icon(
+                        if (isVideo) Icons.Default.VideoLibrary else Icons.Default.LibraryMusic,
+                        null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(40.dp)
+                    )
                 }
             }
-            if (mediaType == MediaLibraryType.VIDEO) {
-                Row(Modifier.fillMaxWidth().horizontalScroll(androidx.compose.foundation.rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    listOf("All Videos", "Folders", "Recent", "Favorites").forEach { tab ->
-                        FilterChip(selected = libraryTab == tab, onClick = { libraryTab = tab }, label = { Text(tab) })
-                    }
+            Row(
+                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                tabs.forEach { tab ->
+                    FilterChip(
+                        selected = libraryTab == tab,
+                        onClick = { libraryTab = tab; selectedGroup = null },
+                        label = { Text("$tab (${tabCount(tab)})") }
+                    )
                 }
             }
             OutlinedTextField(
                 value = query, onValueChange = { query = it },
                 modifier = Modifier.fillMaxWidth(),
                 singleLine = true,
-                placeholder = { Text(if (mediaType == MediaLibraryType.VIDEO) "Search videos" else "Search songs, artists or albums") },
+                placeholder = { Text(if (isVideo) "Search videos" else "Search songs, artists or albums") },
                 leadingIcon = { Icon(Icons.Default.Search, null) },
-                trailingIcon = { if (query.isNotEmpty()) IconButton(onClick = { query = "" }) { Icon(Icons.Default.Close, "Clear search") } },
+                trailingIcon = {
+                    if (query.isNotEmpty()) IconButton(onClick = { query = "" }) {
+                        Icon(Icons.Default.Close, "Clear search")
+                    }
+                },
                 shape = RoundedCornerShape(16.dp)
             )
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f)) {
-                    Text(if (mediaType == MediaLibraryType.VIDEO) "All Videos" else "All Songs", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                    Text("${visible.size} items", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
+                Text(
+                    when {
+                        isGroupTab && selectedGroup == null -> "${groups.size} ${libraryTab.lowercase()}"
+                        selectedGroup != null -> "$selectedGroup • ${visible.size} items"
+                        else -> "${visible.size} items"
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.weight(1f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
                 TextButton(onClick = { sortNewest = !sortNewest }) {
                     Icon(Icons.Default.Sort, null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(4.dp))
-                    Text(if (sortNewest) "Recently added" else "Name")
+                    Text(if (sortNewest) "Newest" else "Name")
+                }
+                IconButton(onClick = { gridMode = !gridMode }) {
+                    Icon(
+                        if (gridMode) Icons.Default.ViewList else Icons.Default.GridView,
+                        if (gridMode) "List view" else "Grid view"
+                    )
                 }
                 IconButton(onClick = { refreshKey++ }) { Icon(Icons.Default.Refresh, "Refresh library") }
             }
+            if (isGroupTab && selectedGroup != null) {
+                TextButton(onClick = { selectedGroup = null }) {
+                    Icon(Icons.Default.ArrowBack, null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("All ${libraryTab.lowercase()}")
+                }
+            }
         }
-        if (!hasAccess) {
-            Box(Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
-                Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Icon(Icons.Default.FolderOff, null, modifier = Modifier.size(54.dp), tint = MaterialTheme.colorScheme.primary)
-                    Text("Allow storage access", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-                    Text("Grant access to local media so Pro File Manager can build your video and music library.", color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Button(onClick = onRequestAccess) { Text("Grant access") }
+
+        when {
+            !hasAccess -> {
+                Box(Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Icon(Icons.Default.FolderOff, null, modifier = Modifier.size(54.dp), tint = MaterialTheme.colorScheme.primary)
+                        Text("Allow storage access", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                        Text(
+                            "Grant access to local media so Pro File Manager can build your video and music library.",
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Button(onClick = onRequestAccess) { Text("Grant access") }
+                    }
                 }
             }
-        } else if (visible.isEmpty()) {
-            Box(Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
-                Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Icon(if (mediaType == MediaLibraryType.VIDEO) Icons.Default.VideoLibrary else Icons.Default.MusicOff, null, modifier = Modifier.size(54.dp), tint = MaterialTheme.colorScheme.primary)
-                    Text(if (query.isBlank()) "No media found" else "No matching files", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                    Text(if (query.isBlank()) "Add media to your device or refresh the library." else "Try another search.", color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    if (query.isNotBlank()) TextButton(onClick = { query = "" }) { Text("Clear search") }
+            entries == null -> {
+                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    CircularProgressIndicator()
                 }
             }
-        } else {
-            LazyColumn(
-                modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(start = 14.dp, end = 14.dp, bottom = 22.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                items(visible, key = { it.uri.toString() }) { entry ->
-                    ElevatedCard(
-                        modifier = Modifier.fillMaxWidth().clickable { onOpen(entry) },
-                        shape = RoundedCornerShape(17.dp)
+            isGroupTab && selectedGroup == null -> {
+                if (groups.isEmpty()) {
+                    EmptyLibrary(isVideo, query) { query = "" }
+                } else {
+                    LazyColumn(
+                        modifier = Modifier.fillMaxSize(),
+                        contentPadding = PaddingValues(start = 14.dp, end = 14.dp, bottom = 22.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Row(Modifier.fillMaxWidth().padding(10.dp), verticalAlignment = Alignment.CenterVertically) {
-                            if (mediaType == MediaLibraryType.VIDEO) {
-                                AsyncImage(
-                                    model = entry.uri,
-                                    contentDescription = entry.name,
-                                    modifier = Modifier.size(width = 104.dp, height = 68.dp).clip(RoundedCornerShape(11.dp)),
-                                    contentScale = androidx.compose.ui.layout.ContentScale.Crop
-                                )
-                            } else {
-                                Box(Modifier.size(68.dp).clip(RoundedCornerShape(13.dp)).background(
-                                    Brush.linearGradient(listOf(Color(0xFF312E81), Color(0xFF9333EA)))
-                                ), contentAlignment = Alignment.Center) {
-                                    if (entry.albumArtUri != null) {
-                                        AsyncImage(
-                                            model = entry.albumArtUri,
-                                            contentDescription = "Album artwork for ${entry.album ?: entry.name}",
-                                            modifier = Modifier.fillMaxSize(),
-                                            contentScale = androidx.compose.ui.layout.ContentScale.Crop
-                                        )
-                                    } else {
-                                        Icon(Icons.Default.MusicNote, null, tint = Color.White, modifier = Modifier.size(32.dp))
+                        items(groups, key = { it.first }) { (name, count) ->
+                            ElevatedCard(
+                                modifier = Modifier.fillMaxWidth().clickable { selectedGroup = name },
+                                shape = RoundedCornerShape(17.dp)
+                            ) {
+                                Row(Modifier.fillMaxWidth().padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    Icon(
+                                        when (libraryTab) {
+                                            "Albums" -> Icons.Default.Album
+                                            "Artists" -> Icons.Default.Person
+                                            else -> Icons.Default.Folder
+                                        },
+                                        null,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(34.dp)
+                                    )
+                                    Spacer(Modifier.width(12.dp))
+                                    Column(Modifier.weight(1f)) {
+                                        Text(name, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        Text("$count items", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                     }
+                                    Icon(Icons.Default.ChevronRight, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
                                 }
                             }
-                            Spacer(Modifier.width(12.dp))
-                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                Text(entry.name, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                                if (mediaType == MediaLibraryType.AUDIO && (entry.artist != null || entry.album != null)) {
+                        }
+                    }
+                }
+            }
+            visible.isEmpty() -> {
+                EmptyLibrary(isVideo, query, libraryTab) { query = "" }
+            }
+            gridMode -> {
+                LazyVerticalGrid(
+                    columns = GridCells.Fixed(if (isVideo) 2 else 3),
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(start = 14.dp, end = 14.dp, bottom = 22.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    gridItems(visible, key = { it.uri.toString() }) { entry ->
+                        ElevatedCard(
+                            modifier = Modifier.fillMaxWidth().clickable { onOpen(entry, visible) },
+                            shape = RoundedCornerShape(15.dp)
+                        ) {
+                            Column {
+                                if (isVideo) {
+                                    VideoThumbnail(entry, Modifier.fillMaxWidth().aspectRatio(16f / 9f))
+                                } else {
+                                    AlbumArtwork(entry, Modifier.fillMaxWidth().aspectRatio(1f))
+                                }
+                                Column(Modifier.padding(9.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    Text(entry.name, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                     Text(
-                                        listOfNotNull(entry.artist, entry.album).joinToString(" • "),
+                                        if (entry.durationMs > 0) libraryMediaClock(entry.durationMs) else libraryFormatBytes(entry.size),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            else -> {
+                LazyColumn(
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(start = 14.dp, end = 14.dp, bottom = 22.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    items(visible, key = { it.uri.toString() }) { entry ->
+                        ElevatedCard(
+                            modifier = Modifier.fillMaxWidth().clickable { onOpen(entry, visible) },
+                            shape = RoundedCornerShape(17.dp)
+                        ) {
+                            Row(Modifier.fillMaxWidth().padding(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                                if (isVideo) {
+                                    VideoThumbnail(
+                                        entry,
+                                        Modifier.size(width = 104.dp, height = 62.dp).clip(RoundedCornerShape(11.dp))
+                                    )
+                                } else {
+                                    AlbumArtwork(entry, Modifier.size(62.dp).clip(RoundedCornerShape(11.dp)))
+                                }
+                                Spacer(Modifier.width(12.dp))
+                                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                    Text(
+                                        entry.name,
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    if (!isVideo && (entry.artist != null || entry.album != null)) {
+                                        Text(
+                                            listOfNotNull(entry.artist, entry.album).joinToString(" • "),
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                    val resume = resumePositions[entry.uri.toString()]
+                                    Text(
+                                        buildString {
+                                            if (entry.durationMs > 0) append(libraryMediaClock(entry.durationMs))
+                                            append(" • ")
+                                            append(libraryFormatBytes(entry.size))
+                                            if (entry.modified > 0L) {
+                                                append(" • ")
+                                                append(DateFormat.getDateInstance(DateFormat.MEDIUM).format(Date(entry.modified)))
+                                            }
+                                            if (resume != null && entry.durationMs > 0 && resume < entry.durationMs - 5_000L) {
+                                                append(" • Resume ")
+                                                append(libraryMediaClock(resume))
+                                            }
+                                        },
                                         style = MaterialTheme.typography.labelSmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
                                     )
                                 }
-                                Text(
-                                    "${if (entry.durationMs > 0) libraryMediaClock(entry.durationMs) else "Unknown duration"} • ${libraryFormatBytes(entry.size)}",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                                if (entry.modified > 0L) Text(
-                                    DateFormat.getDateInstance(DateFormat.MEDIUM).format(Date(entry.modified)),
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                            if (mediaType == MediaLibraryType.VIDEO) {
-                                IconButton(onClick = {
-                                    val updated = favoriteUris.toMutableSet()
-                                    if (!updated.add(entry.uri.toString())) updated.remove(entry.uri.toString())
-                                    favoriteUris = updated
-                                    context.getSharedPreferences("video_library", android.content.Context.MODE_PRIVATE)
-                                        .edit().putStringSet("favorites", updated).apply()
-                                }) {
+                                IconButton(onClick = { toggleFavorite(entry) }) {
                                     Icon(
                                         if (entry.uri.toString() in favoriteUris) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
                                         "Toggle favorite",
-                                        tint = if (entry.uri.toString() in favoriteUris) Color(0xFFEF4444) else MaterialTheme.colorScheme.onSurfaceVariant
+                                        tint = if (entry.uri.toString() in favoriteUris)
+                                            MaterialTheme.colorScheme.error
+                                        else MaterialTheme.colorScheme.onSurfaceVariant
                                     )
                                 }
-                            } else {
-                                Icon(Icons.Default.PlayCircle, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(28.dp))
                             }
                         }
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun EmptyLibrary(isVideo: Boolean, query: String, tab: String = "All", onClearQuery: () -> Unit) {
+    Box(Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
+        Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Icon(
+                if (isVideo) Icons.Default.VideoLibrary else Icons.Default.MusicOff,
+                null,
+                modifier = Modifier.size(54.dp),
+                tint = MaterialTheme.colorScheme.primary
+            )
+            Text(
+                when {
+                    query.isNotBlank() -> "No matching files"
+                    tab == "Recent" -> "Nothing watched yet"
+                    tab == "Favorites" -> "No favorites yet"
+                    else -> "No media found"
+                },
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold
+            )
+            Text(
+                when {
+                    query.isNotBlank() -> "Try another search."
+                    tab == "Recent" -> "Videos you watch will appear here, ready to resume."
+                    tab == "Favorites" -> "Tap the heart on any item to keep it here."
+                    else -> "Add media to your device or refresh the library."
+                },
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            if (query.isNotBlank()) TextButton(onClick = onClearQuery) { Text("Clear search") }
         }
     }
 }

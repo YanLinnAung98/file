@@ -225,6 +225,7 @@ private fun ProFileManagerApp() {
     var clipboard by remember { mutableStateOf<List<Uri>>(emptyList()) }
     var cutMode by remember { mutableStateOf(false) }
     var preview by remember { mutableStateOf<BrowserItem?>(null) }
+    var previewQueue by remember { mutableStateOf<List<Pair<android.net.Uri, String>>>(emptyList()) }
     var history by remember { mutableStateOf<List<TransferJob>>(emptyList()) }
     var freeBytes by remember { mutableLongStateOf(runCatching { StatFs(Environment.getDataDirectory().absolutePath).availableBytes }.getOrDefault(0L)) }
     var sourceScanToken by remember { mutableIntStateOf(0) }
@@ -1111,6 +1112,21 @@ private fun ProFileManagerApp() {
                     }
                 }
             },
+            bottomBar = {
+                if (preview == null) {
+                    MiniPlayerBar(onOpen = { uri, _, _ ->
+                        val document = DocumentFile.fromSingleUri(context, uri)
+                        if (document != null) {
+                            preview = BrowserItem(
+                                document, false,
+                                runCatching { document.length() }.getOrDefault(0L),
+                                runCatching { document.lastModified() }.getOrDefault(0L),
+                                document.type
+                            )
+                        }
+                    })
+                }
+            },
         ) { padding ->
             if (selectedTab == 7) {
                 AppSettingsScreen(
@@ -1132,10 +1148,12 @@ private fun ProFileManagerApp() {
                 MediaLibraryScreen(
                     mediaType = if (selectedTab == 5) MediaLibraryType.VIDEO else MediaLibraryType.AUDIO,
                     modifier = Modifier.fillMaxSize().padding(padding),
-                    onOpen = { entry ->
+                    onOpen = { entry, queue ->
                         val document = DocumentFile.fromSingleUri(context, entry.uri)
-                        if (document != null) preview = BrowserItem(document, false, entry.size, entry.modified, entry.mime)
-                        else message = "Unable to open this media file."
+                        if (document != null) {
+                            previewQueue = queue.map { it.uri to it.name }
+                            preview = BrowserItem(document, false, entry.size, entry.modified, entry.mime)
+                        } else message = "Unable to open this media file."
                     },
                     onRequestAccess = { requestAllFilesAccess() }
                 )
@@ -1323,7 +1341,7 @@ private fun ProFileManagerApp() {
     }
 
     preview?.let { item ->
-        MediaCenter(uri = item.doc.uri, fileName = item.name, fileSize = item.size, onClose = { preview = null })
+        MediaCenter(uri = item.doc.uri, fileName = item.name, fileSize = item.size, onClose = { preview = null }, queue = previewQueue)
     }
 
     manageItem?.let { item ->
