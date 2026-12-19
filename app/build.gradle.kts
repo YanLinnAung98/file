@@ -46,3 +46,29 @@ dependencies {
     testImplementation("junit:junit:4.13.2")
     debugImplementation("androidx.compose.ui:ui-tooling")
 }
+
+// TEMP DIAGNOSTIC (remove after CI is green): surface failure details as
+// GitHub annotations so they are visible without log access.
+gradle.buildFinished {
+    val failure = this.failure
+    if (failure != null) {
+        var e: Throwable? = failure
+        var depth = 0
+        while (e != null && depth < 6) {
+            e.message?.lineSequence()?.take(100)?.forEach { println("::error::BUILD $it") }
+            e = e.cause
+            depth++
+        }
+        val report = file("build/reports/lint-results-debug.txt")
+        if (report.exists()) {
+            report.readLines().filter { it.contains("Error:") || it.contains("error:") }
+                .take(60).forEach { println("::error::LINT $it") }
+        }
+        file("build/test-results/testDebugUnitTest").listFiles()
+            ?.filter { it.name.endsWith(".xml") }
+            ?.forEach { xml ->
+                xml.readLines().filter { it.contains("<failure") || it.contains("<error") }
+                    .take(20).forEach { println("::error::TEST $it") }
+            }
+    }
+}
