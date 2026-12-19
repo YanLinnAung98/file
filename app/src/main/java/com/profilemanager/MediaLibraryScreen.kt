@@ -292,7 +292,23 @@ internal fun MediaLibraryScreen(
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                             }
-                            Icon(Icons.Default.PlayCircle, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(28.dp))
+                            if (mediaType == MediaLibraryType.VIDEO) {
+                                IconButton(onClick = {
+                                    val updated = favoriteUris.toMutableSet()
+                                    if (!updated.add(entry.uri.toString())) updated.remove(entry.uri.toString())
+                                    favoriteUris = updated
+                                    context.getSharedPreferences("video_library", android.content.Context.MODE_PRIVATE)
+                                        .edit().putStringSet("favorites", updated).apply()
+                                }) {
+                                    Icon(
+                                        if (entry.uri.toString() in favoriteUris) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
+                                        "Toggle favorite",
+                                        tint = if (entry.uri.toString() in favoriteUris) Color(0xFFEF4444) else MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            } else {
+                                Icon(Icons.Default.PlayCircle, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(28.dp))
+                            }
                         }
                     }
                 }
