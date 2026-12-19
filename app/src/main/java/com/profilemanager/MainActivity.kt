@@ -1110,16 +1110,6 @@ private fun ProFileManagerApp() {
                     }
                     Text("USB access may require selecting the drive once using Android's folder picker.", style = MaterialTheme.typography.bodySmall, color = Color.Gray)
 
-                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                        Column(Modifier.weight(1f)) {
-                            Text("Converter Studio", style = MaterialTheme.typography.titleLarge)
-                            Text("Professional tools for your files", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        }
-                        TextButton(onClick = { converterCategory = "All"; selectedTab = 2 }) {
-                            Text("View all")
-                            Icon(Icons.Default.ChevronRight, null, modifier = Modifier.size(18.dp))
-                        }
-                    }
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         ConverterShortcutCard("Image Converter", "JPEG • PNG • WEBP • Batch", Icons.Default.Image, Modifier.weight(1f)) {
                             converterCategory = "Image"; selectedTab = 2
@@ -1134,24 +1124,6 @@ private fun ProFileManagerApp() {
                         }
                         ConverterShortcutCard("Video Converter", "H.264 • Resolution • Export", Icons.Default.Movie, Modifier.weight(1f)) {
                             converterCategory = "Video"; selectedTab = 2
-                        }
-                    }
-                    ElevatedCard(
-                        modifier = Modifier.fillMaxWidth().clickable { converterCategory = "All"; selectedTab = 2 },
-                        colors = CardDefaults.elevatedCardColors(containerColor = Color(0xFF172B4D))
-                    ) {
-                        Row(Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Surface(shape = MaterialTheme.shapes.large, color = Color.White.copy(alpha = 0.12f), modifier = Modifier.size(44.dp)) {
-                                Box(contentAlignment = Alignment.Center) {
-                                    Icon(Icons.Default.AutoAwesome, null, tint = Color.White, modifier = Modifier.size(24.dp))
-                                }
-                            }
-                            Spacer(Modifier.width(12.dp))
-                            Column(Modifier.weight(1f)) {
-                                Text("Open Converter Studio", color = Color.White, style = MaterialTheme.typography.titleMedium)
-                                Text("Batch processing, PDF tools and media conversion", color = Color.White.copy(alpha = 0.76f), style = MaterialTheme.typography.bodySmall)
-                            }
-                            Icon(Icons.Default.ArrowForward, null, tint = Color.White)
                         }
                     }
                 }

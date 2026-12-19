@@ -460,33 +460,57 @@ internal fun ConverterCenter(modifier: Modifier = Modifier, initialCategory: Str
     }
 
     Column(
-        modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
+        modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 14.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
         Surface(
             modifier = Modifier.fillMaxWidth(),
             shape = MaterialTheme.shapes.extraLarge,
-            color = MaterialTheme.colorScheme.primaryContainer,
-            tonalElevation = 2.dp
+            color = Color(0xFF142B4A),
+            tonalElevation = 3.dp
         ) {
-            Row(Modifier.fillMaxWidth().padding(18.dp), verticalAlignment = Alignment.CenterVertically) {
-                Surface(shape = MaterialTheme.shapes.large, color = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)) {
-                    Icon(Icons.Default.Transform, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(12.dp).size(34.dp))
+            Column(Modifier.fillMaxWidth().padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Surface(shape = MaterialTheme.shapes.large, color = Color.White.copy(alpha = 0.13f)) {
+                        Icon(Icons.Default.Transform, null, tint = Color.White, modifier = Modifier.padding(12.dp).size(32.dp))
+                    }
+                    Spacer(Modifier.width(14.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text("CONVERTER CENTER", style = MaterialTheme.typography.labelMedium, color = Color(0xFF9FC7FF))
+                        Text("Format Factory Studio", style = MaterialTheme.typography.titleLarge, color = Color.White)
+                        Text("Convert • Combine • Extract • Optimize", style = MaterialTheme.typography.bodySmall, color = Color.White.copy(alpha = 0.78f))
+                    }
                 }
-                Spacer(Modifier.width(14.dp))
-                Column(Modifier.weight(1f)) {
-                    Text("Professional Converter", style = MaterialTheme.typography.titleLarge)
-                    Text("Image • PDF • Audio • Video", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Text("${exports.size} saved exports", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    AssistChip(onClick = { selectedCategory = "All" }, label = { Text("All tools") }, leadingIcon = { Icon(Icons.Default.Apps, null) }, enabled = !working)
+                    AssistChip(onClick = { selectedCategory = "All"; }, label = { Text("${exports.size} exports") }, leadingIcon = { Icon(Icons.Default.Folder, null) })
+                    if (working) AssistChip(onClick = {}, label = { Text("Working") }, leadingIcon = { Icon(Icons.Default.Sync, null) })
                 }
             }
         }
-        Row(
-            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            listOf("All", "Image", "PDF", "Audio", "Video").forEach { category ->
-                FilterChip(selected = selectedCategory == category, onClick = { selectedCategory = category }, label = { Text(category) }, enabled = !working)
+        Text("Conversion categories", style = MaterialTheme.typography.titleMedium, fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold)
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(9.dp)) {
+            listOf("Image" to Icons.Default.Image, "PDF" to Icons.Default.PictureAsPdf, "Audio" to Icons.Default.AudioFile).forEach { (category, icon) ->
+                Card(Modifier.weight(1f).clickable(enabled = !working) { selectedCategory = category }, colors = CardDefaults.cardColors(containerColor = if (selectedCategory == category) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant)) {
+                    Column(Modifier.fillMaxWidth().padding(vertical = 14.dp, horizontal = 8.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Icon(icon, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(25.dp))
+                        Text(category, style = MaterialTheme.typography.labelLarge)
+                    }
+                }
+            }
+        }
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(9.dp)) {
+            Card(Modifier.weight(1f).clickable(enabled = !working) { selectedCategory = "Video" }, colors = CardDefaults.cardColors(containerColor = if (selectedCategory == "Video") MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant)) {
+                Row(Modifier.fillMaxWidth().padding(13.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Default.Movie, null, tint = MaterialTheme.colorScheme.primary)
+                    Spacer(Modifier.width(8.dp)); Text("Video", style = MaterialTheme.typography.labelLarge)
+                }
+            }
+            Card(Modifier.weight(1f).clickable(enabled = !working) { selectedCategory = "All" }, colors = CardDefaults.cardColors(containerColor = if (selectedCategory == "All") MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant)) {
+                Row(Modifier.fillMaxWidth().padding(13.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Default.Apps, null, tint = MaterialTheme.colorScheme.primary)
+                    Spacer(Modifier.width(8.dp)); Text("All formats", style = MaterialTheme.typography.labelLarge)
+                }
             }
         }
         ElevatedCard(Modifier.fillMaxWidth()) {
