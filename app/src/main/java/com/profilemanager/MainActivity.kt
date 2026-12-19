@@ -1025,7 +1025,11 @@ private fun ProFileManagerApp() {
                 MediaLibraryScreen(
                     mediaType = if (selectedTab == 5) MediaLibraryType.VIDEO else MediaLibraryType.AUDIO,
                     modifier = Modifier.fillMaxSize().padding(padding),
-                    onOpen = { entry -> preview = BrowserItem(DocumentFile.fromSingleUri(context, entry.uri)!!, false, entry.size, entry.modified) },
+                    onOpen = { entry ->
+                        val document = DocumentFile.fromSingleUri(context, entry.uri)
+                        if (document != null) preview = BrowserItem(document, false, entry.size, entry.modified, entry.mime)
+                        else message = "Unable to open this media file."
+                    },
                     onRequestAccess = { requestAllFilesAccess() }
                 )
             } else if (selectedTab == 4) {
