@@ -28,6 +28,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.graphicsLayer
@@ -138,6 +140,7 @@ internal fun MediaCenter(uri: android.net.Uri, fileName: String, fileSize: Long,
     var showEqualizer by remember(uri) { mutableStateOf(false) }
     var equalizerData by remember(uri) { mutableStateOf<EqualizerSnapshot?>(null) }
     var equalizerPresetMenu by remember(uri) { mutableStateOf(false) }
+    var externalSubtitleName by remember(uri) { mutableStateOf<String?>(null) }
     var shuffleEnabled by remember(uri) { mutableStateOf(mediaSettings.getBoolean("shuffle_enabled", false)) }
     var repeatMode by remember(uri) { mutableIntStateOf(mediaSettings.getInt("repeat_mode", androidx.media3.common.Player.REPEAT_MODE_OFF).coerceIn(androidx.media3.common.Player.REPEAT_MODE_OFF, androidx.media3.common.Player.REPEAT_MODE_ONE)) }
     var audioIsPlaying by remember(uri) { mutableStateOf(false) }
@@ -171,6 +174,44 @@ internal fun MediaCenter(uri: android.net.Uri, fileName: String, fileSize: Long,
         SessionToken(context, ComponentName(context, PlaybackService::class.java))
     }
     var player by remember { mutableStateOf<MediaController?>(null) }
+    val externalSubtitlePicker = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { subtitleUri ->
+        if (subtitleUri != null && kind == MediaKind.VIDEO) {
+            runCatching {
+                context.contentResolver.takePersistableUriPermission(
+                    subtitleUri,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION
+                )
+            }
+            val extension = (DocumentFile.fromSingleUri(context, subtitleUri)?.name
+                ?: subtitleUri.lastPathSegment.orEmpty()).substringAfterLast('.', "").lowercase()
+            val subtitleMime = when (extension) {
+                "srt" -> "application/x-subrip"
+                "vtt" -> "text/vtt"
+                "ssa", "ass" -> "text/x-ssa"
+                "ttml", "xml" -> "application/ttml+xml"
+                else -> context.contentResolver.getType(subtitleUri) ?: "application/x-subrip"
+            }
+            val controller = player
+            val currentIndex = controller?.currentMediaItemIndex ?: -1
+            val currentItem = controller?.currentMediaItem
+            if (controller != null && currentItem != null && currentIndex >= 0) {
+                val subtitle = MediaItem.SubtitleConfiguration.Builder(subtitleUri)
+                    .setMimeType(subtitleMime)
+                    .setLabel(DocumentFile.fromSingleUri(context, subtitleUri)?.name ?: "External subtitle")
+                    .setSelectionFlags(C.SELECTION_FLAG_DEFAULT)
+                    .build()
+                controller.replaceMediaItem(
+                    currentIndex,
+                    currentItem.buildUpon()
+                        .setSubtitleConfigurations(listOf(subtitle))
+                        .build()
+                )
+                externalSubtitleName = DocumentFile.fromSingleUri(context, subtitleUri)?.name ?: "External subtitle"
+            }
+        }
+    }
     DisposableEffect(sessionToken) {
         val future = MediaController.Builder(context, sessionToken).buildAsync()
         future.addListener({ player = runCatching { future.get() }.getOrNull() }, MoreExecutors.directExecutor())
@@ -411,12 +452,15 @@ internal fun MediaCenter(uri: android.net.Uri, fileName: String, fileSize: Long,
                         }
                         if (kind == MediaKind.VIDEO) {
                             val hasTextTracks = player?.currentTracks?.groups?.any { it.type == C.TRACK_TYPE_TEXT && it.isSupported } == true
+                            IconButton(onClick = { externalSubtitlePicker.launch(arrayOf("text/*", "application/*")) }) {
+                                Icon(Icons.Default.Subtitles, "Load external subtitle", tint = Color.White)
+                            }
                             if (hasTextTracks) {
                                 IconButton(onClick = {
                                     player?.let { controller ->
-                                        runCatching { TrackSelectionDialogBuilder(context, "Subtitles", controller, C.TRACK_TYPE_TEXT).build().show() }
+                                        runCatching { TrackSelectionDialogBuilder(context, "Subtitle track", controller, C.TRACK_TYPE_TEXT).build().show() }
                                     }
-                                }) { Icon(Icons.Default.Subtitles, "Select subtitles", tint = Color.White) }
+                                }) { Icon(Icons.Default.ClosedCaption, "Choose subtitle track", tint = Color.White) }
                             }
                         }
                     }
@@ -603,7 +647,15 @@ internal fun MediaCenter(uri: android.net.Uri, fileName: String, fileSize: Long,
                                     }
                                 }) { Text(when (fitMode) { AspectRatioFrameLayout.RESIZE_MODE_ZOOM -> "Zoom"; AspectRatioFrameLayout.RESIZE_MODE_FILL -> "Fill"; else -> "Fit" }, color = Color.White) }
                             }
-                            Text(if (draggingSeek) "Seeking • " + (seekPreviewPosition / 1000L) + "s" else gestureHint, color = Color.LightGray, style = MaterialTheme.typography.labelSmall, modifier = Modifier.padding(horizontal = 16.dp))
+                            Text(
+                                if (draggingSeek) "Seeking • " + (seekPreviewPosition / 1000L) + "s"
+                                else externalSubtitleName?.let { "Subtitle: " + it } ?: gestureHint,
+                                color = Color.LightGray,
+                                style = MaterialTheme.typography.labelSmall,
+                                modifier = Modifier.padding(horizontal = 16.dp),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
                         } else {
                             Spacer(Modifier.weight(0.6f))
                             Surface(
