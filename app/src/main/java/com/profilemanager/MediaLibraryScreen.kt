@@ -69,8 +69,22 @@ internal fun MediaLibraryScreen(
     var query by remember(mediaType) { mutableStateOf("") }
     var sortNewest by remember(mediaType) { mutableStateOf(true) }
     var refreshKey by remember(mediaType) { mutableIntStateOf(0) }
-    val hasAccess = remember {
-        android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.R || Environment.isExternalStorageManager()
+    var hasAccess by remember {
+        mutableStateOf(
+            android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.R || Environment.isExternalStorageManager()
+        )
+    }
+    val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
+                hasAccess = android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.R ||
+                    Environment.isExternalStorageManager()
+                refreshKey++
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
     var entries by remember(mediaType) { mutableStateOf<List<MediaLibraryEntry>>(emptyList()) }
     LaunchedEffect(mediaType, refreshKey, hasAccess) {
