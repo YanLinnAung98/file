@@ -59,7 +59,6 @@ fun ProTransferNetworkPanel() {
     var busy by remember { mutableStateOf(false) }
     var scanning by remember { mutableStateOf(false) }
     var hosting by remember { mutableStateOf(false) }
-    var historyExpanded by remember { mutableStateOf(false) }
     var records by remember { mutableStateOf(network.history()) }
     var activeRecord by remember { mutableStateOf<ProTransferNetwork.TransferRecord?>(null) }
     var pickerOpen by remember { mutableStateOf(false) }
@@ -515,63 +514,7 @@ fun ProTransferNetworkPanel() {
             }
             Text(status, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
 
-            HorizontalDivider()
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text("Transfer history", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                    Text("${records.size} saved transfers", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-                IconButton(onClick = { refreshHistory() }) { Icon(Icons.Default.Refresh, "Refresh history") }
-                IconButton(onClick = { historyExpanded = !historyExpanded }) { Icon(if (historyExpanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore, "Toggle history") }
-            }
-            if (historyExpanded) {
-                if (records.isEmpty()) Text("Transfer history မရှိသေးပါ။", style = MaterialTheme.typography.bodySmall)
-                records.take(10).forEach { record ->
-                    Row(Modifier.fillMaxWidth().padding(vertical = 5.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Surface(shape = RoundedCornerShape(10.dp), color = MaterialTheme.colorScheme.surfaceVariant, modifier = Modifier.size(38.dp)) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Icon(when (record.state) {
-                                    "Completed" -> Icons.Default.CheckCircle
-                                    "Paused" -> Icons.Default.PauseCircle
-                                    "Failed" -> Icons.Default.ErrorOutline
-                                    else -> Icons.Default.InsertDriveFile
-                                }, null, tint = MaterialTheme.colorScheme.primary)
-                            }
-                        }
-                        Spacer(Modifier.width(9.dp))
-                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                            Text(record.fileName, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold, maxLines = 1)
-                            Text("${record.state} • ${record.transferred}/${record.bytes} bytes",
-                                style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            Text("Device • ${record.peerId}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        }
-                        if (record.sourceUri != null && record.state in listOf("Paused", "Transferring", "Queued")) {
-                            TextButton(enabled = !busy && session?.peer?.deviceId == record.peerId, onClick = {
-                                val active = session ?: return@TextButton
-                                val uri = Uri.parse(record.sourceUri)
-                                busy = true; progress = record.transferred; total = record.bytes; activeRecord = record
-                                scope.launch {
-                                    try {
-                                        val hash = withContext(Dispatchers.IO) {
-                                            network.sendFile(active, uri, record.id) { done, size ->
-                                                val updated = record.copy(bytes = size, transferred = done, state = "Transferring", updatedAt = System.currentTimeMillis())
-                                                network.persistRecord(updated)
-                                                main.post { activeRecord = updated; progress = done; total = size }
-                                            }
-                                        }
-                                        status = "Resume complete • SHA-256 verified"
-                                        activeRecord = null
-                                    } catch (t: Throwable) {
-                                        network.history().firstOrNull { it.id == record.id }?.let { latest -> network.persistRecord(latest.copy(state = "Paused", updatedAt = System.currentTimeMillis())) }
-                                        status = "Resume မအောင်မြင်ပါ: ${t.message}"
-                                    } finally { busy = false; refreshHistory() }
-                                }
-                            }) { Text("Resume") }
-                        }
-                    }
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                }
-            }
+
         }
       }
       } else if (selectedPanel == "History") {
