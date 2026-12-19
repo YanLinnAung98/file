@@ -7,6 +7,12 @@ import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
 import androidx.compose.foundation.Image
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.animateContentSize
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -120,6 +126,7 @@ fun ProTransferCenter(modifier:Modifier=Modifier) {
     var qrPayload by remember { mutableStateOf("") }
     var qrBitmap by remember { mutableStateOf<Bitmap?>(null) }
     var devices by remember { mutableStateOf(TransferIdentityStore.trusted(context)) }
+    var selectedTab by remember { mutableStateOf("Transfer") }
     var scanned by remember { mutableStateOf<TrustedTransferDevice?>(null) }
     var error by remember { mutableStateOf("") }
     var showQr by remember { mutableStateOf(false) }
@@ -134,7 +141,26 @@ fun ProTransferCenter(modifier:Modifier=Modifier) {
         runCatching { fingerprint=TransferIdentityStore.fingerprint(context) }
             .onFailure { error="Secure identity initialization failed: "+(it.message ?: "unknown error") }
     }
-    LazyColumn(modifier.fillMaxSize().padding(16.dp),verticalArrangement=Arrangement.spacedBy(14.dp)) {
+    Column(modifier.fillMaxSize().padding(horizontal = 12.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Card(Modifier.fillMaxWidth(), shape = RoundedCornerShape(20.dp)) {
+            Row(Modifier.fillMaxWidth().padding(6.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                listOf("Transfer" to Icons.Default.SwapHoriz, "My Device" to Icons.Default.Smartphone, "Pair Device" to Icons.Default.QrCode2).forEach { (tab, icon) ->
+                    val selected = selectedTab == tab
+                    Surface(onClick = { selectedTab = tab }, modifier = Modifier.weight(1f).animateContentSize(tween(180)),
+                        shape = RoundedCornerShape(15.dp),
+                        color = if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface) {
+                        Column(Modifier.padding(vertical = 11.dp, horizontal = 3.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Icon(icon, null, tint = if (selected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text(tab, style = MaterialTheme.typography.labelMedium, fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                color = if (selected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
+                }
+            }
+        }
+        AnimatedContent(targetState = selectedTab, transitionSpec = { fadeIn(tween(180)) togetherWith fadeOut(tween(120)) }, label = "pro-transfer-section") { tab ->
+            LazyColumn(Modifier.fillMaxWidth().fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                if (tab == "My Device") {
         item {
             Card(Modifier.fillMaxWidth()) {
                 Column(Modifier.padding(16.dp),verticalArrangement=Arrangement.spacedBy(10.dp)) {
@@ -163,6 +189,8 @@ fun ProTransferCenter(modifier:Modifier=Modifier) {
                 }
             }
         }
+                }
+                if (tab == "Pair Device") {
         item {
             Card(Modifier.fillMaxWidth()) {
                 Column(Modifier.padding(16.dp),verticalArrangement=Arrangement.spacedBy(10.dp)) {
@@ -195,7 +223,6 @@ fun ProTransferCenter(modifier:Modifier=Modifier) {
                 }
             }
         }
-        item { ProTransferNetworkPanel() }
         item {
             Text("Trusted devices (${devices.size})",style=MaterialTheme.typography.titleMedium,fontWeight=FontWeight.Bold)
             if(devices.isEmpty()) Text("No trusted devices yet. Pair another phone by QR code.",style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
@@ -213,6 +240,12 @@ fun ProTransferCenter(modifier:Modifier=Modifier) {
                         TextButton(onClick={TransferIdentityStore.revoke(context,device.fingerprint);devices=TransferIdentityStore.trusted(context)}) { Text("Revoke",color=MaterialTheme.colorScheme.error) }
                     }
                     Text(device.fingerprint.chunked(4).joinToString(" "),style=MaterialTheme.typography.labelSmall)
+                }
+            }
+        }
+    }                }
+                if (tab == "Transfer") {
+        item { ProTransferNetworkPanel() }
                 }
             }
         }
