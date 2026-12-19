@@ -465,7 +465,16 @@ internal fun MediaCenter(uri: android.net.Uri, fileName: String, fileSize: Long,
                                 audioArtist,
                                 color = Color.LightGray, modifier = Modifier.align(Alignment.CenterHorizontally), style = MaterialTheme.typography.bodySmall
                             )
-                            if (audioAlbum.isNotBlank()) {\n                                Text(audioAlbum, color = Color(0xFF9CA3AF), modifier = Modifier.align(Alignment.CenterHorizontally).padding(top = 3.dp), maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelSmall)\n                            }\n                            Spacer(Modifier.height(18.dp))
+                            if (audioAlbum.isNotBlank()) {
+                                Text(
+                                    audioAlbum,
+                                    color = Color(0xFF9CA3AF),
+                                    modifier = Modifier.align(Alignment.CenterHorizontally).padding(top = 3.dp),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    style = MaterialTheme.typography.labelSmall
+                                )
+                            }\n                            Spacer(Modifier.height(18.dp))
                             Slider(
                                 value = if (audioDuration > 0L) audioPosition.coerceAtMost(audioDuration).toFloat() else 0f,
                                 onValueChange = { audioPosition = it.toLong() },
