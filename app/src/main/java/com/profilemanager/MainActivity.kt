@@ -26,6 +26,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
@@ -525,6 +526,24 @@ private fun ProFileManagerApp() {
         }
     }
 
+    fun requestDelete(items: List<BrowserItem>, which: Pane) {
+        managePane = which
+        if (confirmBeforeDelete) {
+            deleteConfirmItems = items
+            return
+        }
+        scope.launch {
+            val deletable = deletableSelection(items) { isProtectedInternalUri(it.doc.uri) }
+            val results = withContext(Dispatchers.IO) {
+                deletable.map { target -> runCatching { target.doc.exists() && target.doc.delete() }.getOrDefault(false) }
+            }
+            val deleted = results.count { it }
+            val failed = items.size - deleted
+            message = "Deleted $deleted of ${items.size} items" + if (failed > 0) " • $failed skipped/failed" else ""
+            val paneState = if (which == Pane.SOURCE) source else phone
+            paneState.stack.lastOrNull()?.let { scan(which, it, paneState.root ?: it, paneState.stack) }
+        }
+    }
     fun openHomeCategory(category: String) {
         layerShortcuts = layerShortcuts.map { if (it.label == activeLayerLabel) it.copy(pane = Pane.PHONE, isHome = false) else it }
         homeScreen = false
@@ -1270,12 +1289,12 @@ private fun ProFileManagerApp() {
                                 onCopy = { clipboard = it; clipboardRootUri = source.root?.uri; cutMode = false; message = "${it.size} item(s) copied" },
                                 onCut = { clipboard = it; clipboardRootUri = source.root?.uri; cutMode = true; message = "Cut selection staged for verified move." },
                                 onPreview = { preview = it }, onManage = { activePane = Pane.SOURCE; managePane = Pane.SOURCE; manageItem = it; renameText = it.name },
-                                onDeleteSelection = { managePane = Pane.SOURCE; deleteConfirmItems = it }, pageIdentity = "landscape-source", modifier = Modifier.weight(1f))
+                                onDeleteSelection = { requestDelete(it, Pane.SOURCE) }, pageIdentity = "landscape-source", modifier = Modifier.weight(1f))
                             PaneBrowser("PHONE STORAGE", phone, Pane.PHONE, activePane == Pane.PHONE, viewStyle, search, sortBy, sortAscending, showThumbnails, showHiddenSystemFiles, categoryFilter, favoritesOnly, favoriteUris,
                                 onActivate = { activePane = Pane.PHONE }, onOpen = { navigatePage(Pane.PHONE, it, phone.root ?: it, phone.stack + it) },
                                 onUp = { if (phone.stack.size > 1) scan(Pane.PHONE, phone.stack[phone.stack.lastIndex - 1], phone.root!!, phone.stack.dropLast(1)) },
                                 onCopy = { clipboard = it; clipboardRootUri = phone.root?.uri; cutMode = false }, onCut = { clipboard = it; clipboardRootUri = phone.root?.uri; cutMode = true },
-                                onPreview = { preview = it }, onManage = { activePane = Pane.PHONE; managePane = Pane.PHONE; manageItem = it; renameText = it.name }, onDeleteSelection = { managePane = Pane.PHONE; deleteConfirmItems = it }, pageIdentity = "landscape-phone", modifier = Modifier.weight(1f))
+                                onPreview = { preview = it }, onManage = { activePane = Pane.PHONE; managePane = Pane.PHONE; manageItem = it; renameText = it.name }, onDeleteSelection = { requestDelete(it, Pane.PHONE) }, pageIdentity = "landscape-phone", modifier = Modifier.weight(1f))
                         }
                     } else {
                         val pane = if (activePane == Pane.SOURCE) source else phone
@@ -1284,7 +1303,7 @@ private fun ProFileManagerApp() {
                             onUp = { val p = if (activePane == Pane.SOURCE) source else phone; if (p.stack.size > 1) scan(activePane, p.stack[p.stack.lastIndex - 1], p.root!!, p.stack.dropLast(1)) },
                             onCopy = { clipboard = it; clipboardRootUri = pane.root?.uri; cutMode = false; message = "${it.size} item(s) copied" },
                             onCut = { clipboard = it; clipboardRootUri = pane.root?.uri; cutMode = true; message = "Cut selection staged for verified move." },
-                            onPreview = { preview = it }, onManage = { managePane = activePane; manageItem = it; renameText = it.name }, onDeleteSelection = { managePane = activePane; deleteConfirmItems = it }, onRefresh = { val current = if (activePane == Pane.SOURCE) source else phone; current.stack.lastOrNull()?.let { scan(activePane, it, current.root ?: it, current.stack) } }, onMessage = { message = it }, pageIdentity = activeLayerLabel, modifier = Modifier.weight(1f))
+                            onPreview = { preview = it }, onManage = { managePane = activePane; manageItem = it; renameText = it.name }, onDeleteSelection = { requestDelete(it, activePane) }, onRefresh = { val current = if (activePane == Pane.SOURCE) source else phone; current.stack.lastOrNull()?.let { scan(activePane, it, current.root ?: it, current.stack) } }, onMessage = { message = it }, pageIdentity = activeLayerLabel, modifier = Modifier.weight(1f))
                     }
                     if (message.startsWith("Cannot") || message.contains("failed", true) || message.contains("denied", true)) Text(message, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp))
                 }
@@ -1390,7 +1409,7 @@ private fun ProFileManagerApp() {
                             message = "Android/data and Android/obb are restricted."
                             manageItem = null
                         } else {
-                            deleteConfirmItems = listOf(item)
+                            if (confirmBeforeDelete) deleteConfirmItems = listOf(item) else requestDelete(listOf(item), managePane)
                             manageItem = null
                         }
                     }) { Text("Delete", color = MaterialTheme.colorScheme.error) }
