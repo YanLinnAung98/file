@@ -129,15 +129,17 @@ private fun StorageScanVisual() {
         animationSpec = infiniteRepeatable(tween(900), repeatMode = RepeatMode.Reverse),
         label = "radar-pulse"
     )
+    val primary = MaterialTheme.colorScheme.primary
+    val onPrimary = MaterialTheme.colorScheme.onPrimary
     Box(Modifier.size(116.dp), contentAlignment = Alignment.Center) {
         Canvas(Modifier.fillMaxSize()) {
             val center = androidx.compose.ui.geometry.Offset(size.width / 2f, size.height / 2f)
             val radius = size.minDimension * 0.43f
-            drawCircle(MaterialTheme.colorScheme.primary.copy(alpha = 0.10f), radius = radius)
-            drawCircle(MaterialTheme.colorScheme.primary.copy(alpha = 0.28f), radius = radius * 0.72f, style = Stroke(width = 1.5.dp.toPx()))
-            drawCircle(MaterialTheme.colorScheme.primary.copy(alpha = 0.20f), radius = radius * 0.42f, style = Stroke(width = 1.dp.toPx()))
+            drawCircle(primary.copy(alpha = 0.10f), radius = radius)
+            drawCircle(primary.copy(alpha = 0.28f), radius = radius * 0.72f, style = Stroke(width = 1.5.dp.toPx()))
+            drawCircle(primary.copy(alpha = 0.20f), radius = radius * 0.42f, style = Stroke(width = 1.dp.toPx()))
             drawArc(
-                color = MaterialTheme.colorScheme.primary,
+                color = primary,
                 startAngle = rotation.value,
                 sweepAngle = 88f,
                 useCenter = false,
@@ -145,7 +147,7 @@ private fun StorageScanVisual() {
                 size = androidx.compose.ui.geometry.Size(radius * 2f, radius * 2f),
                 style = Stroke(width = 4.dp.toPx(), cap = StrokeCap.Round)
             )
-            drawCircle(MaterialTheme.colorScheme.primary.copy(alpha = 0.55f), radius = 3.dp.toPx(),
+            drawCircle(primary.copy(alpha = 0.55f), radius = 3.dp.toPx(),
                 center = androidx.compose.ui.geometry.Offset(center.x + kotlin.math.cos(Math.toRadians(rotation.value.toDouble())).toFloat() * radius * 0.72f,
                     center.y + kotlin.math.sin(Math.toRadians(rotation.value.toDouble())).toFloat() * radius * 0.72f))
         }
