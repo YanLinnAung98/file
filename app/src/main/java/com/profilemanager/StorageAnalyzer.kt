@@ -1,6 +1,16 @@
 package com.profilemanager
 
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.Canvas
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.Color
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
@@ -105,6 +115,54 @@ private fun analyzerBytes(value: Long): String {
 }
 
 @Composable
+private fun StorageScanVisual() {
+    val transition = rememberInfiniteTransition(label = "storage-scan")
+    val rotation = transition.animateFloat(
+        initialValue = 0f,
+        targetValue = 360f,
+        animationSpec = infiniteRepeatable(tween(1800, easing = LinearEasing)),
+        label = "radar-rotation"
+    )
+    val pulse = transition.animateFloat(
+        initialValue = 0.88f,
+        targetValue = 1.08f,
+        animationSpec = infiniteRepeatable(tween(900), repeatMode = RepeatMode.Reverse),
+        label = "radar-pulse"
+    )
+    Box(Modifier.size(116.dp), contentAlignment = Alignment.Center) {
+        Canvas(Modifier.fillMaxSize()) {
+            val center = androidx.compose.ui.geometry.Offset(size.width / 2f, size.height / 2f)
+            val radius = size.minDimension * 0.43f
+            drawCircle(MaterialTheme.colorScheme.primary.copy(alpha = 0.10f), radius = radius)
+            drawCircle(MaterialTheme.colorScheme.primary.copy(alpha = 0.28f), radius = radius * 0.72f, style = Stroke(width = 1.5.dp.toPx()))
+            drawCircle(MaterialTheme.colorScheme.primary.copy(alpha = 0.20f), radius = radius * 0.42f, style = Stroke(width = 1.dp.toPx()))
+            drawArc(
+                color = MaterialTheme.colorScheme.primary,
+                startAngle = rotation.value,
+                sweepAngle = 88f,
+                useCenter = false,
+                topLeft = androidx.compose.ui.geometry.Offset(center.x - radius, center.y - radius),
+                size = androidx.compose.ui.geometry.Size(radius * 2f, radius * 2f),
+                style = Stroke(width = 4.dp.toPx(), cap = StrokeCap.Round)
+            )
+            drawCircle(MaterialTheme.colorScheme.primary.copy(alpha = 0.55f), radius = 3.dp.toPx(),
+                center = androidx.compose.ui.geometry.Offset(center.x + kotlin.math.cos(Math.toRadians(rotation.value.toDouble())).toFloat() * radius * 0.72f,
+                    center.y + kotlin.math.sin(Math.toRadians(rotation.value.toDouble())).toFloat() * radius * 0.72f))
+        }
+        Surface(
+            modifier = Modifier.size((48f * pulse.value).dp),
+            shape = MaterialTheme.shapes.large,
+            color = MaterialTheme.colorScheme.primary,
+            shadowElevation = 5.dp
+        ) {
+            Box(contentAlignment = Alignment.Center) {
+                Icon(Icons.Default.Storage, contentDescription = null, tint = MaterialTheme.colorScheme.onPrimary, modifier = Modifier.size(25.dp))
+            }
+        }
+    }
+}
+
+@Composable
 fun StorageAnalyzerScreen(modifier: Modifier = Modifier) {
     val context = androidx.compose.ui.platform.LocalContext.current
     val scope = rememberCoroutineScope()
@@ -145,13 +203,32 @@ fun StorageAnalyzerScreen(modifier: Modifier = Modifier) {
                         Text("Large files • Exact duplicates • Storage usage", style = MaterialTheme.typography.bodySmall)
                     }
                 }
-                Button(onClick = { startScan() }, enabled = !scanning, modifier = Modifier.fillMaxWidth()) {
-                    if (scanning) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
-                    else Icon(Icons.Default.Refresh, null)
-                    Spacer(Modifier.width(8.dp))
-                    Text(if (scanning) "Scanning…" else "Scan storage")
+                if (scanning) {
+                    Surface(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = MaterialTheme.shapes.extraLarge,
+                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.58f)
+                    ) {
+                        Column(
+                            Modifier.fillMaxWidth().padding(vertical = 18.dp, horizontal = 14.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(9.dp)
+                        ) {
+                            StorageScanVisual()
+                            Text("Analyzing your storage", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                            Text("Discovering files and calculating storage usage", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            LinearProgressIndicator(Modifier.fillMaxWidth(0.78f))
+                            Text("Scanning folders  •  Checking file sizes  •  Verifying duplicates", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
+                } else {
+                    Button(onClick = { startScan() }, enabled = !scanning, modifier = Modifier.fillMaxWidth()) {
+                        Icon(Icons.Default.Refresh, null)
+                        Spacer(Modifier.width(8.dp))
+                        Text(if (analysis == null) "Scan storage" else "Scan again")
+                    }
+                    Text(status, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
-                Text(status, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 if (!hasAnalyzerStorageAccess(context)) {
                     Text("All files access is required to scan shared storage. Android/data and Android/obb are intentionally skipped.", style = MaterialTheme.typography.labelSmall)
                     OutlinedButton(onClick = {
