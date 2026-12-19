@@ -15,6 +15,10 @@ import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -134,6 +138,8 @@ internal fun AppSettingsScreen(
             )
         }
 
+        CopyVerifyModeSection()
+
         SettingsSection(title = "Safety", icon = Icons.Default.Security) {
             SettingsSwitchRow(
                 title = "Confirm before deleting",
@@ -189,5 +195,79 @@ private fun SettingsSwitchRow(
             Text(description, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         Switch(checked = checked, onCheckedChange = onCheckedChange)
+    }
+}
+
+/**
+ * Copy verify mode toggle. Self-contained on purpose: it reads/writes the
+ * same "file_manager_settings" preference the transfer worker reads per job,
+ * so no new AppSettingsScreen parameters are needed. Default is verified.
+ */
+@Composable
+private fun CopyVerifyModeSection() {
+    val context = LocalContext.current
+    var copyMode by remember {
+        mutableStateOf(
+            context.getSharedPreferences(
+                DurableTransferWorker.SETTINGS_PREFS, android.content.Context.MODE_PRIVATE
+            ).getString(
+                DurableTransferWorker.KEY_COPY_VERIFY_MODE,
+                DurableTransferWorker.COPY_MODE_VERIFIED
+            ) ?: DurableTransferWorker.COPY_MODE_VERIFIED
+        )
+    }
+    fun select(mode: String) {
+        copyMode = mode
+        context.getSharedPreferences(
+            DurableTransferWorker.SETTINGS_PREFS, android.content.Context.MODE_PRIVATE
+        ).edit().putString(DurableTransferWorker.KEY_COPY_VERIFY_MODE, mode).apply()
+    }
+
+    SettingsSection(title = "Copy speed / ကူးယူမှု", icon = Icons.Default.Speed) {
+        CopyModeRow(
+            title = "Verified copy (SHA-256 စစ်ပြီး)",
+            description = "Safest (default). After copying, the destination file is read back and its " +
+                "SHA-256 is compared with the source, so silent USB/storage corruption is caught. " +
+                "Slower: every file is read twice. / " +
+                "အလုံခြုံဆုံး (default)။ ကူးပြီးရင် destination file ကို ပြန်ဖတ်ပြီး SHA-256 တိုက်စစ်ပါတယ်။ ဒါပေမယ့် file ကို နှစ်ခါဖတ်ရလို့ ပိုနှေးပါတယ်။",
+            selected = copyMode != DurableTransferWorker.COPY_MODE_FAST,
+            onClick = { select(DurableTransferWorker.COPY_MODE_VERIFIED) }
+        )
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+        CopyModeRow(
+            title = "Fast copy (အမြန်)",
+            description = "Faster, especially for large USB videos: only the copied size is checked, " +
+                "the destination is not read back and no SHA-256 is computed, so silent corruption " +
+                "would not be detected. Move/cut always uses verified copy before the source is " +
+                "deleted, even in fast mode. / " +
+                "အမြန်ကူးယူမှု — အရွယ်အစားကိုသာ စစ်ပါတယ်၊ ပြန်မဖတ်ပါ။ ရွှေ့ပြောင်းမှု (move/cut) မှာတော့ မူရင်း file မဖျက်ခင် verified ကိုသာ အမြဲသုံးပါတယ်။",
+            selected = copyMode == DurableTransferWorker.COPY_MODE_FAST,
+            onClick = { select(DurableTransferWorker.COPY_MODE_FAST) }
+        )
+        Text(
+            "Applies to copy jobs that have not started yet. Existing files are always skipped, never overwritten.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+    }
+}
+
+@Composable
+private fun CopyModeRow(
+    title: String,
+    description: String,
+    selected: Boolean,
+    onClick: () -> Unit
+) {
+    Row(
+        Modifier.fillMaxWidth().clickable { onClick() }.padding(vertical = 2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        RadioButton(selected = selected, onClick = onClick)
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(title, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+            Text(description, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
     }
 }

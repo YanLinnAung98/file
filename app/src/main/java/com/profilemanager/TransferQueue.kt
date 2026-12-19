@@ -83,10 +83,13 @@ object TransferQueue {
     }
 
     @Synchronized
-    fun markFinalizing(context: Context, id: String, workerId: String): Boolean {
+    fun markFinalizing(
+        context: Context, id: String, workerId: String,
+        message: String = "Verified; finalizing file"
+    ): Boolean {
         val current = get(context, id) ?: return false
         if (current.state != "Running" || current.workerId != workerId) return false
-        return save(context, current.copy(state = "Finalizing", progress = 99, message = "Verified; finalizing file"))
+        return save(context, current.copy(state = "Finalizing", progress = 99, message = message))
     }
 
     @Synchronized

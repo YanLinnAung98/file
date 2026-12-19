@@ -17,6 +17,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.os.ParcelFileDescriptor
+import android.os.StatFs
 import android.provider.MediaStore
 import android.provider.OpenableColumns
 import androidx.documentfile.provider.DocumentFile
@@ -24,6 +25,8 @@ import androidx.core.content.FileProvider
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.transformer.AudioEncoderSettings
+import androidx.media3.transformer.DefaultEncoderFactory
 import androidx.media3.transformer.EditedMediaItem
 import androidx.media3.transformer.Effects
 import androidx.media3.effect.ScaleAndRotateTransformation
@@ -31,41 +34,68 @@ import androidx.media3.transformer.Transformer
 import androidx.media3.transformer.Composition
 import androidx.media3.transformer.ExportResult
 import androidx.media3.transformer.ExportException
+import androidx.media3.transformer.VideoEncoderSettings
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AudioFile
-import androidx.compose.material.icons.filled.Apps
-import androidx.compose.material.icons.filled.DeleteOutline
-import androidx.compose.material.icons.filled.Image
-import androidx.compose.material.icons.filled.PictureAsPdf
-import androidx.compose.material.icons.filled.Share
-import androidx.compose.material.icons.filled.Sync
-import androidx.compose.material.icons.filled.Transform
-import androidx.compose.material.icons.filled.InsertDriveFile
-import androidx.compose.material.icons.filled.Movie
+import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.Folder
-import androidx.compose.material.icons.filled.ChevronRight
-import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Compress
+import androidx.compose.material.icons.filled.Crop
+import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.ErrorOutline
+import androidx.compose.material.icons.filled.FlashOn
+import androidx.compose.material.icons.filled.Folder
+import androidx.compose.material.icons.filled.FolderZip
+import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.HourglassEmpty
+import androidx.compose.material.icons.filled.Image
+import androidx.compose.material.icons.filled.Layers
 import androidx.compose.material.icons.filled.LibraryMusic
+import androidx.compose.material.icons.filled.Movie
+import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.PhotoLibrary
+import androidx.compose.material.icons.filled.PictureAsPdf
+import androidx.compose.material.icons.filled.PlayCircleFilled
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.ScreenRotation
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.Smartphone
+import androidx.compose.material.icons.filled.Sync
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.VideoLibrary
+import androidx.compose.material.icons.filled.VolumeUp
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -78,49 +108,215 @@ import java.io.IOException
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 
+// ---------------------------------------------------------------------------
+// Converter Center — no-scroll single-screen UI (Format Factory style).
+// Dark slate glassmorphism; the accent colour follows the selected category.
+// Only formats this device can really encode are offered: MP4/M4A (Media3
+// Transformer), WAV (platform decoder to PCM), JPG/PNG/WebP (Bitmap), and the
+// PDF tools below. There is no Android encoder for MKV/WebM/AVI/MP3/FLAC/OGG,
+// so those targets are deliberately absent.
+// ---------------------------------------------------------------------------
 
-@Composable
-private fun SelectedConverterFile(name: String, subtitle: String, onRemove: () -> Unit) {
-    Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer)) {
-        Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 9.dp), verticalAlignment = Alignment.CenterVertically) {
-            Icon(Icons.Default.InsertDriveFile, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(28.dp))
-            Spacer(Modifier.width(10.dp))
-            Column(Modifier.weight(1f)) {
-                Text(name, style = MaterialTheme.typography.bodyMedium, maxLines = 2)
-                Text(subtitle, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-            IconButton(onClick = onRemove) { Icon(Icons.Default.Close, contentDescription = "Remove selected file") }
-        }
-    }
+private val CcTextPrimary = Color(0xFFF1F5F9)
+private val CcTextSecondary = Color(0xFF94A3B8)
+private val CcTextMuted = Color(0xFF64748B)
+private val CcGlass = Color(0xFF1E293B)
+private val CcBorder = Color.White.copy(alpha = 0.08f)
+
+private data class ConverterCategoryStyle(
+    val name: String,
+    val label: String,
+    val icon: ImageVector,
+    val accent: Color,
+    val accent2: Color,
+    val accentLight: Color
+)
+
+private val converterCategories = listOf(
+    ConverterCategoryStyle("Video", "Video", Icons.Default.Movie,
+        Color(0xFF3B82F6), Color(0xFF6366F1), Color(0xFF93C5FD)),
+    ConverterCategoryStyle("Audio", "Audio", Icons.Default.LibraryMusic,
+        Color(0xFFA855F7), Color(0xFFD946EF), Color(0xFFD8B4FE)),
+    ConverterCategoryStyle("Image", "Image", Icons.Default.Image,
+        Color(0xFF10B981), Color(0xFF14B8A6), Color(0xFF6EE7B7)),
+    ConverterCategoryStyle("Docs", "Docs", Icons.Default.Description,
+        Color(0xFFF59E0B), Color(0xFFF97316), Color(0xFFFCD34D)),
+    ConverterCategoryStyle("Tools", "Tools", Icons.Default.Build,
+        Color(0xFFF43F5E), Color(0xFFEC4899), Color(0xFFFDA4AF))
+)
+
+/**
+ * One output tile. [picker] is the input kind the drop zone must collect
+ * ("videos", "audios", "images" or "pdfs"); every tile is wired to a real
+ * conversion in [ConverterCenter]'s convert dispatch.
+ */
+private data class ConverterTile(
+    val id: String,
+    val title: String,
+    val subtitle: String,
+    val icon: ImageVector,
+    val picker: String,
+    val hint: String,
+    val minFiles: Int = 1,
+    val qualityApplies: Boolean = true
+)
+
+private fun converterTilesFor(category: String): List<ConverterTile> = when (category) {
+    "Audio" -> listOf(
+        ConverterTile("a_m4a", "M4A", "AAC • အသံဖိုင်", Icons.Default.AudioFile, "audios",
+            "Audio ဖိုင်များ ရွေးပါ (batch ရပါတယ်)"),
+        ConverterTile("a_m4a_high", "M4A High", "192 kbps • အရည်မြင့်", Icons.Default.LibraryMusic, "audios",
+            "Audio ဖိုင်များ ရွေးပါ — 192 kbps ဖြင့် ပြောင်းမည်"),
+        ConverterTile("a_m4a_small", "M4A Small", "64 kbps • ဖိုင်သေး", Icons.Default.MusicNote, "audios",
+            "Audio ဖိုင်များ ရွေးပါ — 64 kbps ဖြင့် ဖိုင်ချုံ့မည်"),
+        ConverterTile("a_wav", "WAV", "Lossless • ဖိုင်ကြီး", Icons.Default.GraphicEq, "audios",
+            "Audio ဖိုင်များ ရွေးပါ — WAV lossless ပြောင်းမည်", qualityApplies = false),
+        ConverterTile("a_extract", "Extract M4A", "Video မှ အသံထုတ်", Icons.Default.Movie, "videos",
+            "Video ဖိုင်များ ရွေးပါ — အသံချည်း M4A ထုတ်မည်"),
+        ConverterTile("a_wav_extract", "Extract WAV", "Video မှ အသံ WAV", Icons.Default.VolumeUp, "videos",
+            "Video ဖိုင်များ ရွေးပါ — အသံချည်း WAV ထုတ်မည်", qualityApplies = false)
+    )
+    "Image" -> listOf(
+        ConverterTile("i_jpg", "JPG", "Photo • ဖိုင်သေး", Icons.Default.Image, "images",
+            "ဓာတ်ပုံများ ရွေးပါ (batch ရပါတယ်)"),
+        ConverterTile("i_png", "PNG", "Lossless • အရည်မကျ", Icons.Default.Layers, "images",
+            "ဓာတ်ပုံများ ရွေးပါ — PNG lossless ပြောင်းမည်", qualityApplies = false),
+        ConverterTile("i_webp", "WebP", "Web • အသေးဆုံး", Icons.Default.FlashOn, "images",
+            "ဓာတ်ပုံများ ရွေးပါ — WebP ပြောင်းမည်"),
+        ConverterTile("i_pdf", "PDF", "ပုံတစ်ပုံ PDF တစ်ခု", Icons.Default.PictureAsPdf, "images",
+            "ဓာတ်ပုံများ ရွေးပါ — ပုံတိုင်း PDF တစ်ခုစီ ဖြစ်မည်", qualityApplies = false),
+        ConverterTile("i_jpg_small", "JPG Small", "1200px • ချုံ့ပြီး", Icons.Default.Compress, "images",
+            "ဓာတ်ပုံများ ရွေးပါ — 1200px အထိ ချုံ့၍ JPG ပြောင်းမည်"),
+        ConverterTile("i_images_pdf", "Images→PDF", "ပုံအားလုံး PDF တစ်ခု", Icons.Default.PhotoLibrary, "images",
+            "ဓာတ်ပုံများ ရွေးပါ — အားလုံးပေါင်း PDF တစ်ခု ဖြစ်မည်", qualityApplies = false)
+    )
+    "Docs" -> listOf(
+        ConverterTile("d_merge", "Merge PDF", "PDF များ ပေါင်းမည်", Icons.Default.Layers, "pdfs",
+            "PDF အနည်းဆုံး ၂ ဖိုင် ရွေးပါ", minFiles = 2),
+        ConverterTile("d_zip", "Pages ZIP", "စာမျက်နှာ PNG များ", Icons.Default.FolderZip, "pdfs",
+            "PDF ဖိုင်များ ရွေးပါ — စာမျက်နှာတိုင်း PNG (ZIP) ထုတ်မည်"),
+        ConverterTile("d_range", "Page Range", "ရွေးထားသော စာမျက်နှာ", Icons.Default.Description, "pdfs",
+            "PDF ရွေးပြီး Settings ထဲတွင် page range (ဥပမာ 1-3, 5) သတ်မှတ်ပါ"),
+        ConverterTile("d_first", "First Page", "ပထမစာမျက်နှာ PNG", Icons.Default.Image, "pdfs",
+            "PDF ဖိုင်များ ရွေးပါ — ပထမစာမျက်နှာ PNG ထုတ်မည်"),
+        ConverterTile("d_image_pdf", "Image→PDF", "ပုံတစ်ပုံ PDF တစ်ခု", Icons.Default.PictureAsPdf, "images",
+            "ဓာတ်ပုံများ ရွေးပါ — ပုံတိုင်း PDF တစ်ခုစီ ဖြစ်မည်", qualityApplies = false),
+        ConverterTile("d_images_pdf", "Images→PDF", "ပုံအားလုံး PDF တစ်ခု", Icons.Default.PhotoLibrary, "images",
+            "ဓာတ်ပုံများ ရွေးပါ — အားလုံးပေါင်း PDF တစ်ခု ဖြစ်မည်", qualityApplies = false)
+    )
+    "Tools" -> listOf(
+        ConverterTile("t_compress", "Compress", "Video ဆိုဒ်ချုံ့", Icons.Default.Compress, "videos",
+            "Video ဖိုင်များ ရွေးပါ — 480p ဖြင့် ဆိုဒ်ချုံ့မည်"),
+        ConverterTile("t_extract", "Extract", "အသံထုတ် M4A", Icons.Default.AudioFile, "videos",
+            "Video ဖိုင်များ ရွေးပါ — အသံချည်း M4A ထုတ်မည်"),
+        ConverterTile("t_merge", "Merge", "PDF ဖိုင်ပေါင်း", Icons.Default.Layers, "pdfs",
+            "PDF အနည်းဆုံး ၂ ဖိုင် ရွေးပါ", minFiles = 2),
+        ConverterTile("t_split", "Split", "စာမျက်နှာ PNG ခွဲ", Icons.Default.FolderZip, "pdfs",
+            "PDF ဖိုင်များ ရွေးပါ — စာမျက်နှာတိုင်း PNG (ZIP) ခွဲထုတ်မည်"),
+        ConverterTile("t_resize", "Resize", "ပုံအရွယ်ချုံ့ JPG", Icons.Default.Crop, "images",
+            "ဓာတ်ပုံများ ရွေးပါ — Quality အလိုက် 1200/1600/2048px ချုံ့မည်"),
+        ConverterTile("t_rotate", "Rotate", "ပုံလှည့် JPG", Icons.Default.ScreenRotation, "images",
+            "ဓာတ်ပုံများ ရွေးပါ — 90° လှည့်၍ JPG ထုတ်မည် (Settings တွင် ထောင့်ပြောင်းနိုင်သည်)")
+    )
+    else -> listOf( // Video
+        ConverterTile("v1080", "MP4 1080p", "အကောင်းဆုံး အရည်", Icons.Default.Movie, "videos",
+            "Video ဖိုင်များ ရွေးပါ (batch ရပါတယ်)"),
+        ConverterTile("v720", "MP4 720p", "မျှတသော အရည်", Icons.Default.VideoLibrary, "videos",
+            "Video ဖိုင်များ ရွေးပါ (batch ရပါတယ်)"),
+        ConverterTile("v480", "MP4 480p", "ဖိုင်သေး", Icons.Default.Smartphone, "videos",
+            "Video ဖိုင်များ ရွေးပါ (batch ရပါတယ်)"),
+        ConverterTile("vorig", "MP4 Orig.", "မူရင်း resolution", Icons.Default.PlayCircleFilled, "videos",
+            "Video ဖိုင်များ ရွေးပါ — resolution မချုံ့ဘဲ MP4 ပြောင်းမည်"),
+        ConverterTile("vsmall", "MP4 Small", "480p • အသေးဆုံး", Icons.Default.Compress, "videos",
+            "Video ဖိုင်များ ရွေးပါ — 480p + bitrate နိမ့်ဖြင့် အသေးဆုံး ချုံ့မည်"),
+        ConverterTile("vextract", "Extract M4A", "Video မှ အသံထုတ်", Icons.Default.AudioFile, "videos",
+            "Video ဖိုင်များ ရွေးပါ — အသံချည်း M4A ထုတ်မည်")
+    )
 }
 
+/** Quality tier ("Low"/"Medium"/"High") → real encoder parameters. */
+private fun qualityFactor(tier: String): Float = when (tier) {
+    "Low" -> 0.55f
+    "High" -> 1.6f
+    else -> 1f
+}
+
+private fun videoBitrateFor(resolutionCap: Int, small: Boolean, tier: String): Int {
+    val base = when {
+        small -> 700_000
+        resolutionCap >= 4000 -> 10_000_000
+        resolutionCap >= 1080 -> 8_000_000
+        resolutionCap >= 720 -> 4_000_000
+        else -> 1_500_000
+    }
+    return (base * qualityFactor(tier)).toInt().coerceIn(300_000, 20_000_000)
+}
+
+private fun audioBitrateFor(baseKbps: Int, tier: String): Int =
+    (baseKbps * 1000 * when (tier) { "Low" -> 0.5f; "High" -> 2f; else -> 1f })
+        .toInt().coerceIn(32_000, 256_000)
+
+private fun imageQualityFor(tier: String, small: Boolean): Int = when {
+    small -> when (tier) { "Low" -> 55; "High" -> 85; else -> 70 }
+    else -> when (tier) { "Low" -> 65; "High" -> 97; else -> 85 }
+}
+
+/** PDF page render scale for a quality tier (base = previous fixed scale). */
+private fun docsRenderScale(tier: String, base: Float): Float = base * when (tier) {
+    "Low" -> 0.66f
+    "High" -> 1.33f
+    else -> 1f
+}
+
+private fun Modifier.ccGlass(shape: RoundedCornerShape, alpha: Float = 0.55f): Modifier =
+    this.clip(shape).background(CcGlass.copy(alpha = alpha)).border(1.dp, CcBorder, shape)
+
 @Composable
-private fun FormatTile(
-    format: String,
-    description: String,
+private fun ConverterFormatTile(
+    tile: ConverterTile,
     selected: Boolean,
+    style: ConverterCategoryStyle,
+    enabled: Boolean,
     modifier: Modifier = Modifier,
     onClick: () -> Unit
 ) {
-    Card(
-        modifier.clickable(onClick = onClick),
-        colors = CardDefaults.cardColors(
-            containerColor = if (selected) MaterialTheme.colorScheme.primaryContainer
-            else MaterialTheme.colorScheme.surfaceVariant
-        ),
-        border = if (selected) androidx.compose.foundation.BorderStroke(2.dp, MaterialTheme.colorScheme.primary) else null
+    val shape = RoundedCornerShape(16.dp)
+    Box(
+        modifier
+            .clip(shape)
+            .background(if (selected) style.accent.copy(alpha = 0.16f) else CcGlass.copy(alpha = 0.55f))
+            .border(
+                if (selected) 1.5.dp else 1.dp,
+                if (selected) style.accent.copy(alpha = 0.75f) else CcBorder,
+                shape
+            )
+            .clickable(enabled = enabled, onClick = onClick)
     ) {
+        if (selected) {
+            Icon(
+                Icons.Default.CheckCircle, null, tint = style.accentLight,
+                modifier = Modifier.align(Alignment.TopEnd).padding(6.dp).size(15.dp)
+            )
+        }
         Column(
-            Modifier.fillMaxWidth().padding(vertical = 14.dp, horizontal = 8.dp),
+            Modifier.fillMaxSize().padding(horizontal = 6.dp, vertical = 8.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(3.dp)
+            verticalArrangement = Arrangement.Center
         ) {
-            Text(format, style = MaterialTheme.typography.titleLarge,
-                fontWeight = androidx.compose.ui.text.font.FontWeight.Bold,
-                color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface)
-            Text(description, style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2,
-                textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+            Icon(
+                tile.icon, null,
+                tint = if (selected) style.accentLight else CcTextSecondary,
+                modifier = Modifier.size(24.dp)
+            )
+            Spacer(Modifier.height(6.dp))
+            Text(
+                tile.title, color = CcTextPrimary, fontSize = 13.sp,
+                fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                tile.subtitle, color = CcTextSecondary, fontSize = 9.5.sp,
+                maxLines = 2, textAlign = TextAlign.Center, lineHeight = 12.sp
+            )
         }
     }
 }
@@ -146,7 +342,11 @@ private fun converterFileSize(context: Context, uri: Uri): String {
     return String.format(java.util.Locale.US, "%.1f %s", value, units[unit])
 }
 
-private suspend fun mergePdfDocuments(context: Context, sources: List<Uri>): String = withContext(Dispatchers.IO) {
+private suspend fun mergePdfDocuments(
+    context: Context,
+    sources: List<Uri>,
+    renderScale: Float = 1.5f
+): String = withContext(Dispatchers.IO) {
     if (sources.size < 2) throw IOException("Select at least two PDF files.")
     val document = PdfDocument()
     try {
@@ -156,7 +356,8 @@ private suspend fun mergePdfDocuments(context: Context, sources: List<Uri>): Str
                 if (pageNumber + renderer.pageCount > 200) throw IOException("Merged PDF exceeds the 200-page safety limit.")
                 for (index in 0 until renderer.pageCount) {
                     renderer.openPage(index).use { page ->
-                        val scale = minOf(1.5f, 1800f / page.width.coerceAtLeast(1), 1800f / page.height.coerceAtLeast(1))
+                        val cap = 1200f * renderScale
+                        val scale = minOf(renderScale, cap / page.width.coerceAtLeast(1), cap / page.height.coerceAtLeast(1))
                         val bitmap = Bitmap.createBitmap((page.width * scale).toInt().coerceAtLeast(1), (page.height * scale).toInt().coerceAtLeast(1), Bitmap.Config.ARGB_8888)
                         try {
                             Canvas(bitmap).drawColor(android.graphics.Color.WHITE)
@@ -176,6 +377,115 @@ private suspend fun mergePdfDocuments(context: Context, sources: List<Uri>): Str
     } finally { document.close() }
 }
 
+/** Convert one image to JPG/PNG/WebP in the Exports hub; returns file name. */
+private fun convertImageFile(
+    context: Context,
+    uri: Uri,
+    format: String,
+    quality: Int,
+    maxDimension: Int,
+    rotationDegrees: Int,
+    flipHorizontal: Boolean
+): String {
+    val ext = if (format == "JPEG") "jpg" else format.lowercase()
+    val mime = when (format) { "JPEG" -> "image/jpeg"; "PNG" -> "image/png"; else -> "image/webp" }
+    val original = decodeScaledBitmap(context, uri, maxDimension)
+    val bitmap = transformConverterImage(original, rotationDegrees, flipHorizontal)
+    try {
+        val name = converterDisplayName(context, uri).substringBeforeLast('.') +
+            "_converted_" + System.currentTimeMillis() + "." + ext
+        saveToConverterFolder(context, name, mime) { output ->
+            val compression = when (format) {
+                "JPEG" -> Bitmap.CompressFormat.JPEG
+                "PNG" -> Bitmap.CompressFormat.PNG
+                else -> Bitmap.CompressFormat.WEBP
+            }
+            @Suppress("DEPRECATION")
+            if (!bitmap.compress(compression, if (format == "PNG") 100 else quality, output))
+                throw IOException("$format encoder failed")
+        }
+        return name
+    } finally {
+        if (bitmap !== original) bitmap.recycle()
+        original.recycle()
+    }
+}
+
+/** One image → one PDF in the Exports hub; returns file name. */
+private fun convertImageToPdfFile(context: Context, uri: Uri, maxDimension: Int): String {
+    val bitmap = decodeScaledBitmap(context, uri, maxDimension)
+    val document = PdfDocument()
+    try {
+        document.startPage(PdfDocument.PageInfo.Builder(bitmap.width, bitmap.height, 1).create()).also { page ->
+            page.canvas.drawBitmap(bitmap, 0f, 0f, null)
+            document.finishPage(page)
+        }
+        val name = converterDisplayName(context, uri).substringBeforeLast('.') +
+            "_" + System.currentTimeMillis() + ".pdf"
+        saveToConverterFolder(context, name, "application/pdf") { document.writeTo(it) }
+        return name
+    } finally { document.close(); bitmap.recycle() }
+}
+
+/** All images → one multi-page PDF in the Exports hub; returns a summary. */
+private fun combineImagesToPdf(context: Context, sources: List<Uri>, maxDimension: Int): String {
+    if (sources.isEmpty()) throw IOException("Select at least one image.")
+    if (sources.size > 100) throw IOException("For reliability, combine no more than 100 images per PDF.")
+    val document = PdfDocument()
+    try {
+        sources.forEachIndexed { index, uri ->
+            val bitmap = decodeScaledBitmap(context, uri, maxDimension)
+            try {
+                val page = document.startPage(PdfDocument.PageInfo.Builder(bitmap.width, bitmap.height, index + 1).create())
+                page.canvas.drawBitmap(bitmap, 0f, 0f, null)
+                document.finishPage(page)
+            } finally { bitmap.recycle() }
+        }
+        val name = "images_${System.currentTimeMillis()}.pdf"
+        saveToConverterFolder(context, name, "application/pdf") { document.writeTo(it) }
+        return "Combined ${sources.size} images into $name."
+    } finally { document.close() }
+}
+
+/** All pages of one PDF → PNG files in a ZIP in the Exports hub. */
+private fun exportPdfPagesZipFile(context: Context, source: Uri, renderScale: Float): String {
+    val name = "pdf_pages_${System.currentTimeMillis()}.zip"
+    saveToConverterFolder(context, name, "application/zip") { raw ->
+        ZipOutputStream(raw).use { zip ->
+            withOpenPdf(context, source) { renderer ->
+                if (renderer.pageCount > 300) throw IOException("PDF exceeds the 300-page safety limit.")
+                for (index in 0 until renderer.pageCount) {
+                    renderer.openPage(index).use { page ->
+                        val cap = 1200f * renderScale
+                        val scale = minOf(renderScale, cap / page.width.coerceAtLeast(1), cap / page.height.coerceAtLeast(1))
+                        val bitmap = Bitmap.createBitmap((page.width * scale).toInt().coerceAtLeast(1), (page.height * scale).toInt().coerceAtLeast(1), Bitmap.Config.ARGB_8888)
+                        try {
+                            Canvas(bitmap).drawColor(android.graphics.Color.WHITE)
+                            page.render(bitmap, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                            zip.putNextEntry(ZipEntry("page_${(index + 1).toString().padStart(3, '0')}.png"))
+                            if (!bitmap.compress(Bitmap.CompressFormat.PNG, 100, zip)) throw IOException("PNG encoder failed on page ${index + 1}")
+                            zip.closeEntry()
+                        } finally { bitmap.recycle() }
+                    }
+                }
+            }
+        }
+    }
+    return name
+}
+
+/** First page of one PDF → PNG in the Exports hub; returns file name. */
+private fun exportPdfFirstPageFile(context: Context, source: Uri, renderScale: Float): String {
+    val bitmap = renderPdfPage(context, source, 0, renderScale)
+    try {
+        val name = "pdf_page_1_${System.currentTimeMillis()}.png"
+        saveToConverterFolder(context, name, "image/png") {
+            if (!bitmap.compress(Bitmap.CompressFormat.PNG, 100, it)) throw IOException("PNG encoder failed")
+        }
+        return name
+    } finally { bitmap.recycle() }
+}
+
 private data class ConverterExport(val name: String, val uri: String)
 
 @OptIn(ExperimentalMaterial3Api::class, UnstableApi::class)
@@ -184,51 +494,151 @@ internal fun ConverterCenter(modifier: Modifier = Modifier, initialCategory: Str
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val converterSettings = remember(context) { context.getSharedPreferences("converter_settings", Context.MODE_PRIVATE) }
-    var imageUri by remember { mutableStateOf<Uri?>(null) }
-    var batchImages by remember { mutableStateOf<List<Uri>>(emptyList()) }
-    var pdfUri by remember { mutableStateOf<Uri?>(null) }
-    var imageFormat by remember { mutableStateOf(converterSettings.getString("image_format", "JPEG") ?: "JPEG") }
-    var jpegQuality by remember { mutableFloatStateOf(converterSettings.getFloat("jpeg_quality", 92f).coerceIn(40f, 100f)) }
-    var status by remember { mutableStateOf("Choose a conversion task to get started.") }
+
+    var selectedCategory by remember {
+        mutableStateOf(
+            when (initialCategory) {
+                "Video" -> "Video"; "Audio" -> "Audio"
+                "Image", "Picture" -> "Image"
+                "PDF", "Docs" -> "Docs"; "Tools" -> "Tools"
+                else -> "Video"
+            }
+        )
+    }
+    var tileByCategory by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
+    var selectedTileId by remember {
+        mutableStateOf(
+            when (selectedCategory) {
+                "Image" -> when (converterSettings.getString("image_format", "JPEG")) {
+                    "PNG" -> "i_png"; "WEBP" -> "i_webp"; else -> "i_jpg"
+                }
+                "Video" -> when (converterSettings.getInt("video_resolution", 1080)) {
+                    720 -> "v720"; 480 -> "v480"; else -> "v1080"
+                }
+                else -> converterTilesFor(selectedCategory).first().id
+            }
+        )
+    }
+    var qualityTier by remember {
+        mutableStateOf(
+            converterSettings.getString("quality_tier", null)
+                ?.takeIf { it in setOf("Low", "Medium", "High") }
+                ?: when {
+                    converterSettings.getFloat("jpeg_quality", 85f) >= 90f -> "High"
+                    converterSettings.getFloat("jpeg_quality", 85f) <= 70f -> "Low"
+                    else -> "Medium"
+                }
+        )
+    }
+    var status by remember { mutableStateOf("Ready • အဆင်သင့်ဖြစ်ပါပြီ — ဖိုင်ရွေးပြီး Convert နှိပ်ပါ") }
     var working by remember { mutableStateOf(false) }
+    var cancellableWorking by remember { mutableStateOf(false) }
+    var queueCancelled by remember { mutableStateOf(false) }
     var exports by remember { mutableStateOf(loadConverterExports(context)) }
-    var selectedCategory by remember { mutableStateOf(if (initialCategory in setOf("Video", "Audio", "Image", "PDF")) initialCategory else "Video") }
-    var imageName by remember { mutableStateOf<String?>(null) }
-    var pdfName by remember { mutableStateOf<String?>(null) }
-    var batchImageNames by remember { mutableStateOf<List<String>>(emptyList()) }
-    var batchPdfUris by remember { mutableStateOf<List<Uri>>(emptyList()) }
-    var batchPdfNames by remember { mutableStateOf<List<String>>(emptyList()) }
-    var maxImageDimension by remember { mutableIntStateOf(converterSettings.getInt("max_image_dimension", 3000).let { if (it in setOf(1200, 1600, 2048, 3000)) it else 3000 }) }
-    var rotationDegrees by remember { mutableIntStateOf(0) }
-    var flipHorizontal by remember { mutableStateOf(false) }
-    var pdfPageRange by remember { mutableStateOf("1-3") }
-    var audioUri by remember { mutableStateOf<Uri?>(null) }
-    var audioName by remember { mutableStateOf<String?>(null) }
-    var videoUri by remember { mutableStateOf<Uri?>(null) }
-    var videoName by remember { mutableStateOf<String?>(null) }
-    var videoResolution by remember { mutableIntStateOf(converterSettings.getInt("video_resolution", 1080).let { if (it in setOf(480, 720, 1080)) it else 1080 }) }
-    var batchAudio by remember { mutableStateOf<List<Uri>>(emptyList()) }
-    var batchVideo by remember { mutableStateOf<List<Uri>>(emptyList()) }
-    var videoTarget by remember { mutableStateOf("MP4") }
-    var audioFormat by remember { mutableStateOf("M4A") }
     var convertJobs by remember { mutableStateOf<List<ConvertJob>>(emptyList()) }
     var nextJobId by remember { mutableIntStateOf(1) }
     var activeTransformer by remember { mutableStateOf<Transformer?>(null) }
     var activeMediaCancel by remember { mutableStateOf<(() -> Unit)?>(null) }
     var mediaProgress by remember { mutableFloatStateOf(0f) }
+    var showQueue by remember { mutableStateOf(false) }
+    var showSettings by remember { mutableStateOf(false) }
+    var showExports by remember { mutableStateOf(false) }
 
+    // Selections per input kind. The drop zone always collects a batch
+    // (multi-select); single-file states keep the first pick for reference.
+    var batchVideo by remember { mutableStateOf<List<Uri>>(emptyList()) }
+    var batchVideoNames by remember { mutableStateOf<List<String>>(emptyList()) }
+    var batchAudio by remember { mutableStateOf<List<Uri>>(emptyList()) }
+    var batchAudioNames by remember { mutableStateOf<List<String>>(emptyList()) }
+    var batchImages by remember { mutableStateOf<List<Uri>>(emptyList()) }
+    var batchImageNames by remember { mutableStateOf<List<String>>(emptyList()) }
+    var batchPdfUris by remember { mutableStateOf<List<Uri>>(emptyList()) }
+    var batchPdfNames by remember { mutableStateOf<List<String>>(emptyList()) }
+
+    // Image / PDF options (edited in the settings dialog).
+    var maxImageDimension by remember { mutableIntStateOf(converterSettings.getInt("max_image_dimension", 3000).let { if (it in setOf(1200, 1600, 2048, 3000)) it else 3000 }) }
+    var rotationDegrees by remember { mutableIntStateOf(0) }
+    var flipHorizontal by remember { mutableStateOf(false) }
+    var pdfPageRange by remember { mutableStateOf("1-3") }
+
+    val style = converterCategories.first { it.name == selectedCategory }
+    val tiles = converterTilesFor(selectedCategory)
+    val selectedTile = tiles.firstOrNull { it.id == selectedTileId } ?: tiles.first()
+
+    fun selectedUris(tile: ConverterTile): List<Uri> = when (tile.picker) {
+        "videos" -> batchVideo
+        "audios" -> batchAudio
+        "images" -> batchImages
+        else -> batchPdfUris
+    }
+
+    fun selectedNames(tile: ConverterTile): List<String> = when (tile.picker) {
+        "videos" -> batchVideoNames
+        "audios" -> batchAudioNames
+        "images" -> batchImageNames
+        else -> batchPdfNames
+    }
+
+    fun clearSelection(picker: String) {
+        when (picker) {
+            "videos" -> { batchVideo = emptyList(); batchVideoNames = emptyList() }
+            "audios" -> { batchAudio = emptyList(); batchAudioNames = emptyList() }
+            "images" -> { batchImages = emptyList(); batchImageNames = emptyList() }
+            else -> { batchPdfUris = emptyList(); batchPdfNames = emptyList() }
+        }
+    }
+
+    fun selectTile(tile: ConverterTile) {
+        selectedTileId = tile.id
+        tileByCategory = tileByCategory + (selectedCategory to tile.id)
+        // Keep the legacy persisted preferences in step with the tile.
+        when (tile.id) {
+            "v1080" -> converterSettings.edit().putInt("video_resolution", 1080).apply()
+            "v720" -> converterSettings.edit().putInt("video_resolution", 720).apply()
+            "v480", "vsmall", "t_compress" -> converterSettings.edit().putInt("video_resolution", 480).apply()
+            "i_jpg", "i_jpg_small" -> converterSettings.edit().putString("image_format", "JPEG").apply()
+            "i_png" -> converterSettings.edit().putString("image_format", "PNG").apply()
+            "i_webp" -> converterSettings.edit().putString("image_format", "WEBP").apply()
+        }
+        status = if (tile.qualityApplies) "${tile.title} • ${tile.hint}"
+            else "${tile.title} • ${tile.hint} (Quality pill မသက်ရောက်ပါ — lossless/fixed)"
+    }
+
+    fun selectCategory(category: String) {
+        selectedCategory = category
+        val remembered = tileByCategory[category]
+        val categoryTiles = converterTilesFor(category)
+        selectedTileId = categoryTiles.firstOrNull { it.id == remembered }?.id
+            ?: categoryTiles.first().id
+        val tile = categoryTiles.first { it.id == selectedTileId }
+        status = "${tile.title} • ${tile.hint}"
+    }
+
+    fun selectQuality(tier: String) {
+        qualityTier = tier
+        converterSettings.edit()
+            .putString("quality_tier", tier)
+            .putFloat("jpeg_quality", imageQualityFor(tier, small = false).toFloat())
+            .apply()
+    }
+
+    fun friendlyError(error: Throwable): String {
+        val rootCause = generateSequence(error) { it.cause }.last()
+        return rootCause.message ?: error.message ?: rootCause.javaClass.simpleName
+    }
+
+    /** One-shot conversion (merge / combine) that produces a single output. */
     fun runConversion(label: String, block: suspend () -> String) {
         if (working) return
         scope.launch {
             working = true
-            status = "$label in progress…"
+            cancellableWorking = false
+            mediaProgress = 0f
+            status = "$label in progress… လုပ်ဆောင်နေသည်"
             val result = runCatching { withContext(Dispatchers.IO) { block() } }
             status = result.fold(
                 onSuccess = { "✓ $it" },
-                onFailure = { error ->
-                    val rootCause = generateSequence(error) { it.cause }.last()
-                    "Conversion failed: ${rootCause.message ?: error.message ?: rootCause.javaClass.simpleName}"
-                }
+                onFailure = { "Conversion failed: ${friendlyError(it)}" }
             )
             exports = loadConverterExports(context)
             working = false
@@ -242,18 +652,25 @@ internal fun ConverterCenter(modifier: Modifier = Modifier, initialCategory: Str
     /** Run batch jobs one by one; one bad file never stops the queue. */
     fun runConvertQueue(items: List<Pair<Uri, String>>, targetLabel: String, convert: suspend (Uri, (Float) -> Unit) -> String) {
         if (working || items.isEmpty()) return
-        val jobs = items.map { (uri, name) ->
-            ConvertJob(nextJobId++, name, targetLabel, "Waiting", 0f, "")
-        }
+        val jobs = items.map { (_, name) -> ConvertJob(nextJobId++, name, targetLabel, "Waiting", 0f, "") }
         convertJobs = jobs
+        queueCancelled = false
         scope.launch {
             working = true
+            cancellableWorking = true
             var done = 0
             var failed = 0
+            var cancelled = 0
             items.forEachIndexed { index, (uri, _) ->
                 val job = jobs[index]
+                if (queueCancelled) {
+                    cancelled++
+                    updateJob(job.id) { it.copy(state = "Cancelled", progress = 0f, message = "Skipped — queue cancelled") }
+                    return@forEachIndexed
+                }
                 updateJob(job.id) { it.copy(state = "Converting", progress = 0f) }
                 mediaProgress = 0f
+                status = "Converting ${index + 1}/${items.size} → $targetLabel …"
                 val result = runCatching {
                     convert(uri) { progress ->
                         mediaProgress = progress
@@ -266,153 +683,48 @@ internal fun ConverterCenter(modifier: Modifier = Modifier, initialCategory: Str
                         updateJob(job.id) { it.copy(state = "Done", progress = 1f, message = output) }
                     },
                     onFailure = { error ->
-                        failed++
-                        val rootCause = generateSequence(error) { it.cause }.last()
-                        updateJob(job.id) {
-                            it.copy(state = "Failed", progress = 0f,
-                                message = rootCause.message ?: "Conversion failed")
+                        if (queueCancelled) {
+                            cancelled++
+                            updateJob(job.id) { it.copy(state = "Cancelled", progress = 0f, message = "Cancelled by user") }
+                        } else {
+                            failed++
+                            updateJob(job.id) {
+                                it.copy(state = "Failed", progress = 0f, message = friendlyError(error))
+                            }
                         }
                     }
                 )
             }
-            status = "Queue finished: $done converted" +
-                (if (failed > 0) ", $failed failed (see queue below)" else "") +
-                ". Outputs are in the Exports hub."
+            status = when {
+                cancelled > 0 -> "Queue cancelled: $done converted, $cancelled cancelled" +
+                    (if (failed > 0) ", $failed failed" else "") + ". ရပ်လိုက်ပါပြီ"
+                failed > 0 -> "Queue finished: $done converted, $failed failed (queue ကို နှိပ်၍ ကြည့်ပါ). Outputs are in the Exports hub."
+                else -> "✓ Queue finished: $done converted to $targetLabel. Exports hub တွင် သိမ်းထားပါပြီ"
+            }
             exports = loadConverterExports(context)
             mediaProgress = 0f
             working = false
+            cancellableWorking = false
         }
     }
 
-    fun exportImageInternally(format: String) {
-        val source = imageUri ?: return
-        val ext = format.lowercase()
-        val mime = when (format) { "JPEG" -> "image/jpeg"; "PNG" -> "image/png"; else -> "image/webp" }
-        runConversion("Image to $format") {
-            val original = decodeScaledBitmap(context, source, maxImageDimension)
-            val bitmap = transformConverterImage(original, rotationDegrees, flipHorizontal)
-            try {
-                val name = "converted_" + System.currentTimeMillis() + "." + ext
-                saveToConverterFolder(context, name, mime) { output ->
-                    val compression = when (format) { "JPEG" -> Bitmap.CompressFormat.JPEG; "PNG" -> Bitmap.CompressFormat.PNG; else -> Bitmap.CompressFormat.WEBP }
-                    @Suppress("DEPRECATION")
-                    if (!bitmap.compress(compression, if (format == "JPEG" || format == "WEBP") jpegQuality.toInt() else 100, output)) throw IOException("$format encoder failed")
-                }
-                "Exported $name to Exports folder."
-            } finally {
-                if (bitmap !== original) bitmap.recycle()
-                original.recycle()
-            }
-        }
+    fun cancelQueue() {
+        queueCancelled = true
+        activeMediaCancel?.invoke() ?: activeTransformer?.cancel()
+        status = "Cancelling… လက်ရှိဖိုင် ရပ်ပြီး ကျန်ဖိုင်များ ကျော်သွားမည်"
     }
 
-    fun exportBatchImagesInternally(format: String) {
-        if (batchImages.isEmpty()) return
-        val ext = format.lowercase()
-        val mime = when (format) { "JPEG" -> "image/jpeg"; "PNG" -> "image/png"; else -> "image/webp" }
-        runConversion("Batch image conversion") {
-            if (batchImages.size > 100) throw IOException("For reliability, convert no more than 100 images per batch.")
-            var completed = 0
-            batchImages.forEachIndexed { index, source ->
-                val original = decodeScaledBitmap(context, source, maxImageDimension)
-                val bitmap = transformConverterImage(original, rotationDegrees, flipHorizontal)
-                try {
-                    val name = "batch_${System.currentTimeMillis()}_${index + 1}.$ext"
-                    saveToConverterFolder(context, name, mime) { output ->
-                        val compression = when (format) { "JPEG" -> Bitmap.CompressFormat.JPEG; "PNG" -> Bitmap.CompressFormat.PNG; else -> Bitmap.CompressFormat.WEBP }
-                        @Suppress("DEPRECATION")
-                        if (!bitmap.compress(compression, if (format == "JPEG" || format == "WEBP") jpegQuality.toInt() else 100, output)) {
-                            throw IOException("$format encoder failed for image ${index + 1}")
-                        }
-                    }
-                    completed++
-                } finally {
-                    if (bitmap !== original) bitmap.recycle()
-                    original.recycle()
-                }
-            }
-            "Converted $completed images to $format. Files saved in Exports folder."
-        }
-    }
-
-    fun exportImagePdfInternally() {
-        val source = imageUri ?: return
-        runConversion("Image to PDF") {
-            val bitmap = decodeScaledBitmap(context, source, maxImageDimension)
-            val document = PdfDocument()
-            try {
-                document.startPage(PdfDocument.PageInfo.Builder(bitmap.width, bitmap.height, 1).create()).also { page ->
-                    page.canvas.drawBitmap(bitmap, 0f, 0f, null)
-                    document.finishPage(page)
-                }
-                val name = "image_${System.currentTimeMillis()}.pdf"
-                saveToConverterFolder(context, name, "application/pdf") { document.writeTo(it) }
-                "Exported $name to Exports folder."
-            } finally { document.close(); bitmap.recycle() }
-        }
-    }
-
-    fun exportBatchPdfInternally() {
-        val sources = batchImages
-        if (sources.isEmpty()) return
-        runConversion("Batch images to PDF") {
-            val document = PdfDocument()
-            try {
-                sources.forEachIndexed { index, uri ->
-                    val bitmap = decodeScaledBitmap(context, uri, maxImageDimension)
-                    try {
-                        val page = document.startPage(PdfDocument.PageInfo.Builder(bitmap.width, bitmap.height, index + 1).create())
-                        page.canvas.drawBitmap(bitmap, 0f, 0f, null)
-                        document.finishPage(page)
-                    } finally { bitmap.recycle() }
-                }
-                val name = "images_${System.currentTimeMillis()}.pdf"
-                saveToConverterFolder(context, name, "application/pdf") { document.writeTo(it) }
-                "Combined ${sources.size} images into $name."
-            } finally { document.close() }
-        }
-    }
-
-    fun exportPdfPagesZip() {
-        val source = pdfUri ?: return
-        runConversion("Export all PDF pages") {
-            val name = "pdf_pages_${System.currentTimeMillis()}.zip"
-            saveToConverterFolder(context, name, "application/zip") { raw ->
-                ZipOutputStream(raw).use { zip ->
-                    withOpenPdf(context, source) { renderer ->
-                        if (renderer.pageCount > 300) throw IOException("PDF exceeds the 300-page safety limit.")
-                        for (index in 0 until renderer.pageCount) {
-                            renderer.openPage(index).use { page ->
-                                val scale = minOf(2f, 2400f / page.width.coerceAtLeast(1), 2400f / page.height.coerceAtLeast(1))
-                                val bitmap = Bitmap.createBitmap((page.width * scale).toInt().coerceAtLeast(1), (page.height * scale).toInt().coerceAtLeast(1), Bitmap.Config.ARGB_8888)
-                                try {
-                                    Canvas(bitmap).drawColor(android.graphics.Color.WHITE)
-                                    page.render(bitmap, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
-                                    zip.putNextEntry(ZipEntry("page_${(index + 1).toString().padStart(3, '0')}.png"))
-                                    if (!bitmap.compress(Bitmap.CompressFormat.PNG, 100, zip)) throw IOException("PNG encoder failed on page ${index + 1}")
-                                    zip.closeEntry()
-                                } finally { bitmap.recycle() }
-                            }
-                        }
-                    }
-                }
-            }
-            "Exported all PDF pages as PNG files in $name."
-        }
-    }
-
+    // --- In-app file picker (storage tree already granted to the app) ---
     var converterPickerOpen by remember { mutableStateOf(false) }
-    var converterPickerCategory by remember { mutableStateOf("image") }
-    var converterPickerMultiple by remember { mutableStateOf(false) }
+    var converterPickerCategory by remember { mutableStateOf("videos") }
     var converterPickerFolder by remember { mutableStateOf<DocumentFile?>(null) }
     var converterPickerRoot by remember { mutableStateOf<DocumentFile?>(null) }
     var converterPickerItems by remember { mutableStateOf<List<DocumentFile>>(emptyList()) }
     var converterPickerSelected by remember { mutableStateOf<Map<String, Uri>>(emptyMap()) }
     var converterPickerLoading by remember { mutableStateOf(false) }
 
-    fun openConverterPicker(category: String, multiple: Boolean = false) {
+    fun openConverterPicker(category: String) {
         converterPickerCategory = category
-        converterPickerMultiple = multiple
         converterPickerSelected = emptyMap()
         val savedTree = context.getSharedPreferences("file_manager_settings", Context.MODE_PRIVATE)
             .getString("phone_tree_uri", null)
@@ -432,45 +744,15 @@ internal fun ConverterCenter(modifier: Modifier = Modifier, initialCategory: Str
     }
 
     fun applyConverterPickerSelection(uris: List<Uri>) {
+        val names = uris.map { converterDisplayName(context, it) }
         when (converterPickerCategory) {
-            "image" -> {
-                imageUri = uris.firstOrNull()
-                imageName = imageUri?.let { converterDisplayName(context, it) }
-                if (imageUri != null) status = "Image ready: ${imageName ?: "Selected image"}. Choose an output format."
-            }
-            "images" -> {
-                batchImages = uris
-                batchImageNames = uris.map { converterDisplayName(context, it) }
-                if (uris.isNotEmpty()) status = "${uris.size} images selected and ready for a multi-page PDF."
-            }
-            "pdf" -> {
-                pdfUri = uris.firstOrNull()
-                pdfName = pdfUri?.let { converterDisplayName(context, it) }
-                if (pdfUri != null) status = "PDF ready: ${pdfName ?: "Selected PDF"}. Choose an export task."
-            }
-            "pdfs" -> {
-                batchPdfUris = uris
-                batchPdfNames = uris.map { converterDisplayName(context, it) }
-                if (uris.isNotEmpty()) status = "${uris.size} PDF files selected for merging."
-            }
-            "audio" -> {
-                audioUri = uris.firstOrNull()
-                audioName = audioUri?.let { converterDisplayName(context, it) }
-                if (audioUri != null) status = "Audio ready: " + (audioName ?: "Selected audio")
-            }
-            "audios" -> {
-                batchAudio = uris
-                if (uris.isNotEmpty()) status = "${uris.size} audio files ready in the queue."
-            }
-            "videos" -> {
-                batchVideo = uris
-                if (uris.isNotEmpty()) status = "${uris.size} video files ready in the queue."
-            }
-            "video" -> {
-                videoUri = uris.firstOrNull()
-                videoName = videoUri?.let { converterDisplayName(context, it) }
-                if (videoUri != null) status = "Video ready: " + (videoName ?: "Selected video")
-            }
+            "videos" -> { batchVideo = uris; batchVideoNames = names }
+            "audios" -> { batchAudio = uris; batchAudioNames = names }
+            "images" -> { batchImages = uris; batchImageNames = names }
+            else -> { batchPdfUris = uris; batchPdfNames = names }
+        }
+        if (uris.isNotEmpty()) {
+            status = "${uris.size} file(s) ready • ${selectedTile.title} အတွက် အဆင်သင့် — Convert နှိပ်ပါ"
         }
         converterPickerOpen = false
     }
@@ -485,10 +767,10 @@ internal fun ConverterCenter(modifier: Modifier = Modifier, initialCategory: Str
                         val name = doc.name.orEmpty().lowercase()
                         val mime = doc.type.orEmpty().lowercase()
                         when (converterPickerCategory) {
-                            "image", "images" -> mime.startsWith("image/") || name.substringAfterLast('.', "") in setOf("jpg","jpeg","png","gif","webp","bmp","heic")
-                            "pdf", "pdfs" -> mime == "application/pdf" || name.endsWith(".pdf")
-                            "audio", "audios" -> mime.startsWith("audio/") || name.substringAfterLast('.', "") in setOf("mp3","wav","aac","m4a","flac","ogg","opus")
-                            "video", "videos" -> mime.startsWith("video/") || name.substringAfterLast('.', "") in setOf("mp4","mkv","mov","avi","webm","3gp")
+                            "images" -> mime.startsWith("image/") || name.substringAfterLast('.', "") in setOf("jpg","jpeg","png","gif","webp","bmp","heic")
+                            "pdfs" -> mime == "application/pdf" || name.endsWith(".pdf")
+                            "audios" -> mime.startsWith("audio/") || name.substringAfterLast('.', "") in setOf("mp3","wav","aac","m4a","flac","ogg","opus")
+                            "videos" -> mime.startsWith("video/") || name.substringAfterLast('.', "") in setOf("mp4","mkv","mov","avi","webm","3gp")
                             else -> true
                         }
                     }
@@ -498,14 +780,152 @@ internal fun ConverterCenter(modifier: Modifier = Modifier, initialCategory: Str
         }
     }
 
+    /** Convert Now dispatch — every tile id maps to a real engine call. */
+    fun convertNow() {
+        if (working) return
+        val tile = selectedTile
+        val uris = selectedUris(tile)
+        if (uris.size < tile.minFiles) {
+            status = if (tile.minFiles > 1)
+                "${tile.title} အတွက် ဖိုင် အနည်းဆုံး ${tile.minFiles} ခု ရွေးပါ (ယခု ${uris.size} ခု)"
+            else "အရင်ဆုံး ဖိုင်ရွေးပါ — ${tile.hint}"
+            openConverterPicker(tile.picker)
+            return
+        }
+        val items = uris.zip(selectedNames(tile).ifEmpty { uris.map { converterDisplayName(context, it) } })
+        val tier = qualityTier
+        val maxDim = maxImageDimension
+        val rotation = rotationDegrees
+        val flip = flipHorizontal
+        when (tile.id) {
+            "v1080", "v720", "v480", "vorig", "vsmall", "t_compress" -> {
+                val cap = when (tile.id) {
+                    "v1080" -> 1080; "v720" -> 720; "vorig" -> 100_000; else -> 480
+                }
+                val small = tile.id == "vsmall" || tile.id == "t_compress"
+                val videoBitrate = videoBitrateFor(cap, small, tier)
+                val audioBitrate = audioBitrateFor(128, tier)
+                runConvertQueue(items, tile.title) { uri, onProgress ->
+                    convertMediaSuspend(context, uri, "video", cap, onProgress,
+                        { activeMediaCancel = it }, { activeTransformer = it },
+                        videoBitrate = videoBitrate, audioBitrate = audioBitrate)
+                }
+            }
+            "vextract", "a_extract", "t_extract" -> {
+                val audioBitrate = audioBitrateFor(128, tier)
+                runConvertQueue(items, "M4A") { uri, onProgress ->
+                    convertMediaSuspend(context, uri, "audio", 1080, onProgress,
+                        { activeMediaCancel = it }, { activeTransformer = it },
+                        audioBitrate = audioBitrate)
+                }
+            }
+            "a_m4a", "a_m4a_high", "a_m4a_small" -> {
+                val baseKbps = when (tile.id) { "a_m4a_high" -> 192; "a_m4a_small" -> 64; else -> 128 }
+                val audioBitrate = audioBitrateFor(baseKbps, tier)
+                runConvertQueue(items, tile.title) { uri, onProgress ->
+                    convertMediaSuspend(context, uri, "audio", 1080, onProgress,
+                        { activeMediaCancel = it }, { activeTransformer = it },
+                        audioBitrate = audioBitrate)
+                }
+            }
+            "a_wav", "a_wav_extract" -> runConvertQueue(items, "WAV") { uri, onProgress ->
+                onProgress(0.5f)
+                withContext(Dispatchers.IO) { convertAudioToWav(context, uri) }
+            }
+            "i_jpg", "i_png", "i_webp", "i_jpg_small" -> {
+                val format = when (tile.id) { "i_png" -> "PNG"; "i_webp" -> "WEBP"; else -> "JPEG" }
+                val small = tile.id == "i_jpg_small"
+                val quality = imageQualityFor(tier, small)
+                val dim = if (small) minOf(maxDim, 1200) else maxDim
+                runConvertQueue(items, tile.title) { uri, onProgress ->
+                    onProgress(0.5f)
+                    withContext(Dispatchers.IO) {
+                        convertImageFile(context, uri, format, quality, dim, rotation, flip)
+                    }
+                }
+            }
+            "t_resize" -> {
+                val dim = when (tier) { "Low" -> 1200; "High" -> 2048; else -> 1600 }
+                val quality = imageQualityFor(tier, small = false)
+                runConvertQueue(items, "JPG ${dim}px") { uri, onProgress ->
+                    onProgress(0.5f)
+                    withContext(Dispatchers.IO) {
+                        convertImageFile(context, uri, "JPEG", quality, dim, 0, false)
+                    }
+                }
+            }
+            "t_rotate" -> {
+                val angle = if (rotation != 0) rotation else 90
+                val quality = imageQualityFor(tier, small = false)
+                runConvertQueue(items, "JPG ${angle}°") { uri, onProgress ->
+                    onProgress(0.5f)
+                    withContext(Dispatchers.IO) {
+                        convertImageFile(context, uri, "JPEG", quality, maxDim, angle, flip)
+                    }
+                }
+            }
+            "i_pdf", "d_image_pdf" -> runConvertQueue(items, "PDF") { uri, onProgress ->
+                onProgress(0.5f)
+                withContext(Dispatchers.IO) { convertImageToPdfFile(context, uri, maxDim) }
+            }
+            "i_images_pdf", "d_images_pdf" -> runConversion("Images to PDF") {
+                combineImagesToPdf(context, uris, maxDim)
+            }
+            "d_merge", "t_merge" -> {
+                val scale = docsRenderScale(tier, 1.5f)
+                runConversion("Merge PDFs") { mergePdfDocuments(context, uris, scale) }
+            }
+            "d_zip", "t_split" -> {
+                val scale = docsRenderScale(tier, 2f)
+                runConvertQueue(items, "Pages ZIP") { uri, onProgress ->
+                    onProgress(0.5f)
+                    withContext(Dispatchers.IO) { exportPdfPagesZipFile(context, uri, scale) }
+                }
+            }
+            "d_first" -> {
+                val scale = docsRenderScale(tier, 2f)
+                runConvertQueue(items, "First Page PNG") { uri, onProgress ->
+                    onProgress(0.5f)
+                    withContext(Dispatchers.IO) { exportPdfFirstPageFile(context, uri, scale) }
+                }
+            }
+            "d_range" -> {
+                if (pdfPageRange.isBlank()) {
+                    status = "Page range အရင် သတ်မှတ်ပါ (ဥပမာ 1-3, 5)"
+                    showSettings = true
+                } else {
+                    val range = pdfPageRange
+                    val scale = docsRenderScale(tier, 2f)
+                    runConvertQueue(items, "PDF pages $range") { uri, onProgress ->
+                        onProgress(0.5f)
+                        withContext(Dispatchers.IO) { exportPdfPageRange(context, uri, range, scale) }
+                    }
+                }
+            }
+        }
+    }
+
+    fun resetAll() {
+        if (working) return
+        clearSelection("videos"); clearSelection("audios")
+        clearSelection("images"); clearSelection("pdfs")
+        convertJobs = emptyList()
+        mediaProgress = 0f
+        status = "Ready • အဆင်သင့်ဖြစ်ပါပြီ — ဖိုင်ရွေးပြီး Convert နှိပ်ပါ"
+    }
+
+    // --- Dialogs (queue / settings / exports / picker) ---
     if (converterPickerOpen) {
         AlertDialog(
             onDismissRequest = { converterPickerOpen = false },
+            containerColor = Color(0xFF0F172A),
+            titleContentColor = CcTextPrimary,
+            textContentColor = CcTextPrimary,
             title = {
                 Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                    Text("Choose inside Pro File Manager")
-                    Text(converterPickerFolder?.name ?: "Phone Storage", style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+                    Text("ဖိုင်ရွေးပါ • Choose files", fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                    Text(converterPickerFolder?.name ?: "Phone Storage", fontSize = 11.sp,
+                        color = CcTextSecondary, maxLines = 1)
                 }
             },
             text = {
@@ -513,16 +933,20 @@ internal fun ConverterCenter(modifier: Modifier = Modifier, initialCategory: Str
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         TextButton(enabled = converterPickerFolder?.uri != converterPickerRoot?.uri,
                             onClick = { converterPickerFolder = converterPickerFolder?.parentFile }) {
-                            Text("↑ Up")
+                            Text("↑ Up", color = style.accentLight)
                         }
                         Spacer(Modifier.weight(1f))
-                        Text("${converterPickerSelected.size} selected", style = MaterialTheme.typography.labelSmall)
+                        Text("${converterPickerSelected.size} selected", fontSize = 11.sp, color = CcTextSecondary)
                     }
-                    HorizontalDivider()
+                    HorizontalDivider(color = CcBorder)
                     if (converterPickerLoading) {
-                        Box(Modifier.fillMaxWidth().height(180.dp), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
+                        Box(Modifier.fillMaxWidth().height(180.dp), contentAlignment = Alignment.Center) {
+                            CircularProgressIndicator(color = style.accent)
+                        }
                     } else if (converterPickerItems.isEmpty()) {
-                        Box(Modifier.fillMaxWidth().height(150.dp), contentAlignment = Alignment.Center) { Text("No matching files or folders here.") }
+                        Box(Modifier.fillMaxWidth().height(150.dp), contentAlignment = Alignment.Center) {
+                            Text("No matching files or folders here.", color = CcTextSecondary, fontSize = 13.sp)
+                        }
                     } else {
                         LazyColumn(Modifier.fillMaxWidth().heightIn(max = 330.dp)) {
                             items(converterPickerItems, key = { it.uri.toString() }) { doc ->
@@ -531,444 +955,721 @@ internal fun ConverterCenter(modifier: Modifier = Modifier, initialCategory: Str
                                 Row(
                                     Modifier.fillMaxWidth().clickable {
                                         if (doc.isDirectory) converterPickerFolder = doc
-                                        else if (converterPickerMultiple) converterPickerSelected =
-                                            if (selected) converterPickerSelected - uri else converterPickerSelected + (uri to doc.uri)
-                                        else applyConverterPickerSelection(listOf(doc.uri))
+                                        else converterPickerSelected =
+                                            if (selected) converterPickerSelected - uri
+                                            else converterPickerSelected + (uri to doc.uri)
                                     }.padding(vertical = 9.dp),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     Icon(if (doc.isDirectory) Icons.Default.Folder else when (converterPickerCategory) {
-                                        "image", "images" -> Icons.Default.Image
-                                        "pdf", "pdfs" -> Icons.Default.PictureAsPdf
-                                        "audio", "audios" -> Icons.Default.AudioFile
+                                        "images" -> Icons.Default.Image
+                                        "pdfs" -> Icons.Default.PictureAsPdf
+                                        "audios" -> Icons.Default.AudioFile
                                         else -> Icons.Default.Movie
-                                    }, null, tint = MaterialTheme.colorScheme.primary)
+                                    }, null, tint = style.accentLight)
                                     Spacer(Modifier.width(10.dp))
-                                    Text(doc.name ?: "Unnamed", modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                    if (doc.isDirectory) Icon(Icons.Default.ChevronRight, null)
-                                    else if (converterPickerMultiple) Checkbox(checked = selected, onCheckedChange = {
-                                        converterPickerSelected = if (it) converterPickerSelected + (uri to doc.uri) else converterPickerSelected - uri
-                                    })
+                                    Text(doc.name ?: "Unnamed", modifier = Modifier.weight(1f),
+                                        maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                        color = CcTextPrimary, fontSize = 13.sp)
+                                    if (doc.isDirectory) Icon(Icons.Default.ChevronRight, null, tint = CcTextMuted)
+                                    else Checkbox(
+                                        checked = selected,
+                                        onCheckedChange = {
+                                            converterPickerSelected =
+                                                if (it) converterPickerSelected + (uri to doc.uri)
+                                                else converterPickerSelected - uri
+                                        },
+                                        colors = CheckboxDefaults.colors(
+                                            checkedColor = style.accent,
+                                            uncheckedColor = CcTextMuted,
+                                            checkmarkColor = Color.White
+                                        )
+                                    )
                                 }
-                                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                                HorizontalDivider(color = CcBorder)
                             }
                         }
                     }
                 }
             },
             confirmButton = {
-                if (converterPickerMultiple) TextButton(onClick = {
-                    val selectedUris = converterPickerSelected.values.toList()
-                    applyConverterPickerSelection(selectedUris)
-                }) { Text("Use selected") }
+                TextButton(
+                    enabled = converterPickerSelected.isNotEmpty(),
+                    onClick = { applyConverterPickerSelection(converterPickerSelected.values.toList()) }
+                ) { Text("Use selected (${converterPickerSelected.size})", color = style.accentLight) }
             },
-            dismissButton = { TextButton(onClick = { converterPickerOpen = false }) { Text("Cancel") } }
+            dismissButton = {
+                TextButton(onClick = { converterPickerOpen = false }) {
+                    Text("Cancel", color = CcTextSecondary)
+                }
+            }
         )
     }
 
-    Column(
-        modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 14.dp, vertical = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp)
-    ) {
-        // Converter Center header (one theme with the rest of the app).
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Surface(shape = MaterialTheme.shapes.large, color = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)) {
-                Icon(Icons.Default.Transform, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(12.dp).size(30.dp))
-            }
-            Spacer(Modifier.width(14.dp))
-            Column(Modifier.weight(1f)) {
-                Text("Converter Center", style = MaterialTheme.typography.titleLarge, fontWeight = androidx.compose.ui.text.font.FontWeight.Bold)
-                Text("Pick a category, pick a format, add files — outputs go to the Exports hub.",
-                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-        }
-        // Category tabs, Format Factory style.
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            listOf(
-                Triple("Video", Icons.Default.VideoLibrary, Color(0xFF8E63CE)),
-                Triple("Audio", Icons.Default.LibraryMusic, Color(0xFFE39A32)),
-                Triple("Image", Icons.Default.PhotoLibrary, Color(0xFF16A085)),
-                Triple("PDF", Icons.Default.PictureAsPdf, Color(0xFFE15B64))
-            ).forEach { (category, icon, accent) ->
-                val label = if (category == "Image") "Picture" else category
-                val selected = selectedCategory == category
-                Card(
-                    Modifier.weight(1f).clickable(enabled = !working) { selectedCategory = category },
-                    colors = CardDefaults.cardColors(
-                        containerColor = if (selected) accent.copy(alpha = 0.18f) else MaterialTheme.colorScheme.surfaceVariant
-                    )
-                ) {
-                    Column(
-                        Modifier.fillMaxWidth().padding(vertical = 12.dp, horizontal = 4.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(5.dp)
-                    ) {
-                        Icon(icon, null, tint = accent, modifier = Modifier.size(26.dp))
-                        Text(label, style = MaterialTheme.typography.labelLarge,
-                            fontWeight = if (selected) androidx.compose.ui.text.font.FontWeight.Bold else androidx.compose.ui.text.font.FontWeight.Normal)
-                    }
+    if (showQueue) {
+        AlertDialog(
+            onDismissRequest = { showQueue = false },
+            containerColor = Color(0xFF0F172A),
+            titleContentColor = CcTextPrimary,
+            textContentColor = CcTextPrimary,
+            title = {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("Conversion queue • စာရင်း", fontSize = 16.sp, fontWeight = FontWeight.Bold,
+                        modifier = Modifier.weight(1f))
+                    Text("${convertJobs.count { it.state == "Done" }}/${convertJobs.size} done",
+                        fontSize = 11.sp, color = CcTextSecondary)
                 }
-            }
-        }
-        // Target format tiles for the chosen category.
-        Text("Convert to", style = MaterialTheme.typography.titleMedium, fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold)
-        when (selectedCategory) {
-            "Video" -> {
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    FormatTile("MP4", "1080p • Best quality", videoTarget == "MP4" && videoResolution == 1080, Modifier.weight(1f)) {
-                        videoTarget = "MP4"; videoResolution = 1080
-                        converterSettings.edit().putInt("video_resolution", 1080).apply()
-                    }
-                    FormatTile("MP4", "720p • Balanced", videoTarget == "MP4" && videoResolution == 720, Modifier.weight(1f)) {
-                        videoTarget = "MP4"; videoResolution = 720
-                        converterSettings.edit().putInt("video_resolution", 720).apply()
-                    }
-                    FormatTile("MP4", "480p • Small file", videoTarget == "MP4" && videoResolution == 480, Modifier.weight(1f)) {
-                        videoTarget = "MP4"; videoResolution = 480
-                        converterSettings.edit().putInt("video_resolution", 480).apply()
-                    }
-                }
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    FormatTile("M4A", "Extract audio from video", videoTarget == "EXTRACT", Modifier.weight(1f)) { videoTarget = "EXTRACT" }
-                    Spacer(Modifier.weight(2f))
-                }
-            }
-            "Audio" -> {
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    FormatTile("M4A", "AAC • Small, high quality", audioFormat == "M4A", Modifier.weight(1f)) { audioFormat = "M4A" }
-                    FormatTile("WAV", "Lossless • Large file", audioFormat == "WAV", Modifier.weight(1f)) { audioFormat = "WAV" }
-                    Spacer(Modifier.weight(1f))
-                }
-                Text("MP3/OGG/FLAC encoding is not built into Android, so those targets are not offered — M4A plays everywhere MP3 does.",
-                    style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-            "Image" -> {
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    listOf("JPEG" to "Photo • Small", "PNG" to "Lossless", "WEBP" to "Web • Smallest").forEach { (format, desc) ->
-                        FormatTile(if (format == "JPEG") "JPG" else format, desc, imageFormat == format, Modifier.weight(1f)) {
-                            imageFormat = format
-                            converterSettings.edit().putString("image_format", format).apply()
-                        }
-                    }
-                }
-            }
-            else -> {
-                Text("Merge PDFs, export pages as images, or extract a page range — tools below.",
-                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-        }
-        // Conversion queue (batch jobs with per-file state).
-        if (convertJobs.isNotEmpty()) {
-            ElevatedCard(Modifier.fillMaxWidth()) {
-                Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text("Conversion queue", style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
-                        Text(
-                            "${convertJobs.count { it.state == "Done" }}/${convertJobs.size} done",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        if (!working) {
-                            TextButton(onClick = { convertJobs = emptyList() }) { Text("Clear") }
-                        }
-                    }
-                    convertJobs.forEach { job ->
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Icon(
-                                when (job.state) {
-                                    "Done" -> Icons.Default.CheckCircle
-                                    "Failed" -> Icons.Default.ErrorOutline
-                                    "Converting" -> Icons.Default.Sync
-                                    else -> Icons.Default.HourglassEmpty
-                                },
-                                null,
-                                tint = when (job.state) {
-                                    "Done" -> Color(0xFF2E9E5B)
-                                    "Failed" -> MaterialTheme.colorScheme.error
-                                    else -> MaterialTheme.colorScheme.primary
-                                },
-                                modifier = Modifier.size(20.dp)
-                            )
-                            Spacer(Modifier.width(9.dp))
-                            Column(Modifier.weight(1f)) {
-                                Text(job.name, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                Text(
-                                    when (job.state) {
-                                        "Done" -> "Done → ${job.message}"
-                                        "Failed" -> "Failed: ${job.message}"
-                                        "Converting" -> "Converting to ${job.target}… ${(job.progress * 100).toInt()}%"
-                                        else -> "Waiting • to ${job.target}"
-                                    },
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = if (job.state == "Failed") MaterialTheme.colorScheme.error
-                                        else MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 2, overflow = TextOverflow.Ellipsis
-                                )
-                                if (job.state == "Converting") {
-                                    LinearProgressIndicator(
-                                        progress = { job.progress.coerceIn(0f, 1f) },
-                                        modifier = Modifier.fillMaxWidth().padding(top = 3.dp)
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (convertJobs.isEmpty()) {
+                        Text("Queue ထဲတွင် ဖိုင်မရှိသေးပါ။", color = CcTextSecondary, fontSize = 13.sp)
+                    } else {
+                        LazyColumn(
+                            Modifier.fillMaxWidth().heightIn(max = 380.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            items(convertJobs, key = { it.id }) { job ->
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Icon(
+                                        when (job.state) {
+                                            "Done" -> Icons.Default.CheckCircle
+                                            "Failed" -> Icons.Default.ErrorOutline
+                                            "Converting" -> Icons.Default.Sync
+                                            "Cancelled" -> Icons.Default.Close
+                                            else -> Icons.Default.HourglassEmpty
+                                        },
+                                        null,
+                                        tint = when (job.state) {
+                                            "Done" -> Color(0xFF34D399)
+                                            "Failed" -> Color(0xFFF87171)
+                                            "Cancelled" -> CcTextMuted
+                                            else -> style.accentLight
+                                        },
+                                        modifier = Modifier.size(20.dp)
                                     )
-                                }
-                            }
-                        }
-                    }
-                    if (working && activeTransformer != null) {
-                        TextButton(onClick = { activeMediaCancel?.invoke() }) { Text("Cancel current conversion") }
-                    }
-                }
-            }
-        }
-        ElevatedCard(Modifier.fillMaxWidth()) {
-            Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(if (working) Icons.Default.Transform else Icons.Default.CheckCircle, null,
-                        tint = if (status.startsWith("Conversion failed") || status.startsWith("Media conversion failed")) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary)
-                    Spacer(Modifier.width(8.dp))
-                    Text(if (working) "Processing" else "Conversion status", style = MaterialTheme.typography.titleSmall)
-                }
-                Text(status, style = MaterialTheme.typography.bodySmall,
-                    color = if (status.startsWith("Conversion failed") || status.startsWith("Media conversion failed")) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant)
-                if (working) {
-                    LinearProgressIndicator(progress = { mediaProgress.coerceIn(0f, 1f) }, modifier = Modifier.fillMaxWidth())
-                    Text("${(mediaProgress * 100).toInt()}%", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    if (activeTransformer != null) {
-                        TextButton(onClick = { activeMediaCancel?.invoke() ?: activeTransformer?.cancel() }) {
-                            Text("Cancel conversion")
-                        }
-                    }
-                }
-            }
-        }
-        if (selectedCategory == "Image") ElevatedCard(Modifier.fillMaxWidth()) {
-            Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Icons.Default.Image, null, tint = MaterialTheme.colorScheme.primary)
-                    Spacer(Modifier.width(8.dp))
-                    Text("Image Converter", style = MaterialTheme.typography.titleMedium)
-                }
-                if (imageUri == null) Text("Choose an image to convert between JPEG, PNG and WEBP, resize it, or create a PDF.", style = MaterialTheme.typography.bodySmall)
-                else SelectedConverterFile(imageName ?: "Selected image", "IMAGE • ${converterFileSize(context, imageUri!!)}", onRemove = { imageUri = null; imageName = null })
-                OutlinedButton(onClick = { openConverterPicker("image") }, enabled = !working, modifier = Modifier.fillMaxWidth()) { Text(if (imageUri == null) "＋ Add Image" else "Replace Image") }
-                Text("Maximum output dimension", style = MaterialTheme.typography.labelMedium)
-                SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
-                    listOf(3000 to "Original", 2048 to "2K", 1600 to "1600", 1200 to "1200").forEachIndexed { index, option ->
-                        SegmentedButton(selected = maxImageDimension == option.first, onClick = { maxImageDimension = option.first; converterSettings.edit().putInt("max_image_dimension", option.first).apply() }, shape = SegmentedButtonDefaults.itemShape(index, 4), enabled = !working) { Text(option.second) }
-                    }
-                }
-                SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
-                    listOf("JPEG", "PNG", "WEBP").forEachIndexed { index, format ->
-                        SegmentedButton(selected = imageFormat == format, onClick = { imageFormat = format; converterSettings.edit().putString("image_format", format).apply() }, shape = SegmentedButtonDefaults.itemShape(index, 3), enabled = !working) { Text(format) }
-                    }
-                }
-                if (imageFormat == "JPEG" || imageFormat == "WEBP") {
-                    Text("Output quality: " + jpegQuality.toInt() + "%", style = MaterialTheme.typography.labelMedium)
-                    Slider(value = jpegQuality, onValueChange = { jpegQuality = it; converterSettings.edit().putFloat("jpeg_quality", it).apply() }, valueRange = 40f..100f, enabled = !working)
-                }
-                Text("Rotate image", style = MaterialTheme.typography.labelMedium)
-                SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
-                    listOf(0, 90, 180, 270).forEachIndexed { index, angle ->
-                        SegmentedButton(selected = rotationDegrees == angle, onClick = { rotationDegrees = angle }, shape = SegmentedButtonDefaults.itemShape(index, 4), enabled = !working) { Text(angle.toString() + "°") }
-                    }
-                }
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Checkbox(checked = flipHorizontal, onCheckedChange = { flipHorizontal = it }, enabled = !working)
-                    Text("Flip horizontally")
-                }
-                Button(onClick = { exportImageInternally(imageFormat) }, enabled = imageUri != null && !working, modifier = Modifier.fillMaxWidth()) { Text("Convert & Export to App Folder") }
-                OutlinedButton(onClick = { exportImagePdfInternally() }, enabled = imageUri != null && !working, modifier = Modifier.fillMaxWidth()) { Text("Convert Image to PDF • Export") }
-                HorizontalDivider()
-                Text("Batch conversion", style = MaterialTheme.typography.titleSmall)
-                Text(if (batchImages.isEmpty()) "Select multiple images and combine them into one PDF." else "${batchImages.size} images ready: ${batchImageNames.take(3).joinToString(", ")}${if (batchImages.size > 3) " +${batchImages.size - 3} more" else ""}", style = MaterialTheme.typography.bodySmall)
-                OutlinedButton(onClick = { openConverterPicker("images", multiple = true) }, enabled = !working, modifier = Modifier.fillMaxWidth()) { Text("＋ Add Multiple Images") }
-                Button(onClick = {
-                    val format = imageFormat
-                    val quality = jpegQuality
-                    val maxDim = maxImageDimension
-                    val rotation = rotationDegrees
-                    val flip = flipHorizontal
-                    runConvertQueue(batchImages.map { it to converterDisplayName(context, it) }, format) { uri, _ ->
-                        withContext(Dispatchers.IO) {
-                            val ext = format.lowercase()
-                            val mime = when (format) { "JPEG" -> "image/jpeg"; "PNG" -> "image/png"; else -> "image/webp" }
-                            val original = decodeScaledBitmap(context, uri, maxDim)
-                            val bitmap = transformConverterImage(original, rotation, flip)
-                            try {
-                                val name = converterDisplayName(context, uri).substringBeforeLast('.') +
-                                    "_converted_" + System.currentTimeMillis() + "." + ext
-                                saveToConverterFolder(context, name, mime) { output ->
-                                    val compression = when (format) {
-                                        "JPEG" -> Bitmap.CompressFormat.JPEG
-                                        "PNG" -> Bitmap.CompressFormat.PNG
-                                        else -> Bitmap.CompressFormat.WEBP
+                                    Spacer(Modifier.width(9.dp))
+                                    Column(Modifier.weight(1f)) {
+                                        Text(job.name, fontSize = 12.sp, color = CcTextPrimary,
+                                            maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        Text(
+                                            when (job.state) {
+                                                "Done" -> "Done → ${job.message}"
+                                                "Failed" -> "Failed: ${job.message}"
+                                                "Converting" -> "Converting to ${job.target}… ${(job.progress * 100).toInt()}%"
+                                                "Cancelled" -> "Cancelled • ${job.message}"
+                                                else -> "Waiting • to ${job.target}"
+                                            },
+                                            fontSize = 11.sp,
+                                            color = if (job.state == "Failed") Color(0xFFF87171) else CcTextSecondary,
+                                            maxLines = 2, overflow = TextOverflow.Ellipsis
+                                        )
+                                        if (job.state == "Converting") {
+                                            LinearProgressIndicator(
+                                                progress = { job.progress.coerceIn(0f, 1f) },
+                                                color = style.accent,
+                                                trackColor = CcGlass,
+                                                modifier = Modifier.fillMaxWidth().padding(top = 3.dp)
+                                            )
+                                        }
                                     }
-                                    @Suppress("DEPRECATION")
-                                    if (!bitmap.compress(compression, if (format == "PNG") 100 else quality.toInt(), output))
-                                        throw IOException("$format encoder failed")
                                 }
-                                name
-                            } finally {
-                                if (bitmap !== original) bitmap.recycle()
-                                original.recycle()
                             }
                         }
                     }
-                }, enabled = batchImages.isNotEmpty() && !working, modifier = Modifier.fillMaxWidth()) { Text("Convert All to $imageFormat") }
-                OutlinedButton(onClick = { exportBatchPdfInternally() }, enabled = batchImages.isNotEmpty() && !working, modifier = Modifier.fillMaxWidth()) { Text("Combine Images into PDF") }
-            }
-        }
-        if (selectedCategory == "PDF") ElevatedCard(Modifier.fillMaxWidth()) {
-            Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Icons.Default.PictureAsPdf, null, tint = MaterialTheme.colorScheme.primary)
-                    Spacer(Modifier.width(8.dp))
-                    Text("PDF Converter", style = MaterialTheme.typography.titleMedium)
-                }
-                if (pdfUri == null) Text("Extract PDF pages as images, or merge several PDF documents.", style = MaterialTheme.typography.bodySmall)
-                else SelectedConverterFile(pdfName ?: "Selected PDF", "PDF • ${converterFileSize(context, pdfUri!!)}", onRemove = { pdfUri = null; pdfName = null })
-                OutlinedButton(onClick = { openConverterPicker("pdf") }, enabled = !working, modifier = Modifier.fillMaxWidth()) { Text(if (pdfUri == null) "＋ Add PDF" else "Replace PDF") }
-                Button(onClick = {
-                    val source = pdfUri ?: return@Button
-                    runConversion("PDF page export") {
-                        val bitmap = renderPdfPage(context, source, 0)
-                        try {
-                            val name = "pdf_page_1_${System.currentTimeMillis()}.png"
-                            saveToConverterFolder(context, name, "image/png") { if (!bitmap.compress(Bitmap.CompressFormat.PNG, 100, it)) throw IOException("PNG encoder failed") }
-                            "Exported first page as $name."
-                        } finally { bitmap.recycle() }
+                    if (working && cancellableWorking) {
+                        TextButton(onClick = { cancelQueue() }) {
+                            Text("Cancel queue • အားလုံးရပ်မည်", color = Color(0xFFF87171))
+                        }
                     }
-                }, enabled = pdfUri != null && !working, modifier = Modifier.fillMaxWidth()) { Text("Export First Page as PNG") }
-                OutlinedButton(onClick = { exportPdfPagesZip() }, enabled = pdfUri != null && !working, modifier = Modifier.fillMaxWidth()) { Text("Export All Pages as PNG • ZIP") }
-                HorizontalDivider()
-                Text("Export selected page range as PDF", style = MaterialTheme.typography.titleSmall)
-                OutlinedTextField(
-                    value = pdfPageRange, onValueChange = { pdfPageRange = it },
-                    modifier = Modifier.fillMaxWidth(), singleLine = true, enabled = !working,
-                    label = { Text("Page range") }, supportingText = { Text("Example: 1-3, 5, 8-10") }
-                )
-                Button(onClick = {
-                    val source = pdfUri ?: return@Button
-                    runConversion("PDF page range export") { exportPdfPageRange(context, source, pdfPageRange) }
-                }, enabled = pdfUri != null && pdfPageRange.isNotBlank() && !working, modifier = Modifier.fillMaxWidth()) { Text("Export Selected Pages as PDF") }
-                HorizontalDivider()
-                Text("Merge PDF documents", style = MaterialTheme.typography.titleSmall)
-                Text(if (batchPdfUris.isEmpty()) "Select 2 or more PDF files to combine them in order." else "${batchPdfUris.size} PDFs ready: ${batchPdfNames.take(2).joinToString(", ")}${if (batchPdfUris.size > 2) " +${batchPdfUris.size - 2} more" else ""}", style = MaterialTheme.typography.bodySmall)
-                OutlinedButton(onClick = { openConverterPicker("pdfs", multiple = true) }, enabled = !working, modifier = Modifier.fillMaxWidth()) { Text("＋ Select PDFs to Merge") }
-                Button(onClick = { runConversion("Merge PDFs") { mergePdfDocuments(context, batchPdfUris) } }, enabled = batchPdfUris.size >= 2 && !working, modifier = Modifier.fillMaxWidth()) { Text("Merge & Export PDFs") }
-            }
-        }
-        if (selectedCategory == "Audio") ElevatedCard(Modifier.fillMaxWidth()) {
-            Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Icons.Default.AudioFile, null, tint = MaterialTheme.colorScheme.primary)
-                    Spacer(Modifier.width(8.dp))
-                    Text("Audio Converter", style = MaterialTheme.typography.titleMedium)
-                    Spacer(Modifier.weight(1f))
-                    AssistChip(onClick = {}, enabled = false, label = { Text(audioFormat) })
-                }
-                Text("Convert supported audio files to M4A (AAC) or WAV. Input support depends on Android's installed media decoders.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                if (audioUri == null) Text("No audio file selected.", style = MaterialTheme.typography.bodySmall)
-                else SelectedConverterFile(audioName ?: "Selected audio", "AUDIO • " + converterFileSize(context, audioUri!!), onRemove = { audioUri = null; audioName = null })
-                OutlinedButton(onClick = { openConverterPicker("audio") }, enabled = !working, modifier = Modifier.fillMaxWidth()) { Text(if (audioUri == null) "＋ Add Audio File" else "Replace Audio File") }
-                Button(onClick = {
-                    val source = audioUri ?: return@Button
-                    val name = audioName ?: converterDisplayName(context, source)
-                    runConvertQueue(listOf(source to name), audioFormat) { uri, onProgress ->
-                        if (audioFormat == "WAV") withContext(Dispatchers.IO) { convertAudioToWav(context, uri) }
-                        else convertMediaSuspend(context, uri, "audio", 1080, onProgress,
-                            { activeMediaCancel = it }, { activeTransformer = it })
-                    }
-                }, enabled = audioUri != null && !working, modifier = Modifier.fillMaxWidth()) { Text("Convert to $audioFormat") }
-                HorizontalDivider()
-                Text("Batch conversion", style = MaterialTheme.typography.titleSmall)
-                Text(if (batchAudio.isEmpty()) "Add several audio files and convert them all to $audioFormat."
-                    else "${batchAudio.size} audio files in queue.", style = MaterialTheme.typography.bodySmall)
-                OutlinedButton(onClick = { openConverterPicker("audios", multiple = true) }, enabled = !working, modifier = Modifier.fillMaxWidth()) { Text("＋ Add Multiple Audio Files") }
-                Button(onClick = {
-                    runConvertQueue(batchAudio.map { it to converterDisplayName(context, it) }, audioFormat) { uri, onProgress ->
-                        if (audioFormat == "WAV") withContext(Dispatchers.IO) { convertAudioToWav(context, uri) }
-                        else convertMediaSuspend(context, uri, "audio", 1080, onProgress,
-                            { activeMediaCancel = it }, { activeTransformer = it })
-                    }
-                }, enabled = batchAudio.isNotEmpty() && !working, modifier = Modifier.fillMaxWidth()) { Text("Convert All to $audioFormat") }
-            }
-        }
-        if (selectedCategory == "Video") ElevatedCard(Modifier.fillMaxWidth()) {
-            Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Icons.Default.Movie, null, tint = MaterialTheme.colorScheme.primary)
-                    Spacer(Modifier.width(8.dp))
-                    Text("Video Converter", style = MaterialTheme.typography.titleMedium)
-                    Spacer(Modifier.weight(1f))
-                    AssistChip(onClick = {}, enabled = false, label = { Text(if (videoTarget == "EXTRACT") "M4A" else "MP4 ${videoResolution}p") })
-                }
-                Text("Transcode supported video files to H.264 MP4 with AAC audio where available. Hardware codec availability and source compatibility vary by device.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                if (videoUri == null) Text("No video file selected.", style = MaterialTheme.typography.bodySmall)
-                else SelectedConverterFile(videoName ?: "Selected video", "VIDEO • " + converterFileSize(context, videoUri!!), onRemove = { videoUri = null; videoName = null })
-                OutlinedButton(onClick = { openConverterPicker("video") }, enabled = !working, modifier = Modifier.fillMaxWidth()) { Text(if (videoUri == null) "＋ Add Video File" else "Replace Video File") }
-                HorizontalDivider()
-                Text("Batch conversion", style = MaterialTheme.typography.titleSmall)
-                Text(if (batchVideo.isEmpty()) "Add several videos and convert them all with the settings above."
-                    else "${batchVideo.size} video files in queue.", style = MaterialTheme.typography.bodySmall)
-                OutlinedButton(onClick = { openConverterPicker("videos", multiple = true) }, enabled = !working, modifier = Modifier.fillMaxWidth()) { Text("＋ Add Multiple Video Files") }
-                Button(onClick = {
-                    val mode = if (videoTarget == "EXTRACT") "audio" else "video"
-                    val label = if (videoTarget == "EXTRACT") "M4A" else "MP4 ${videoResolution}p"
-                    runConvertQueue(batchVideo.map { it to converterDisplayName(context, it) }, label) { uri, onProgress ->
-                        convertMediaSuspend(context, uri, mode, videoResolution, onProgress,
-                            { activeMediaCancel = it }, { activeTransformer = it })
-                    }
-                }, enabled = batchVideo.isNotEmpty() && !working, modifier = Modifier.fillMaxWidth()) {
-                    Text(if (videoTarget == "EXTRACT") "Extract Audio from All" else "Convert All to MP4 ${videoResolution}p")
-                }
-                Text("Maximum output resolution", style = MaterialTheme.typography.labelMedium)
-                SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
-                    listOf(1080, 720, 480).forEachIndexed { index, size ->
-                        SegmentedButton(selected = videoResolution == size, onClick = { videoResolution = size; converterSettings.edit().putInt("video_resolution", size).apply() }, shape = SegmentedButtonDefaults.itemShape(index, 3), enabled = !working) { Text(size.toString() + "p") }
+                    if (!working && convertJobs.isNotEmpty()) {
+                        TextButton(onClick = { convertJobs = emptyList() }) {
+                            Text("Clear queue", color = CcTextSecondary)
+                        }
                     }
                 }
-                Button(onClick = {
-                    val source = videoUri ?: return@Button
-                    val name = videoName ?: converterDisplayName(context, source)
-                    val mode = if (videoTarget == "EXTRACT") "audio" else "video"
-                    val label = if (videoTarget == "EXTRACT") "M4A" else "MP4 ${videoResolution}p"
-                    runConvertQueue(listOf(source to name), label) { uri, onProgress ->
-                        convertMediaSuspend(context, uri, mode, videoResolution, onProgress,
-                            { activeMediaCancel = it }, { activeTransformer = it })
-                    }
-                }, enabled = videoUri != null && !working, modifier = Modifier.fillMaxWidth()) {
-                    Text(if (videoTarget == "EXTRACT") "Extract Audio (M4A)" else "Convert to MP4 ${videoResolution}p")
+            },
+            confirmButton = {
+                TextButton(onClick = { showQueue = false }) {
+                    Text("Close", color = style.accentLight)
                 }
             }
-        }
-        Card(Modifier.fillMaxWidth()) {
-            Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("In-App Exports", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
-                    Text("${exports.size} files", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-                Text("Download / Pro File Manager — organized by type in the Exports hub", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                if (exports.isEmpty()) Text("No converted files yet.", style = MaterialTheme.typography.bodySmall)
-                exports.take(20).forEach { item ->
+        )
+    }
+
+    if (showSettings) {
+        AlertDialog(
+            onDismissRequest = { showSettings = false },
+            containerColor = Color(0xFF0F172A),
+            titleContentColor = CcTextPrimary,
+            textContentColor = CcTextPrimary,
+            title = { Text("Settings • ဆက်တင်များ", fontSize = 16.sp, fontWeight = FontWeight.Bold) },
+            text = {
+                Column(
+                    Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Text("Image maximum dimension", fontSize = 12.sp, color = CcTextSecondary)
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        listOf(3000 to "Original", 2048 to "2K", 1600 to "1600", 1200 to "1200").forEach { (value, label) ->
+                            val selected = maxImageDimension == value
+                            Box(
+                                Modifier.weight(1f).clip(RoundedCornerShape(10.dp))
+                                    .background(if (selected) style.accent.copy(alpha = 0.22f) else CcGlass.copy(alpha = 0.6f))
+                                    .border(1.dp, if (selected) style.accent.copy(alpha = 0.7f) else CcBorder, RoundedCornerShape(10.dp))
+                                    .clickable(enabled = !working) {
+                                        maxImageDimension = value
+                                        converterSettings.edit().putInt("max_image_dimension", value).apply()
+                                    }
+                                    .padding(vertical = 8.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(label, fontSize = 12.sp,
+                                    color = if (selected) style.accentLight else CcTextSecondary,
+                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal)
+                            }
+                        }
+                    }
+                    Text("Rotate image (Image tiles + Rotate tool)", fontSize = 12.sp, color = CcTextSecondary)
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        listOf(0, 90, 180, 270).forEach { angle ->
+                            val selected = rotationDegrees == angle
+                            Box(
+                                Modifier.weight(1f).clip(RoundedCornerShape(10.dp))
+                                    .background(if (selected) style.accent.copy(alpha = 0.22f) else CcGlass.copy(alpha = 0.6f))
+                                    .border(1.dp, if (selected) style.accent.copy(alpha = 0.7f) else CcBorder, RoundedCornerShape(10.dp))
+                                    .clickable(enabled = !working) { rotationDegrees = angle }
+                                    .padding(vertical = 8.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text("${angle}°", fontSize = 12.sp,
+                                    color = if (selected) style.accentLight else CcTextSecondary,
+                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal)
+                            }
+                        }
+                    }
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(item.name, Modifier.weight(1f), maxLines = 1, style = MaterialTheme.typography.bodySmall)
-                        IconButton(onClick = { openExport(context, item) }) { Icon(Icons.Default.Transform, "Open export") }
-                        IconButton(onClick = { shareExport(context, item) }) { Icon(Icons.Default.Share, "Share export") }
-                        IconButton(onClick = {
-                            val deleted = deleteConverterExport(context, item)
-                            exports = loadConverterExports(context)
-                            status = if (deleted) "Deleted ${item.name}." else "Could not delete ${item.name}; check file permissions."
-                        }) { Icon(Icons.Default.DeleteOutline, "Delete converted file", tint = MaterialTheme.colorScheme.error) }
+                        Checkbox(
+                            checked = flipHorizontal,
+                            onCheckedChange = { flipHorizontal = it },
+                            enabled = !working,
+                            colors = CheckboxDefaults.colors(
+                                checkedColor = style.accent,
+                                uncheckedColor = CcTextMuted,
+                                checkmarkColor = Color.White
+                            )
+                        )
+                        Text("Flip horizontally • ဘယ်ညာလှန်", fontSize = 13.sp, color = CcTextPrimary)
+                    }
+                    HorizontalDivider(color = CcBorder)
+                    Text("PDF page range (Docs → Page Range)", fontSize = 12.sp, color = CcTextSecondary)
+                    OutlinedTextField(
+                        value = pdfPageRange,
+                        onValueChange = { pdfPageRange = it },
+                        modifier = Modifier.fillMaxWidth(),
+                        singleLine = true,
+                        enabled = !working,
+                        label = { Text("Page range") },
+                        supportingText = { Text("Example: 1-3, 5, 8-10") },
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedTextColor = CcTextPrimary,
+                            unfocusedTextColor = CcTextPrimary,
+                            focusedBorderColor = style.accent,
+                            unfocusedBorderColor = CcTextMuted,
+                            focusedLabelColor = style.accentLight,
+                            unfocusedLabelColor = CcTextSecondary,
+                            cursorColor = style.accentLight
+                        )
+                    )
+                    HorizontalDivider(color = CcBorder)
+                    Text(
+                        "MP3/OGG/FLAC/MKV/WebM encoding is not built into Android, so those targets are not offered — M4A plays everywhere MP3 does, and MP4 plays everywhere.",
+                        fontSize = 11.sp, color = CcTextSecondary
+                    )
+                    Text(
+                        "Original files are never overwritten. Outputs go to Download / Pro File Manager, organized by type in the Exports hub.",
+                        fontSize = 11.sp, color = CcTextSecondary
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showSettings = false }) {
+                    Text("Done", color = style.accentLight)
+                }
+            }
+        )
+    }
+
+    if (showExports) {
+        AlertDialog(
+            onDismissRequest = { showExports = false },
+            containerColor = Color(0xFF0F172A),
+            titleContentColor = CcTextPrimary,
+            textContentColor = CcTextPrimary,
+            title = {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("Exports • ထုတ်ထားသောဖိုင်များ", fontSize = 16.sp, fontWeight = FontWeight.Bold,
+                        modifier = Modifier.weight(1f))
+                    Text("${exports.size} files", fontSize = 11.sp, color = CcTextSecondary)
+                }
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Download / Pro File Manager — organized by type in the Exports hub",
+                        fontSize = 11.sp, color = CcTextSecondary)
+                    if (exports.isEmpty()) {
+                        Text("No converted files yet. ပြောင်းထားသောဖိုင် မရှိသေးပါ။",
+                            fontSize = 13.sp, color = CcTextSecondary)
+                    } else {
+                        LazyColumn(Modifier.fillMaxWidth().heightIn(max = 360.dp)) {
+                            items(exports.take(20), key = { it.uri }) { item ->
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Text(item.name, Modifier.weight(1f), maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        fontSize = 12.sp, color = CcTextPrimary)
+                                    IconButton(onClick = { openExport(context, item) }) {
+                                        Icon(Icons.Default.PlayCircleFilled, "Open export", tint = style.accentLight)
+                                    }
+                                    IconButton(onClick = { shareExport(context, item) }) {
+                                        Icon(Icons.Default.Share, "Share export", tint = CcTextSecondary)
+                                    }
+                                    IconButton(onClick = {
+                                        val deleted = deleteConverterExport(context, item)
+                                        exports = loadConverterExports(context)
+                                        status = if (deleted) "Deleted ${item.name}."
+                                            else "Could not delete ${item.name}; check file permissions."
+                                    }) {
+                                        Icon(Icons.Default.DeleteOutline, "Delete converted file",
+                                            tint = Color(0xFFF87171))
+                                    }
+                                }
+                                HorizontalDivider(color = CcBorder)
+                            }
+                        }
+                        TextButton(
+                            onClick = { clearConverterExports(context); exports = emptyList() },
+                            modifier = Modifier.align(Alignment.End)
+                        ) {
+                            Icon(Icons.Default.DeleteOutline, null, tint = CcTextSecondary)
+                            Spacer(Modifier.width(4.dp))
+                            Text("Clear history", color = CcTextSecondary)
+                        }
                     }
                 }
-                if (exports.isNotEmpty()) {
-                    TextButton(onClick = { clearConverterExports(context); exports = emptyList() }, modifier = Modifier.align(Alignment.End)) {
-                        Icon(Icons.Default.DeleteOutline, null); Text("Clear history")
+            },
+            confirmButton = {
+                TextButton(onClick = { showExports = false }) {
+                    Text("Close", color = style.accentLight)
+                }
+            }
+        )
+    }
+
+    // --- Main no-scroll screen ---
+    val freeStorageLabel = remember(context) {
+        runCatching {
+            val available = StatFs(Environment.getDataDirectory().path).availableBytes
+            String.format(java.util.Locale.US, "%.1f GB", available / 1_000_000_000.0)
+        }.getOrDefault("— GB")
+    }
+    val currentUris = selectedUris(selectedTile)
+    val currentNames = selectedNames(selectedTile)
+    val enoughFiles = currentUris.size >= selectedTile.minFiles
+    val finishedJobs = convertJobs.count { it.state == "Done" || it.state == "Failed" || it.state == "Cancelled" }
+    val overallProgress = when {
+        convertJobs.isEmpty() -> 0f
+        working -> ((finishedJobs + mediaProgress) / convertJobs.size).coerceIn(0f, 1f)
+        else -> (finishedJobs.toFloat() / convertJobs.size).coerceIn(0f, 1f)
+    }
+    val statusIsError = status.startsWith("Conversion failed") || status.contains("failed")
+
+    Box(
+        modifier.fillMaxSize().background(
+            Brush.verticalGradient(listOf(Color(0xFF0F172A), Color(0xFF020617)))
+        )
+    ) {
+        // Ambient accent glow at the top, recoloured per category.
+        Box(
+            Modifier.align(Alignment.TopCenter).fillMaxWidth().height(150.dp)
+                .background(
+                    Brush.verticalGradient(
+                        listOf(style.accent.copy(alpha = 0.18f), Color.Transparent)
+                    )
+                )
+        )
+        Column(
+            Modifier.fillMaxSize().padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            // 1. Compact header
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Box(
+                    Modifier.size(38.dp).clip(RoundedCornerShape(12.dp))
+                        .background(Brush.linearGradient(listOf(style.accent, style.accent2))),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(Icons.Default.Layers, null, tint = Color.White, modifier = Modifier.size(20.dp))
+                }
+                Spacer(Modifier.width(10.dp))
+                Column(Modifier.weight(1f)) {
+                    Text("Converter Center", color = CcTextPrimary, fontSize = 15.sp,
+                        fontWeight = FontWeight.Bold, maxLines = 1)
+                    Text("ဖိုင်အမျိုးအစားပြောင်းလဲစနစ် • Format Factory",
+                        color = CcTextSecondary, fontSize = 10.sp, maxLines = 1,
+                        overflow = TextOverflow.Ellipsis)
+                }
+                Row(
+                    Modifier.ccGlass(RoundedCornerShape(50), alpha = 0.45f)
+                        .padding(horizontal = 9.dp, vertical = 5.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Box(Modifier.size(6.dp).clip(CircleShape).background(Color(0xFF34D399)))
+                    Spacer(Modifier.width(5.dp))
+                    Text(freeStorageLabel, color = CcTextPrimary, fontSize = 10.sp, fontWeight = FontWeight.Medium)
+                }
+                Spacer(Modifier.width(8.dp))
+                Box(
+                    Modifier.size(34.dp).ccGlass(CircleShape, alpha = 0.45f)
+                        .clickable { showSettings = true },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(Icons.Default.Settings, "Settings", tint = CcTextSecondary, modifier = Modifier.size(17.dp))
+                }
+            }
+
+            // 2. Dashed glass add-file drop zone (multi-select batch)
+            val dropShape = RoundedCornerShape(16.dp)
+            Row(
+                Modifier.fillMaxWidth()
+                    .clip(dropShape)
+                    .background(CcGlass.copy(alpha = 0.45f))
+                    .drawBehind {
+                        drawRoundRect(
+                            color = if (currentUris.isEmpty()) CcTextMuted.copy(alpha = 0.7f)
+                                else style.accent.copy(alpha = 0.8f),
+                            style = Stroke(
+                                width = 1.5.dp.toPx(),
+                                pathEffect = PathEffect.dashPathEffect(floatArrayOf(14f, 9f))
+                            ),
+                            cornerRadius = CornerRadius(16.dp.toPx(), 16.dp.toPx())
+                        )
+                    }
+                    .clickable(enabled = !working) { openConverterPicker(selectedTile.picker) }
+                    .padding(horizontal = 12.dp, vertical = 11.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Box(
+                    Modifier.size(42.dp).clip(RoundedCornerShape(12.dp))
+                        .background(Color(0xFF0F172A).copy(alpha = 0.7f))
+                        .border(1.dp, CcBorder, RoundedCornerShape(12.dp)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(selectedTile.icon, null, tint = style.accentLight, modifier = Modifier.size(21.dp))
+                }
+                Spacer(Modifier.width(11.dp))
+                Column(Modifier.weight(1f)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            if (currentUris.isEmpty()) "ဖိုင်ထည့်ရန် / Select File"
+                            else currentNames.firstOrNull() ?: "Selected file",
+                            color = CcTextPrimary, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false)
+                        )
+                        if (currentUris.isNotEmpty()) {
+                            Spacer(Modifier.width(7.dp))
+                            Box(
+                                Modifier.clip(RoundedCornerShape(7.dp))
+                                    .background(style.accent.copy(alpha = 0.18f))
+                                    .border(1.dp, style.accent.copy(alpha = 0.35f), RoundedCornerShape(7.dp))
+                                    .padding(horizontal = 6.dp, vertical = 2.dp)
+                            ) {
+                                Text(
+                                    if (currentUris.size == 1) converterFileSize(context, currentUris.first())
+                                    else "${currentUris.size} files",
+                                    color = style.accentLight, fontSize = 9.5.sp, fontWeight = FontWeight.Bold
+                                )
+                            }
+                        }
+                    }
+                    Text(
+                        if (currentUris.isEmpty()) selectedTile.hint
+                        else "${currentUris.size} file(s) • ${selectedTile.title} အတွက် အဆင်သင့်" +
+                            if (currentUris.size > 1) " (+${currentUris.size - 1} more)" else "",
+                        color = CcTextSecondary, fontSize = 10.sp, maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                Spacer(Modifier.width(8.dp))
+                if (currentUris.isEmpty()) {
+                    Box(
+                        Modifier.size(28.dp).clip(RoundedCornerShape(9.dp))
+                            .background(Color(0xFF0F172A).copy(alpha = 0.7f)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(Icons.Default.Add, "Add files", tint = CcTextSecondary, modifier = Modifier.size(16.dp))
+                    }
+                } else {
+                    Box(
+                        Modifier.size(28.dp).clip(RoundedCornerShape(9.dp))
+                            .background(Color(0xFF0F172A).copy(alpha = 0.7f))
+                            .clickable(enabled = !working) {
+                                clearSelection(selectedTile.picker)
+                                status = selectedTile.hint
+                            },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(Icons.Default.Close, "Clear selected files", tint = CcTextSecondary, modifier = Modifier.size(15.dp))
+                    }
+                }
+            }
+
+            // 3. Category tabs (segmented control)
+            Row(
+                Modifier.fillMaxWidth().ccGlass(RoundedCornerShape(14.dp), alpha = 0.45f).padding(4.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                converterCategories.forEach { category ->
+                    val selected = selectedCategory == category.name
+                    Column(
+                        Modifier.weight(1f).clip(RoundedCornerShape(10.dp))
+                            .background(if (selected) category.accent.copy(alpha = 0.18f) else Color.Transparent)
+                            .border(
+                                1.dp,
+                                if (selected) category.accent.copy(alpha = 0.4f) else Color.Transparent,
+                                RoundedCornerShape(10.dp)
+                            )
+                            .clickable(enabled = !working && !selected) { selectCategory(category.name) }
+                            .padding(vertical = 6.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        Icon(
+                            category.icon, null,
+                            tint = if (selected) category.accentLight else CcTextMuted,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Text(
+                            category.label, fontSize = 10.sp,
+                            color = if (selected) category.accentLight else CcTextSecondary,
+                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                            maxLines = 1
+                        )
+                    }
+                }
+            }
+
+            // 4. Output format heading + 3x2 tile grid filling remaining height
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Box(Modifier.size(6.dp).clip(CircleShape).background(style.accent))
+                Spacer(Modifier.width(6.dp))
+                Text("Output Format (ပြောင်းလဲမည့်ပုံစံ)", color = CcTextPrimary,
+                    fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Box(
+                    Modifier.clip(RoundedCornerShape(8.dp))
+                        .background(style.accent.copy(alpha = 0.15f))
+                        .border(1.dp, style.accent.copy(alpha = 0.3f), RoundedCornerShape(8.dp))
+                        .padding(horizontal = 8.dp, vertical = 3.dp)
+                ) {
+                    Text(selectedTile.title, color = style.accentLight,
+                        fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                }
+            }
+            Column(
+                Modifier.fillMaxWidth().weight(1f),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                tiles.chunked(3).forEach { rowTiles ->
+                    Row(
+                        Modifier.fillMaxWidth().weight(1f),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        rowTiles.forEach { tile ->
+                            ConverterFormatTile(
+                                tile = tile,
+                                selected = tile.id == selectedTile.id,
+                                style = style,
+                                enabled = !working,
+                                modifier = Modifier.weight(1f).fillMaxHeight()
+                            ) { selectTile(tile) }
+                        }
+                        repeat(3 - rowTiles.size) { Spacer(Modifier.weight(1f)) }
+                    }
+                }
+            }
+
+            // 5. Quality pills + output folder indicator
+            Row(
+                Modifier.fillMaxWidth().ccGlass(RoundedCornerShape(14.dp), alpha = 0.45f).padding(7.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    Modifier.clip(RoundedCornerShape(10.dp))
+                        .background(Color(0xFF0F172A).copy(alpha = 0.75f)).padding(3.dp),
+                    horizontalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    listOf("Low", "Medium", "High").forEach { tier ->
+                        val selected = qualityTier == tier
+                        val pillEnabled = !working && selectedTile.qualityApplies
+                        Box(
+                            Modifier.clip(RoundedCornerShape(8.dp))
+                                .background(
+                                    when {
+                                        selected && selectedTile.qualityApplies -> style.accent.copy(alpha = 0.85f)
+                                        selected -> CcGlass
+                                        else -> Color.Transparent
+                                    }
+                                )
+                                .clickable(enabled = pillEnabled) { selectQuality(tier) }
+                                .padding(horizontal = 11.dp, vertical = 5.dp)
+                        ) {
+                            Text(
+                                tier, fontSize = 10.5.sp,
+                                color = when {
+                                    !selectedTile.qualityApplies -> CcTextMuted
+                                    selected -> Color.White
+                                    else -> CcTextSecondary
+                                },
+                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+                            )
+                        }
+                    }
+                }
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    if (selectedTile.qualityApplies) "Quality" else "Lossless",
+                    color = CcTextMuted, fontSize = 9.5.sp, maxLines = 1
+                )
+                Spacer(Modifier.weight(1f))
+                Row(
+                    Modifier.clip(RoundedCornerShape(10.dp))
+                        .background(Color(0xFF0F172A).copy(alpha = 0.6f))
+                        .border(1.dp, CcBorder, RoundedCornerShape(10.dp))
+                        .clickable { showExports = true }
+                        .padding(horizontal = 9.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(Icons.Default.Folder, null, tint = Color(0xFFF59E0B), modifier = Modifier.size(15.dp))
+                    Spacer(Modifier.width(5.dp))
+                    Text("Exports", color = CcTextPrimary, fontSize = 10.5.sp, fontWeight = FontWeight.Medium)
+                    if (exports.isNotEmpty()) {
+                        Text(" (${exports.size})", color = CcTextSecondary, fontSize = 10.sp)
+                    }
+                }
+            }
+
+            // 6. Progress strip (tap to open the batch queue)
+            Column(
+                Modifier.fillMaxWidth().ccGlass(RoundedCornerShape(14.dp), alpha = 0.45f)
+                    .clickable(enabled = convertJobs.isNotEmpty()) { showQueue = true }
+                    .padding(horizontal = 12.dp, vertical = 9.dp),
+                verticalArrangement = Arrangement.spacedBy(7.dp)
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Box(
+                        Modifier.size(7.dp).clip(CircleShape).background(
+                            when {
+                                statusIsError -> Color(0xFFF87171)
+                                working -> style.accent
+                                status.startsWith("✓") -> Color(0xFF34D399)
+                                else -> CcTextMuted
+                            }
+                        )
+                    )
+                    Spacer(Modifier.width(7.dp))
+                    Text(
+                        status, color = if (statusIsError) Color(0xFFFCA5A5) else CcTextPrimary,
+                        fontSize = 10.5.sp, fontWeight = FontWeight.Medium,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                    if (convertJobs.isNotEmpty()) {
+                        Text(
+                            "Queue $finishedJobs/${convertJobs.size} ›",
+                            color = style.accentLight, fontSize = 10.sp, fontWeight = FontWeight.Bold
+                        )
+                        Spacer(Modifier.width(8.dp))
+                    }
+                    Text(
+                        if (working && convertJobs.isEmpty()) "…"
+                        else "${(overallProgress * 100).toInt()}%",
+                        color = CcTextPrimary, fontSize = 10.5.sp, fontWeight = FontWeight.Bold
+                    )
+                }
+                Box(
+                    Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(50))
+                        .background(Color(0xFF1E293B))
+                ) {
+                    val fillFraction = when {
+                        working && convertJobs.isEmpty() -> 0.35f
+                        else -> overallProgress
+                    }
+                    if (fillFraction > 0f) {
+                        Box(
+                            Modifier.fillMaxWidth(fillFraction).fillMaxHeight()
+                                .clip(RoundedCornerShape(50))
+                                .background(Brush.horizontalGradient(listOf(style.accent, style.accent2)))
+                        )
+                    }
+                }
+            }
+
+            // 7. Bottom action bar: reset + Convert Now
+            Row(
+                Modifier.fillMaxWidth().padding(bottom = 2.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Box(
+                    Modifier.size(52.dp).ccGlass(RoundedCornerShape(16.dp), alpha = 0.5f)
+                        .clickable(enabled = !working) { resetAll() },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(Icons.Default.Refresh, "Reset", tint = CcTextSecondary, modifier = Modifier.size(21.dp))
+                }
+                val convertEnabled = !working || cancellableWorking
+                Box(
+                    Modifier.weight(1f).height(52.dp).clip(RoundedCornerShape(16.dp))
+                        .background(
+                            Brush.horizontalGradient(
+                                if (working && cancellableWorking)
+                                    listOf(Color(0xFFDC2626), Color(0xFFF43F5E))
+                                else listOf(style.accent, style.accent2)
+                            ),
+                            alpha = if (!working && !enoughFiles) 0.55f else 1f
+                        )
+                        .clickable(enabled = convertEnabled) {
+                            if (working) cancelQueue() else convertNow()
+                        },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        if (working && !cancellableWorking) {
+                            CircularProgressIndicator(
+                                color = Color.White, strokeWidth = 2.dp,
+                                modifier = Modifier.size(17.dp)
+                            )
+                        } else {
+                            Icon(
+                                if (working) Icons.Default.Close else Icons.Default.FlashOn,
+                                null, tint = Color.White, modifier = Modifier.size(18.dp)
+                            )
+                        }
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            when {
+                                working && cancellableWorking -> "Cancel (ရပ်မည်)"
+                                working -> "Converting… (ပြောင်းလဲနေသည်)"
+                                else -> "Convert Now (ပြောင်းလဲမည်)"
+                            },
+                            color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Bold,
+                            maxLines = 1
+                        )
                     }
                 }
             }
         }
-        Text("Original files are never overwritten. Converted files are saved in the Exports hub, organized by type.", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }
 
@@ -1211,7 +1912,7 @@ private fun transformConverterImage(source: Bitmap, rotationDegrees: Int, flipHo
     return Bitmap.createBitmap(source, 0, 0, source.width, source.height, matrix, true)
 }
 
-private fun exportPdfPageRange(context: Context, source: Uri, range: String): String {
+private fun exportPdfPageRange(context: Context, source: Uri, range: String, renderScale: Float = 2f): String {
     val document = PdfDocument()
     return try {
         var exported = 0
@@ -1219,7 +1920,8 @@ private fun exportPdfPageRange(context: Context, source: Uri, range: String): St
             val pages = parsePdfPageRange(range, renderer.pageCount)
             pages.forEach { pageNumber ->
                 renderer.openPage(pageNumber - 1).use { page ->
-                    val scale = minOf(2f, 2400f / page.width.coerceAtLeast(1), 2400f / page.height.coerceAtLeast(1))
+                    val cap = 1200f * renderScale
+                    val scale = minOf(renderScale, cap / page.width.coerceAtLeast(1), cap / page.height.coerceAtLeast(1))
                     val bitmap = Bitmap.createBitmap((page.width * scale).toInt().coerceAtLeast(1), (page.height * scale).toInt().coerceAtLeast(1), Bitmap.Config.ARGB_8888)
                     try {
                         Canvas(bitmap).drawColor(android.graphics.Color.WHITE)
@@ -1255,12 +1957,13 @@ private fun withOpenPdf(context: Context, uri: Uri, block: (PdfRenderer) -> Unit
     descriptor.use { pfd -> PdfRenderer(pfd).use(block) }
 }
 
-private fun renderPdfPage(context: Context, uri: Uri, index: Int): Bitmap {
+private fun renderPdfPage(context: Context, uri: Uri, index: Int, renderScale: Float = 2f): Bitmap {
     var result: Bitmap? = null
     withOpenPdf(context, uri) { renderer ->
         if (index !in 0 until renderer.pageCount) throw IOException("PDF page does not exist")
         renderer.openPage(index).use { page ->
-            val scale = minOf(2f, 3000f / page.width.coerceAtLeast(1), 3000f / page.height.coerceAtLeast(1))
+            val cap = 1500f * renderScale
+            val scale = minOf(renderScale, cap / page.width.coerceAtLeast(1), cap / page.height.coerceAtLeast(1))
             result = Bitmap.createBitmap((page.width * scale).toInt().coerceAtLeast(1), (page.height * scale).toInt().coerceAtLeast(1), Bitmap.Config.ARGB_8888).also { bitmap ->
                 Canvas(bitmap).drawColor(android.graphics.Color.WHITE)
                 page.render(bitmap, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
@@ -1293,7 +1996,9 @@ private suspend fun convertMediaSuspend(
     resolutionCap: Int,
     onProgress: (Float) -> Unit,
     registerCancel: ((() -> Unit)?) -> Unit,
-    registerTransformer: (Transformer?) -> Unit
+    registerTransformer: (Transformer?) -> Unit,
+    videoBitrate: Int = 0,
+    audioBitrate: Int = 0
 ): String {
     val audioOnly = mode == "audio"
     val extension = if (audioOnly) "m4a" else "mp4"
@@ -1343,6 +2048,21 @@ private suspend fun convertMediaSuspend(
             }
             val builder = Transformer.Builder(context).setAudioMimeType(MimeTypes.AUDIO_AAC).addListener(listener)
             if (!audioOnly) builder.setVideoMimeType(MimeTypes.VIDEO_H264)
+            if (videoBitrate > 0 || audioBitrate > 0) {
+                // Requested bitrates from the quality pills / tile preset.
+                // DefaultEncoderFactory falls back if a device encoder
+                // cannot honour them, so this never blocks a conversion.
+                builder.setEncoderFactory(
+                    DefaultEncoderFactory.Builder(context).apply {
+                        if (videoBitrate > 0) setRequestedVideoEncoderSettings(
+                            VideoEncoderSettings.Builder().setBitrate(videoBitrate).build()
+                        )
+                        if (audioBitrate > 0) setRequestedAudioEncoderSettings(
+                            AudioEncoderSettings.Builder().setBitrate(audioBitrate).build()
+                        )
+                    }.build()
+                )
+            }
             val transformer = builder.build()
             registerTransformer(transformer)
             registerCancel {

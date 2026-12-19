@@ -15,6 +15,8 @@ import androidx.work.ForegroundInfo
 import androidx.work.WorkerParameters
 import androidx.work.Data
 import java.security.MessageDigest
+import java.io.BufferedInputStream
+import java.io.BufferedOutputStream
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
@@ -24,12 +26,28 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
+// 4 MiB copy/verify buffer (was 1 MiB): fewer read/write/digest calls and
+// fewer DocumentsProvider round-trips on USB sticks. Still small enough to
+// be safe on low-RAM phones; only one copy runs at a time (semaphore below).
+private const val COPY_BUFFER_BYTES = 4 * 1024 * 1024
+// Progress persistence + cancellation polling are throttled to this interval.
+// TransferQueue.get()/updateProgress() re-read and re-commit the whole job
+// list as JSON in SharedPreferences, so doing either per chunk (the old
+// behaviour) measurably slowed large copies, especially with many queued jobs.
+private const val PROGRESS_REPORT_INTERVAL_MS = 500L
+
 class DurableTransferWorker(
     appContext: Context,
     params: WorkerParameters
 ) : CoroutineWorker(appContext, params) {
     companion object {
         const val KEY_JOB_ID = "job_id"
+        // Copy verify mode, chosen in SettingsScreen, read fresh per job so
+        // changing it affects jobs that have not started copying yet.
+        const val SETTINGS_PREFS = "file_manager_settings"
+        const val KEY_COPY_VERIFY_MODE = "copy_verify_mode"
+        const val COPY_MODE_VERIFIED = "verified"
+        const val COPY_MODE_FAST = "fast"
         private const val CHANNEL = "durable_transfers"
         // Jobs are scheduled independently (so one failure cannot strand the
         // queue) but copies still run one at a time.
@@ -117,7 +135,21 @@ class DurableTransferWorker(
                         throw IllegalStateException("Could not persist recovered completion state")
                     }
                 } else {
-                    if (!TransferQueue.saveUnlessCancelled(applicationContext, job.copy(state = "Skipped", message = "A file with this name already exists"), id.toString())) {
+                    // Skip-existing ("copy new only"): never overwrite, and
+                    // never read the source just to decide. Same-size is
+                    // reported from the destination length alone.
+                    val existingSize = runCatching { existingFinal.length() }.getOrDefault(-1L)
+                    val skipMessage = when {
+                        existingFinal.isDirectory ->
+                            "Skipped — a folder with this name already exists (not overwritten)"
+                        job.size > 0L && existingSize == job.size ->
+                            "Skipped — already exists with the same size (copy new only; not overwritten)"
+                        job.size > 0L && existingSize > 0L ->
+                            "Skipped — a file with this name already exists with a different size (not overwritten)"
+                        else ->
+                            "Skipped — a file with this name already exists (not overwritten)"
+                    }
+                    if (!TransferQueue.saveUnlessCancelled(applicationContext, job.copy(state = "Skipped", progress = 100, message = skipMessage), id.toString())) {
                         throw IllegalStateException("Could not persist destination conflict state")
                     }
                 }
@@ -142,32 +174,42 @@ class DurableTransferWorker(
             }
             val temp = destination.createFile("application/octet-stream", tempName)
                 ?: throw IllegalStateException("Cannot create temporary destination file")
-            val sourceDigest = MessageDigest.getInstance("SHA-256")
+            val verifiedCopy = effectiveVerifiedCopy(job)
+            // Fast mode skips the source digest entirely (no hashing cost);
+            // verified mode and every move hash while copying (single pass).
+            val sourceDigest = if (verifiedCopy) MessageDigest.getInstance("SHA-256") else null
             var bytesCopied = 0L
-            var lastReportedPercent = -1
+            val tracker = CopyProgressTracker(job.size)
             try {
                 val input = openSourceStream(applicationContext, source)
-                val output = applicationContext.contentResolver.openOutputStream(temp.uri, "w")
+                val rawOutput = applicationContext.contentResolver.openOutputStream(temp.uri, "w")
                     ?: throw IllegalStateException("Cannot write to destination")
+                // Buffered output aggregates short SAF/provider writes into
+                // 4 MiB writes; large writes bypass the buffer. Closing the
+                // wrapper closes the provider stream; flush happens first.
                 input.use { src ->
-                    output.use { dst ->
-                        val buffer = ByteArray(1024 * 1024)
+                    BufferedOutputStream(rawOutput, COPY_BUFFER_BYTES).use { dst ->
+                        val buffer = ByteArray(COPY_BUFFER_BYTES)
                         while (true) {
                             if (isStopped) throw CancellationException("Worker stopped")
-                            if (TransferQueue.get(applicationContext, jobId)?.state == "Cancelled") throw JobCancelledException()
+                            if (tracker.shouldPollCancelled() &&
+                                TransferQueue.get(applicationContext, jobId)?.state == "Cancelled") throw JobCancelledException()
                             val count = src.read(buffer)
                             if (count < 0) break
                             dst.write(buffer, 0, count)
-                            sourceDigest.update(buffer, 0, count)
+                            sourceDigest?.update(buffer, 0, count)
                             bytesCopied += count
-                            val percent = if (job.size <= 0L) 0 else ((bytesCopied * 100) / job.size).toInt().coerceIn(0, 99)
-                            if (percent != lastReportedPercent) {
-                                lastReportedPercent = percent
-                                setProgress(Data.Builder().putInt("progress", percent).putLong("bytes", bytesCopied).build())
+                            tracker.poll(bytesCopied)?.let { (percent, speedEta) ->
+                                val label = "Copying ${job.fileName}: $percent%" +
+                                    if (speedEta.isEmpty()) "" else " • $speedEta"
+                                setProgress(Data.Builder().putInt("progress", percent)
+                                    .putLong("bytes", bytesCopied)
+                                    .putLong("speed_bps", tracker.speedBytesPerSecond)
+                                    .putLong("eta_seconds", tracker.etaSeconds).build())
                                 if (!TransferQueue.updateProgress(
-                                        applicationContext, jobId, id.toString(), percent, "Copying ${job.fileName}: $percent%"
+                                        applicationContext, jobId, id.toString(), percent, label
                                     )) throw JobCancelledException()
-                                setForeground(foregroundInfo("Copying ${job.fileName}", percent))
+                                setForeground(foregroundInfo(label, percent))
                             }
                         }
                         dst.flush()
@@ -176,27 +218,52 @@ class DurableTransferWorker(
                 if (job.size > 0L && bytesCopied != job.size) throw IllegalStateException("File size changed during transfer")
                 if (isStopped) throw CancellationException("Transfer cancelled")
 
-                val destinationDigest = MessageDigest.getInstance("SHA-256")
-                var verifiedBytes = 0L
-                val verify = applicationContext.contentResolver.openInputStream(temp.uri)
-                    ?: throw IllegalStateException("Cannot read copied file for verification")
-                verify.use { stream ->
-                    val buffer = ByteArray(1024 * 1024)
-                    while (true) {
-                        if (isStopped) throw CancellationException("Worker stopped")
-                        if (TransferQueue.get(applicationContext, jobId)?.state == "Cancelled") throw JobCancelledException()
-                        val count = stream.read(buffer)
-                        if (count < 0) break
-                        destinationDigest.update(buffer, 0, count)
-                        verifiedBytes += count
+                if (verifiedCopy) {
+                    // Full read-back: destination is read a second time and
+                    // its SHA-256 compared with the source digest taken
+                    // during the copy. This is the slow-but-certain path.
+                    val destinationDigest = MessageDigest.getInstance("SHA-256")
+                    var verifiedBytes = 0L
+                    val verifyTracker = CopyProgressTracker(bytesCopied)
+                    val verify = applicationContext.contentResolver.openInputStream(temp.uri)
+                        ?: throw IllegalStateException("Cannot read copied file for verification")
+                    BufferedInputStream(verify, COPY_BUFFER_BYTES).use { stream ->
+                        val buffer = ByteArray(COPY_BUFFER_BYTES)
+                        while (true) {
+                            if (isStopped) throw CancellationException("Worker stopped")
+                            if (verifyTracker.shouldPollCancelled() &&
+                                TransferQueue.get(applicationContext, jobId)?.state == "Cancelled") throw JobCancelledException()
+                            val count = stream.read(buffer)
+                            if (count < 0) break
+                            destinationDigest.update(buffer, 0, count)
+                            verifiedBytes += count
+                            verifyTracker.poll(verifiedBytes)?.let { (verifyPercent, speedEta) ->
+                                val label = "Verifying SHA-256 ${job.fileName}: $verifyPercent% read back" +
+                                    if (speedEta.isEmpty()) "" else " • $speedEta"
+                                if (!TransferQueue.updateProgress(
+                                        applicationContext, jobId, id.toString(), 99, label
+                                    )) throw JobCancelledException()
+                                setForeground(foregroundInfo(label, 99))
+                            }
+                        }
+                    }
+                    val expectedDigest = sourceDigest?.digest()
+                    if (verifiedBytes != bytesCopied || expectedDigest == null ||
+                        !MessageDigest.isEqual(expectedDigest, destinationDigest.digest())) {
+                        throw IllegalStateException("SHA-256 verification failed")
+                    }
+                } else {
+                    // Fast mode: size check only, no destination re-read.
+                    // bytesCopied was already checked against job.size above
+                    // (when the size is known); a provider length() here can
+                    // legitimately report 0/unknown, so it is not trusted.
+                    if (job.size > 0L && bytesCopied != job.size) {
+                        throw IllegalStateException("Fast copy size check failed")
                     }
                 }
-                if (verifiedBytes != bytesCopied ||
-                    !sourceDigest.digest().contentEquals(destinationDigest.digest())) {
-                    throw IllegalStateException("SHA-256 verification failed")
-                }
                 if (TransferQueue.get(applicationContext, jobId)?.state == "Cancelled") throw JobCancelledException()
-                if (!TransferQueue.markFinalizing(applicationContext, jobId, id.toString())) {
+                if (!TransferQueue.markFinalizing(applicationContext, jobId, id.toString(),
+                        if (verifiedCopy) "Verified; finalizing file" else "Size checked (fast copy); finalizing file")) {
                     val latest = TransferQueue.get(applicationContext, jobId)
                     if (latest?.state == "Cancelled" || latest?.workerId != id.toString() || latest?.state != "Running") {
                         throw JobCancelledException()
@@ -211,9 +278,11 @@ class DurableTransferWorker(
                 }
                 if (!TransferQueue.saveUnlessCancelled(applicationContext, job.copy(
                         state = "DestinationVerified", progress = 99,
-                        message = "Destination renamed and SHA-256 verified; finalizing"
+                        message = if (verifiedCopy) "Destination renamed and SHA-256 verified; finalizing"
+                            else "Destination renamed (fast mode, size checked); finalizing"
                     ), id.toString())) throw IllegalStateException("Transfer state changed before finalization")
-                var completionMessage = "Copied and SHA-256 verified"
+                var completionMessage = if (verifiedCopy) "Copied and SHA-256 verified"
+                    else "Copied (fast mode, size checked)"
                 if (job.moveAfterCopy) {
                     // DestinationVerified is persisted before deleting the source, making Cut recovery idempotent.
                     val removed = deleteSourceIfConfirmed(applicationContext, source)
@@ -330,7 +399,17 @@ class DurableTransferWorker(
                 if (!TransferQueue.saveUnlessCancelled(applicationContext, job.copy(state="Completed", progress=100, message=msg), id.toString())) throw IllegalStateException("Could not persist recovered completion")
                 return Result.success()
             }
-            if (!TransferQueue.saveUnlessCancelled(applicationContext, job.copy(state="Skipped", message="A file with this name already exists"), id.toString())) throw IllegalStateException("Could not persist destination conflict")
+            val skipMessage = when {
+                finalFile.isDirectory ->
+                    "Skipped — a folder with this name already exists (not overwritten)"
+                job.size > 0L && finalFile.length() == job.size ->
+                    "Skipped — already exists with the same size (copy new only; not overwritten)"
+                job.size > 0L && finalFile.length() > 0L ->
+                    "Skipped — a file with this name already exists with a different size (not overwritten)"
+                else ->
+                    "Skipped — a file with this name already exists (not overwritten)"
+            }
+            if (!TransferQueue.saveUnlessCancelled(applicationContext, job.copy(state="Skipped", progress=100, message=skipMessage), id.toString())) throw IllegalStateException("Could not persist destination conflict")
             return Result.success()
         }
 
@@ -343,60 +422,88 @@ class DurableTransferWorker(
 
         val temp = File(destination, ".profilemanager-${job.id}-${job.attempt}.part")
         if (temp.exists() && (!temp.isFile || !temp.delete())) throw IllegalStateException("Cannot remove this job's stale partial file")
-        val sourceDigest = MessageDigest.getInstance("SHA-256")
+        val verifiedCopy = effectiveVerifiedCopy(job)
+        val sourceDigest = if (verifiedCopy) MessageDigest.getInstance("SHA-256") else null
         var bytesCopied = 0L
+        val tracker = CopyProgressTracker(job.size)
         try {
             openSourceStream(applicationContext, source).use { input ->
-                FileOutputStream(temp, false).use { output ->
-                    val buffer = ByteArray(1024 * 1024)
-                    var lastPercent = -1
+                val rawOutput = FileOutputStream(temp, false)
+                BufferedOutputStream(rawOutput, COPY_BUFFER_BYTES).use { output ->
+                    val buffer = ByteArray(COPY_BUFFER_BYTES)
                     while (true) {
                         if (isStopped) throw CancellationException("Worker stopped")
-                        if (TransferQueue.get(applicationContext, job.id)?.state == "Cancelled") throw JobCancelledException()
+                        if (tracker.shouldPollCancelled() &&
+                            TransferQueue.get(applicationContext, job.id)?.state == "Cancelled") throw JobCancelledException()
                         val n = input.read(buffer)
                         if (n < 0) break
                         output.write(buffer, 0, n)
-                        sourceDigest.update(buffer, 0, n)
+                        sourceDigest?.update(buffer, 0, n)
                         bytesCopied += n
-                        val percent = if (job.size <= 0L) 0 else ((bytesCopied * 100) / job.size).toInt().coerceIn(0, 99)
-                        if (percent != lastPercent) {
-                            lastPercent = percent
-                            setProgress(Data.Builder().putInt("progress", percent).putLong("bytes", bytesCopied).build())
-                            if (!TransferQueue.updateProgress(applicationContext, job.id, id.toString(), percent, "Copying ${job.fileName}: $percent%")) throw JobCancelledException()
-                            setForeground(foregroundInfo("Copying ${job.fileName}", percent))
+                        tracker.poll(bytesCopied)?.let { (percent, speedEta) ->
+                            val label = "Copying ${job.fileName}: $percent%" +
+                                if (speedEta.isEmpty()) "" else " • $speedEta"
+                            setProgress(Data.Builder().putInt("progress", percent)
+                                .putLong("bytes", bytesCopied)
+                                .putLong("speed_bps", tracker.speedBytesPerSecond)
+                                .putLong("eta_seconds", tracker.etaSeconds).build())
+                            if (!TransferQueue.updateProgress(applicationContext, job.id, id.toString(), percent, label)) throw JobCancelledException()
+                            setForeground(foregroundInfo(label, percent))
                         }
                     }
                     output.flush()
-                    output.fd.sync()
+                    // Sync the raw fd after the buffered wrapper is flushed,
+                    // before close, exactly as the unbuffered code did.
+                    rawOutput.fd.sync()
                 }
             }
             if (job.size > 0L && bytesCopied != job.size) throw IllegalStateException("File size changed during transfer")
             if (isStopped) throw CancellationException("Worker stopped")
             if (TransferQueue.get(applicationContext, job.id)?.state == "Cancelled") throw JobCancelledException()
-            val destinationDigest = MessageDigest.getInstance("SHA-256")
-            var verifiedBytes = 0L
-            FileInputStream(temp).use { input ->
-                val buffer = ByteArray(1024 * 1024)
-                while (true) {
-                    if (isStopped) throw CancellationException("Worker stopped")
-                    if (TransferQueue.get(applicationContext, job.id)?.state == "Cancelled") throw JobCancelledException()
-                    val n = input.read(buffer)
-                    if (n < 0) break
-                    destinationDigest.update(buffer, 0, n)
-                    verifiedBytes += n
+            if (verifiedCopy) {
+                val destinationDigest = MessageDigest.getInstance("SHA-256")
+                var verifiedBytes = 0L
+                val verifyTracker = CopyProgressTracker(bytesCopied)
+                BufferedInputStream(FileInputStream(temp), COPY_BUFFER_BYTES).use { input ->
+                    val buffer = ByteArray(COPY_BUFFER_BYTES)
+                    while (true) {
+                        if (isStopped) throw CancellationException("Worker stopped")
+                        if (verifyTracker.shouldPollCancelled() &&
+                            TransferQueue.get(applicationContext, job.id)?.state == "Cancelled") throw JobCancelledException()
+                        val n = input.read(buffer)
+                        if (n < 0) break
+                        destinationDigest.update(buffer, 0, n)
+                        verifiedBytes += n
+                        verifyTracker.poll(verifiedBytes)?.let { (verifyPercent, speedEta) ->
+                            val label = "Verifying SHA-256 ${job.fileName}: $verifyPercent% read back" +
+                                if (speedEta.isEmpty()) "" else " • $speedEta"
+                            if (!TransferQueue.updateProgress(applicationContext, job.id, id.toString(), 99, label)) throw JobCancelledException()
+                            setForeground(foregroundInfo(label, 99))
+                        }
+                    }
                 }
+                val expectedDigest = sourceDigest?.digest()
+                if (verifiedBytes != bytesCopied || expectedDigest == null ||
+                    !MessageDigest.isEqual(expectedDigest, destinationDigest.digest())) throw IllegalStateException("SHA-256 verification failed")
+            } else if (temp.length() != bytesCopied) {
+                // Fast mode: local temp length is reliable, unlike SAF.
+                throw IllegalStateException("Fast copy size check failed")
             }
-            if (verifiedBytes != bytesCopied || !MessageDigest.isEqual(sourceDigest.digest(), destinationDigest.digest())) throw IllegalStateException("SHA-256 verification failed")
-            if (!TransferQueue.markFinalizing(applicationContext, job.id, id.toString())) {
+            if (!TransferQueue.markFinalizing(applicationContext, job.id, id.toString(),
+                    if (verifiedCopy) "Verified; finalizing file" else "Size checked (fast copy); finalizing file")) {
                 val latest = TransferQueue.get(applicationContext, job.id)
                 if (latest?.state == "Cancelled" || latest?.workerId != id.toString()) throw JobCancelledException()
                 throw IllegalStateException("Could not persist internal transfer finalizing state")
             }
             if (finalFile.exists()) throw IllegalStateException("Destination name appeared during copy; refusing to overwrite")
             runCatching { Files.move(temp.toPath(), finalFile.toPath()) }.getOrElse { throw IllegalStateException("Could not finalize internal-storage file without overwriting an existing name", it) }
-            if (!TransferQueue.saveUnlessCancelled(applicationContext, job.copy(state="DestinationVerified", progress=99, message="Destination renamed and SHA-256 verified; finalizing"), id.toString())) throw IllegalStateException("Could not persist verified destination state")
+            if (!TransferQueue.saveUnlessCancelled(applicationContext, job.copy(state="DestinationVerified", progress=99, message=if (verifiedCopy) "Destination renamed and SHA-256 verified; finalizing" else "Destination renamed (fast mode, size checked); finalizing"), id.toString())) throw IllegalStateException("Could not persist verified destination state")
             val removed = if (job.moveAfterCopy) deleteSourceUri(applicationContext, source) else false
-            val msg = if (!job.moveAfterCopy) "Copied and SHA-256 verified" else if (removed) "Moved successfully; destination SHA-256 verified and source removed" else "Destination copied and SHA-256 verified; source could not be deleted"
+            // moveAfterCopy always took the verified path above, so the
+            // SHA-256 wording in the move messages is always accurate.
+            val msg = if (!job.moveAfterCopy) {
+                if (verifiedCopy) "Copied and SHA-256 verified" else "Copied (fast mode, size checked)"
+            } else if (removed) "Moved successfully; destination SHA-256 verified and source removed" else "Destination copied and SHA-256 verified; source could not be deleted"
             if (!TransferQueue.saveUnlessCancelled(applicationContext, job.copy(state="Completed", progress=100, message=msg), id.toString())) throw IllegalStateException("Could not persist completed transfer state")
             return Result.success()
         } catch (cancelled: JobCancelledException) {
@@ -410,6 +517,22 @@ class DurableTransferWorker(
             temp.delete()
             throw error
         }
+    }
+
+    /**
+     * True when this job must do the full SHA-256 read-back verification.
+     * Fast mode (size check only) applies to plain copies only: a move/cut
+     * ALWAYS verifies before the source is deleted, whatever the setting,
+     * so the only copy of a file is never deleted on a size check alone.
+     * Recovery of Finalizing/DestinationVerified jobs also always hashes
+     * (see filesMatch/filesMatchUris call sites), regardless of mode.
+     */
+    private fun effectiveVerifiedCopy(job: TransferJob): Boolean {
+        if (job.moveAfterCopy) return true
+        val mode = applicationContext
+            .getSharedPreferences(SETTINGS_PREFS, Context.MODE_PRIVATE)
+            .getString(KEY_COPY_VERIFY_MODE, COPY_MODE_VERIFIED)
+        return mode != COPY_MODE_FAST
     }
 
     private fun ensureChannel() {
@@ -451,9 +574,13 @@ private class JobCancelledException : Exception()
 
 private fun isProtectedAndroidPath(file: File): Boolean = InternalStoragePolicy.isProtectedPath(file.canonicalPath)
 
-private fun openSourceStream(context: Context, uri: Uri): InputStream =
-    if (uri.scheme == "file") FileInputStream(File(uri.path ?: throw IllegalStateException("Invalid source path")))
-    else context.contentResolver.openInputStream(uri) ?: throw IllegalStateException("Source file is unavailable")
+private fun openSourceStream(context: Context, uri: Uri): InputStream {
+    val raw = if (uri.scheme == "file") FileInputStream(File(uri.path ?: throw IllegalStateException("Invalid source path")))
+        else context.contentResolver.openInputStream(uri) ?: throw IllegalStateException("Source file is unavailable")
+    // Buffered wrapper aggregates short provider reads; closing it closes
+    // the underlying SAF/file stream (callers always use `use {}`).
+    return BufferedInputStream(raw, COPY_BUFFER_BYTES)
+}
 
 private fun deleteSourceUri(context: Context, uri: Uri): Boolean = runCatching {
     if (uri.scheme == "file") {
@@ -471,7 +598,7 @@ private fun filesMatchUris(context: Context, source: Uri, destination: Uri, expe
         val hash = MessageDigest.getInstance("SHA-256")
         var count = 0L
         openSourceStream(context, uri).use { input ->
-            val buffer = ByteArray(1024 * 1024)
+            val buffer = ByteArray(COPY_BUFFER_BYTES)
             while (true) {
                 val n = input.read(buffer)
                 if (n < 0) break
@@ -498,7 +625,7 @@ private fun filesMatch(context: Context, source: Uri, destination: Uri, expected
         val hash = MessageDigest.getInstance("SHA-256")
         var count = 0L
         stream.use { input ->
-            val buffer = ByteArray(1024 * 1024)
+            val buffer = ByteArray(COPY_BUFFER_BYTES)
             while (true) {
                 val read = input.read(buffer)
                 if (read < 0) break
@@ -524,4 +651,77 @@ private fun formatBytes(bytes: Long): String {
     var index = -1
     do { value /= 1024.0; index++ } while (value >= 1024 && index < units.lastIndex)
     return String.format(java.util.Locale.US, "%.1f %s", value, units[index])
+}
+
+/**
+ * Live speed / ETA for one copy (or one verify read-back) pass.
+ *
+ * poll() returns at most one report per PROGRESS_REPORT_INTERVAL_MS, so
+ * progress persistence (a whole-queue SharedPreferences commit) and the
+ * foreground notification update at most ~2x/second however fast the copy
+ * is; small files that finish inside one interval report no intermediate
+ * progress at all and go straight to Completed. Percent is still exactly
+ * bytesDone/totalBytes, capped at 99 until the job completes.
+ * Speed is an exponentially smoothed bytes/second over report intervals,
+ * so one slow USB stall does not make the ETA jump wildly.
+ */
+private class CopyProgressTracker(private val totalBytes: Long) {
+    private var lastReportNanos = System.nanoTime()
+    private var lastReportBytes = 0L
+    private var lastCancelPollNanos = 0L
+    private var smoothedBytesPerSecond = 0.0
+
+    var speedBytesPerSecond: Long = 0L
+        private set
+    var etaSeconds: Long = -1L
+        private set
+
+    /** True at most once per interval (and on the first call). */
+    fun shouldPollCancelled(): Boolean {
+        val now = System.nanoTime()
+        if (lastCancelPollNanos != 0L &&
+            (now - lastCancelPollNanos) / 1_000_000L < PROGRESS_REPORT_INTERVAL_MS) return false
+        lastCancelPollNanos = now
+        return true
+    }
+
+    /** (percent, "12.4 MB/s • ~2m 10s left") or null if throttled. */
+    fun poll(bytesDone: Long): Pair<Int, String>? {
+        val now = System.nanoTime()
+        val elapsedMs = (now - lastReportNanos) / 1_000_000L
+        if (elapsedMs < PROGRESS_REPORT_INTERVAL_MS) return null
+        val deltaBytes = bytesDone - lastReportBytes
+        if (deltaBytes > 0L && elapsedMs > 0L) {
+            val instant = deltaBytes * 1000.0 / elapsedMs.toDouble()
+            smoothedBytesPerSecond = if (smoothedBytesPerSecond <= 0.0) instant
+                else smoothedBytesPerSecond * 0.65 + instant * 0.35
+        }
+        lastReportNanos = now
+        lastReportBytes = bytesDone
+        speedBytesPerSecond = smoothedBytesPerSecond.toLong()
+        etaSeconds = if (totalBytes > bytesDone && smoothedBytesPerSecond > 0.0) {
+            ((totalBytes - bytesDone) / smoothedBytesPerSecond).toLong()
+        } else -1L
+        val percent = if (totalBytes <= 0L) 0
+            else ((bytesDone * 100L) / totalBytes).toInt().coerceIn(0, 99)
+        return percent to formatSpeedEta(smoothedBytesPerSecond, totalBytes, bytesDone)
+    }
+}
+
+private fun formatSpeedEta(bytesPerSecond: Double, totalBytes: Long, bytesDone: Long): String {
+    if (bytesPerSecond <= 0.0) return ""
+    val speed = if (bytesPerSecond < 1024.0 * 1024.0) {
+        String.format(java.util.Locale.US, "%.0f KB/s", bytesPerSecond / 1024.0)
+    } else {
+        String.format(java.util.Locale.US, "%.1f MB/s", bytesPerSecond / (1024.0 * 1024.0))
+    }
+    if (totalBytes <= 0L || bytesDone >= totalBytes) return speed
+    val eta = ((totalBytes - bytesDone) / bytesPerSecond).toLong()
+    return speed + " • ~" + formatEta(eta) + " left"
+}
+
+private fun formatEta(totalSeconds: Long): String = when {
+    totalSeconds < 60L -> "${totalSeconds}s"
+    totalSeconds < 3600L -> "${totalSeconds / 60L}m ${totalSeconds % 60L}s"
+    else -> "${totalSeconds / 3600L}h ${(totalSeconds % 3600L) / 60L}m"
 }

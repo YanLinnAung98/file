@@ -25,7 +25,9 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.animateColorAsState
@@ -159,28 +161,168 @@ private fun browserItemIcon(item: BrowserItem): Pair<ImageVector, Color> {
 private fun BrowserFolderGlyph(
     item: BrowserItem,
     modifier: Modifier = Modifier,
-    compact: Boolean = false
+    compact: Boolean = false,
+    pinned: Boolean = false,
+    iconSize: androidx.compose.ui.unit.Dp? = null
 ) {
     val (symbol, symbolColor) = browserItemIcon(item)
-    val folderSize = if (compact) 34.dp else 48.dp
-    val badgeSize = if (compact) 18.dp else 23.dp
-    Box(modifier.size(if (compact) 44.dp else 62.dp), contentAlignment = Alignment.Center) {
-        Icon(
-            Icons.Default.Folder,
-            contentDescription = "Folder",
-            tint = Color(0xFF78AEEB),
-            modifier = Modifier.size(folderSize)
-        )
-        Surface(
-            modifier = Modifier.align(Alignment.BottomEnd).padding(if (compact) 1.dp else 2.dp).size(badgeSize),
-            shape = MaterialTheme.shapes.small,
-            color = symbolColor,
-            shadowElevation = 1.dp
-        ) {
-            Box(contentAlignment = Alignment.Center) {
-                Icon(symbol, contentDescription = null, tint = Color.White,
-                    modifier = Modifier.size(if (compact) 11.dp else 14.dp))
+    // Special folders (DCIM, Music, Downloads...) keep their glyph as the
+    // badge; plain folders get the clean 3D folder, pinned ones the pin badge.
+    val badge = if (symbol == Icons.Default.FolderSpecial) null else symbol
+    ProFolderIcon(
+        modifier = modifier,
+        size = iconSize ?: if (compact) 46.dp else 62.dp,
+        variant = if (pinned) ProFolderVariant.Pinned else ProFolderVariant.Normal,
+        badge = badge,
+        badgeColor = if (badge == null) null else symbolColor
+    )
+}
+
+
+/** Professional sort & view sheet: sort field, order, folders-first, view style. */
+@Composable
+private fun SortViewDialog(
+    sortBy: String,
+    onSortByChange: (String) -> Unit,
+    sortAscending: Boolean,
+    onSortAscendingChange: (Boolean) -> Unit,
+    foldersFirst: Boolean,
+    onFoldersFirstChange: (Boolean) -> Unit,
+    viewStyle: String,
+    onViewStyleChange: (String) -> Unit,
+    showThumbnails: Boolean,
+    onShowThumbnailsChange: (Boolean) -> Unit,
+    onDismiss: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Sort & view", fontWeight = FontWeight.Bold) },
+        text = {
+            Column(
+                Modifier.fillMaxWidth().heightIn(max = 560.dp).verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Text("SORT BY", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
+                listOf(
+                    "Name" to "Name",
+                    "Modified" to "Date modified",
+                    "Size" to "Size",
+                    "Type" to "Type"
+                ).forEach { (key, label) ->
+                    Row(
+                        Modifier.fillMaxWidth().clickable { onSortByChange(key) }.padding(vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        RadioButton(selected = sortBy == key, onClick = { onSortByChange(key) })
+                        Spacer(Modifier.width(6.dp))
+                        Text(label, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+                        if (sortBy == key) Icon(Icons.Default.Check, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
+                    }
+                }
+                Spacer(Modifier.height(6.dp))
+                Text("ORDER", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    FilterChip(
+                        selected = sortAscending,
+                        onClick = { onSortAscendingChange(true) },
+                        label = { Text("Ascending \u2191") },
+                        leadingIcon = if (sortAscending) ({ Icon(Icons.Default.Check, null, modifier = Modifier.size(16.dp)) }) else null
+                    )
+                    FilterChip(
+                        selected = !sortAscending,
+                        onClick = { onSortAscendingChange(false) },
+                        label = { Text("Descending \u2193") },
+                        leadingIcon = if (!sortAscending) ({ Icon(Icons.Default.Check, null, modifier = Modifier.size(16.dp)) }) else null
+                    )
+                }
+                Row(
+                    Modifier.fillMaxWidth().clickable { onFoldersFirstChange(!foldersFirst) }.padding(vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text("Folders first", style = MaterialTheme.typography.bodyMedium)
+                        Text("Pinned folders always stay at the very top", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    Switch(checked = foldersFirst, onCheckedChange = onFoldersFirstChange)
+                }
+                HorizontalDivider(Modifier.padding(vertical = 6.dp))
+                Text("VIEW", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
+                listOf(
+                    "List" to Icons.Default.ViewList,
+                    "Small icons" to Icons.Default.GridView,
+                    "Medium icons" to Icons.Default.ViewModule,
+                    "Large icons" to Icons.Default.ViewComfy,
+                    "Details" to Icons.Default.Description
+                ).forEach { (style, icon) ->
+                    Row(
+                        Modifier.fillMaxWidth().clickable { onViewStyleChange(style) }.padding(vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(icon, null, tint = if (viewStyle == style) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(22.dp))
+                        Spacer(Modifier.width(10.dp))
+                        Text(style, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+                        if (viewStyle == style) Icon(Icons.Default.Check, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
+                    }
+                }
+                Row(
+                    Modifier.fillMaxWidth().clickable { onShowThumbnailsChange(!showThumbnails) }.padding(vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("Show thumbnails", Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+                    Switch(checked = showThumbnails, onCheckedChange = onShowThumbnailsChange)
+                }
             }
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text("Done") } }
+    )
+}
+
+/**
+ * One File Console pane: rounded elevated card with a storage header and a
+ * clear accent border on the active pane. Tapping the header activates it.
+ */
+@Composable
+private fun ConsolePaneCard(
+    title: String,
+    subtitle: String,
+    icon: ImageVector,
+    active: Boolean,
+    onActivate: () -> Unit,
+    modifier: Modifier = Modifier,
+    content: @Composable () -> Unit
+) {
+    Surface(
+        modifier = modifier,
+        shape = RoundedCornerShape(18.dp),
+        color = MaterialTheme.colorScheme.surface,
+        shadowElevation = if (active) 4.dp else 1.dp,
+        border = BorderStroke(
+            if (active) 2.dp else 1.dp,
+            if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)
+        )
+    ) {
+        Column(Modifier.fillMaxSize()) {
+            Row(
+                Modifier.fillMaxWidth()
+                    .background(if (active) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant)
+                    .clickable { onActivate() }
+                    .padding(horizontal = 12.dp, vertical = 9.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(icon, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(22.dp))
+                Spacer(Modifier.width(9.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(subtitle, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+                if (active) {
+                    Surface(shape = RoundedCornerShape(percent = 50), color = MaterialTheme.colorScheme.primary) {
+                        Text("ACTIVE", color = Color.White, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp))
+                    }
+                }
+            }
+            Box(Modifier.weight(1f).fillMaxWidth()) { content() }
         }
     }
 }
@@ -215,6 +357,7 @@ private fun ProFileManagerApp() {
     var viewStyle by remember { mutableStateOf("Medium icons") }
     var sortBy by remember { mutableStateOf("Name") }
     var sortAscending by remember { mutableStateOf(true) }
+    var foldersFirst by remember { mutableStateOf(true) }
     var showThumbnails by remember { mutableStateOf(true) }
     var showHiddenSystemFiles by remember { mutableStateOf(false) }
     var viewMenuExpanded by remember { mutableStateOf(false) }
@@ -580,7 +723,7 @@ private fun ProFileManagerApp() {
             message = "Unpinned ${item.name}."
             pinnedFolders.filterNot { it.uri == key }
         } else {
-            message = "Pinned ${item.name} to the top of Home."
+            message = "Pinned ${item.name} to top."
             pinnedFolders + PinnedFolder(key, item.name)
         }
         PinnedFolderStore.save(context, pinnedFolders)
@@ -607,6 +750,7 @@ private fun ProFileManagerApp() {
         gridMode = viewStyle.endsWith("icons")
         sortBy = prefs.getString("sort_by", "Name") ?: "Name"
         sortAscending = prefs.getBoolean("sort_ascending", true)
+        foldersFirst = prefs.getBoolean("folders_first", true)
         showThumbnails = prefs.getBoolean("show_video_thumbnails", true)
         showHiddenSystemFiles = prefs.getBoolean("show_hidden_system_files", false)
         favoriteUris = prefs.getStringSet("favorite_uris", emptySet())?.toSet() ?: emptySet()
@@ -767,11 +911,12 @@ private fun ProFileManagerApp() {
         }
     }
 
-    LaunchedEffect(viewStyle, sortBy, sortAscending, showThumbnails, showHiddenSystemFiles) {
+    LaunchedEffect(viewStyle, sortBy, sortAscending, foldersFirst, showThumbnails, showHiddenSystemFiles) {
         context.getSharedPreferences("file_manager_settings", android.content.Context.MODE_PRIVATE).edit()
             .putString("view_style", viewStyle)
             .putString("sort_by", sortBy)
             .putBoolean("sort_ascending", sortAscending)
+            .putBoolean("folders_first", foldersFirst)
             .putBoolean("show_video_thumbnails", showThumbnails)
             .putBoolean("show_hidden_system_files", showHiddenSystemFiles)
             .apply()
@@ -1015,16 +1160,20 @@ private fun ProFileManagerApp() {
                                 IconButton(onClick = { viewMenuExpanded = true }, modifier = Modifier.size(40.dp)) {
                                     Icon(Icons.Default.ViewComfy, contentDescription = "View options", tint = Color.White)
                                 }
-                                DropdownMenu(expanded = viewMenuExpanded, onDismissRequest = { viewMenuExpanded = false }) {
-                                    listOf("Large icons", "Medium icons", "Small icons", "List", "Details").forEach { style ->
-                                        DropdownMenuItem(text = { Text(style) }, onClick = { viewStyle = style; gridMode = style.endsWith("icons"); viewMenuExpanded = false })
-                                    }
-                                    HorizontalDivider()
-                                    listOf("Name", "Type", "Size", "Modified").forEach { key ->
-                                        DropdownMenuItem(text = { Text((if (sortBy == key) "✓ " else "") + "Sort by " + key) }, onClick = { sortBy = key; viewMenuExpanded = false })
-                                    }
-                                    DropdownMenuItem(text = { Text(if (sortAscending) "Ascending ↑" else "Descending ↓") }, onClick = { sortAscending = !sortAscending; viewMenuExpanded = false })
-                                    DropdownMenuItem(text = { Text(if (showThumbnails) "Hide thumbnails" else "Show thumbnails") }, onClick = { showThumbnails = !showThumbnails; viewMenuExpanded = false })
+                                if (viewMenuExpanded) {
+                                    SortViewDialog(
+                                        sortBy = sortBy,
+                                        onSortByChange = { sortBy = it },
+                                        sortAscending = sortAscending,
+                                        onSortAscendingChange = { sortAscending = it },
+                                        foldersFirst = foldersFirst,
+                                        onFoldersFirstChange = { foldersFirst = it },
+                                        viewStyle = viewStyle,
+                                        onViewStyleChange = { style -> viewStyle = style; gridMode = style.endsWith("icons") },
+                                        showThumbnails = showThumbnails,
+                                        onShowThumbnailsChange = { showThumbnails = it },
+                                        onDismiss = { viewMenuExpanded = false }
+                                    )
                                 }
                             }
                             Box {
@@ -1212,32 +1361,117 @@ private fun ProFileManagerApp() {
             } else if (selectedTab == 2) {
                 ConverterCenter(Modifier.fillMaxSize().padding(padding), converterCategory)
             } else if (selectedTab == 1) {
-                LazyColumn(Modifier.fillMaxSize().padding(padding).padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                // File Console: transfer queue/history with a direction-aware
+                // header. The dual-pane browser itself lives on the browsing
+                // screen (landscape = USB + Phone side by side).
+                LazyColumn(Modifier.fillMaxSize().padding(padding).padding(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     item {
                         val activeJobs = history.filter { it.state in setOf("Queued", "Running", "Interrupted", "Finalizing", "DestinationVerified") }
                         val completedJobs = history.count { it.state == "Completed" }
                         val failedJobs = history.count { it.state in setOf("Failed", "Skipped") }
-                        Card(Modifier.fillMaxWidth()) {
-                            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                Text("File Console", style = MaterialTheme.typography.titleLarge)
-                                Text("${activeJobs.size} active • $completedJobs completed • $failedJobs failed / skipped", style = MaterialTheme.typography.bodySmall)
+                        ElevatedCard(
+                            Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(20.dp),
+                            colors = CardDefaults.elevatedCardColors(containerColor = MaterialTheme.colorScheme.surface),
+                            elevation = CardDefaults.elevatedCardElevation(defaultElevation = 3.dp)
+                        ) {
+                            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Surface(shape = RoundedCornerShape(14.dp), color = MaterialTheme.colorScheme.primaryContainer, modifier = Modifier.size(48.dp)) {
+                                        Box(contentAlignment = Alignment.Center) {
+                                            Icon(Icons.Default.SwapHoriz, null, tint = MaterialTheme.colorScheme.onPrimaryContainer, modifier = Modifier.size(27.dp))
+                                        }
+                                    }
+                                    Spacer(Modifier.width(12.dp))
+                                    Column(Modifier.weight(1f)) {
+                                        Text("File Console", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                                        Text(
+                                            if (activePane == Pane.SOURCE) "USB / SD \u2192 Phone" else "Phone \u2192 USB / SD",
+                                            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.SemiBold
+                                        )
+                                    }
+                                    if (activeJobs.isNotEmpty()) {
+                                        Surface(shape = RoundedCornerShape(percent = 50), color = MaterialTheme.colorScheme.primary) {
+                                            Text("${activeJobs.size} ACTIVE", color = Color.White, style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp))
+                                        }
+                                    }
+                                }
+                                // Source / destination chips; tapping one makes it the active pane.
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    FilterChip(
+                                        selected = activePane == Pane.SOURCE,
+                                        onClick = { activePane = Pane.SOURCE },
+                                        label = { Text(if (source.root != null) "USB / SD" else "USB / SD (not selected)") },
+                                        leadingIcon = { Icon(Icons.Default.Usb, null, modifier = Modifier.size(16.dp)) }
+                                    )
+                                    Icon(Icons.Default.SwapHoriz, null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(18.dp))
+                                    FilterChip(
+                                        selected = activePane == Pane.PHONE,
+                                        onClick = { activePane = Pane.PHONE },
+                                        label = { Text("Phone storage") },
+                                        leadingIcon = { Icon(Icons.Default.Smartphone, null, modifier = Modifier.size(16.dp)) }
+                                    )
+                                }
+                                if (clipboard.isNotEmpty()) {
+                                    Text(
+                                        "${clipboard.size} item(s) staged to ${if (cutMode) "move (cut)" else "copy"} \u2014 open a folder and paste.",
+                                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary
+                                    )
+                                }
+                                // Queue summary tiles.
+                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    listOf(
+                                        Triple("Active", activeJobs.size.toString(), MaterialTheme.colorScheme.primary),
+                                        Triple("Completed", completedJobs.toString(), Color(0xFF1E9E5A)),
+                                        Triple("Failed", failedJobs.toString(), MaterialTheme.colorScheme.error)
+                                    ).forEach { (label, value, color) ->
+                                        Surface(
+                                            Modifier.weight(1f),
+                                            shape = RoundedCornerShape(14.dp),
+                                            color = MaterialTheme.colorScheme.surfaceVariant
+                                        ) {
+                                            Column(Modifier.padding(vertical = 10.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                                                Text(value, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, color = color)
+                                                Text(label, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                            }
+                                        }
+                                    }
+                                }
                                 Text("Active data: ${formatBytes(activeJobs.sumOf { it.size })}", style = MaterialTheme.typography.labelMedium)
-                                Text(message, style = MaterialTheme.typography.bodySmall)
+                                Text(message, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
                         }
                     }
                     items(history, key = { it.id }) { job ->
-                        Card(Modifier.fillMaxWidth().clickable { details = job }) {
-                            Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                Row(verticalAlignment = Alignment.CenterVertically) { Text(job.fileName, Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis); AssistChip(onClick = { details = job }, label = { Text(job.state) }) }
+                        ElevatedCard(
+                            Modifier.fillMaxWidth().clickable { details = job },
+                            shape = RoundedCornerShape(16.dp),
+                            elevation = CardDefaults.elevatedCardElevation(defaultElevation = 1.dp)
+                        ) {
+                            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Row(verticalAlignment = Alignment.CenterVertically) { Text(job.fileName, Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.SemiBold); AssistChip(onClick = { details = job }, label = { Text(job.state) }) }
                                 LinearProgressIndicator(progress = { job.progress.coerceIn(0,100) / 100f }, modifier = Modifier.fillMaxWidth())
-                                Text("${job.progress}% • ${formatBytes(job.size)} • ${job.message}", style = MaterialTheme.typography.bodySmall)
+                                Text("${job.progress}% \u2022 ${formatBytes(job.size)} \u2022 ${job.message}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                 if (job.state == "Queued" || job.state == "Running") TextButton(onClick = { TransferQueue.cancel(context, job); history = TransferQueue.all(context) }) { Text("Cancel") }
                                 if (job.state in setOf("Failed","Interrupted","Cancelled","Skipped")) TextButton(onClick = { TransferQueue.retry(context, job); history = TransferQueue.all(context) }) { Text("Retry") }
                             }
                         }
                     }
-                    if (history.isEmpty()) item { Text("No transfers yet.") }
+                    if (history.isEmpty()) item {
+                        Card(
+                            Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(16.dp),
+                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)
+                        ) {
+                            Column(Modifier.fillMaxWidth().padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Icon(Icons.Default.SwapHoriz, null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(36.dp))
+                                Text("No transfers yet.", style = MaterialTheme.typography.titleSmall)
+                                Text("Copy or cut files between USB / SD and Phone storage and the jobs will appear here.",
+                                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                        }
+                    }
                 }
             } else if (homeScreen) {
                 val stats = remember { runCatching { StatFs(Environment.getExternalStorageDirectory().absolutePath) }.getOrNull() }
@@ -1272,7 +1506,7 @@ private fun ProFileManagerApp() {
                     Card(Modifier.fillMaxWidth().clickable { selectedTab = 8; homeScreen = false },
                         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)) {
                         Row(Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Folder3DIcon(size = 64.dp)
+                            ProFolderIcon(size = 64.dp, variant = ProFolderVariant.Exports)
                             Spacer(Modifier.width(14.dp))
                             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                                 Text("Exports", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
@@ -1331,7 +1565,7 @@ private fun ProFileManagerApp() {
                         else source.root?.let { scan(Pane.SOURCE, it, it, listOf(it)) }
                     }) {
                         Row(Modifier.fillMaxWidth().padding(18.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Icon(Icons.Default.Usb, null, tint = Color(0xFF2475E8), modifier = Modifier.size(34.dp))
+                            ProFolderIcon(size = 52.dp, variant = ProFolderVariant.Usb)
                             Spacer(Modifier.width(12.dp))
                             Column(Modifier.weight(1f)) {
                                 Text("USB / OTG Storage", style = MaterialTheme.typography.titleMedium)
@@ -1394,28 +1628,87 @@ private fun ProFileManagerApp() {
                         }
                     }
                     if (landscape) {
-                        Row(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            PaneBrowser("USB / SD", source, Pane.SOURCE, activePane == Pane.SOURCE, viewStyle, search, sortBy, sortAscending, showThumbnails, showHiddenSystemFiles, categoryFilter, favoritesOnly, favoriteUris,
-                                onActivate = { activePane = Pane.SOURCE }, onOpen = { navigatePage(Pane.SOURCE, it, source.root ?: it, source.stack + it) },
-                                onUp = { if (source.stack.size > 1) scan(Pane.SOURCE, source.stack[source.stack.lastIndex - 1], source.root!!, source.stack.dropLast(1)) },
-                                onCopy = { clipboard = it; clipboardRootUri = source.root?.uri; cutMode = false; message = "${it.size} item(s) copied" },
-                                onCut = { clipboard = it; clipboardRootUri = source.root?.uri; cutMode = true; message = "Cut selection staged for verified move." },
-                                onPreview = { preview = it }, onManage = { activePane = Pane.SOURCE; managePane = Pane.SOURCE; manageItem = it; renameText = it.name },
-                                onDeleteSelection = { requestDelete(it, Pane.SOURCE) }, pageIdentity = "landscape-source", pinnedUris = pinnedFolders.map { it.uri }.toSet(), onTogglePin = { togglePinFolder(it) }, modifier = Modifier.weight(1f))
-                            PaneBrowser("PHONE STORAGE", phone, Pane.PHONE, activePane == Pane.PHONE, viewStyle, search, sortBy, sortAscending, showThumbnails, showHiddenSystemFiles, categoryFilter, favoritesOnly, favoriteUris,
-                                onActivate = { activePane = Pane.PHONE }, onOpen = { navigatePage(Pane.PHONE, it, phone.root ?: it, phone.stack + it) },
-                                onUp = { if (phone.stack.size > 1) scan(Pane.PHONE, phone.stack[phone.stack.lastIndex - 1], phone.root!!, phone.stack.dropLast(1)) },
-                                onCopy = { clipboard = it; clipboardRootUri = phone.root?.uri; cutMode = false }, onCut = { clipboard = it; clipboardRootUri = phone.root?.uri; cutMode = true },
-                                onPreview = { preview = it }, onManage = { activePane = Pane.PHONE; managePane = Pane.PHONE; manageItem = it; renameText = it.name }, onDeleteSelection = { requestDelete(it, Pane.PHONE) }, pageIdentity = "landscape-phone", pinnedUris = pinnedFolders.map { it.uri }.toSet(), onTogglePin = { togglePinFolder(it) }, modifier = Modifier.weight(1f))
+                        // File Console direction bar (dual-pane landscape).
+                        Surface(
+                            Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp),
+                            shape = RoundedCornerShape(14.dp),
+                            color = MaterialTheme.colorScheme.surfaceVariant
+                        ) {
+                            Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 7.dp), verticalAlignment = Alignment.CenterVertically) {
+                                Icon(Icons.Default.SwapHoriz, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
+                                Spacer(Modifier.width(8.dp))
+                                Text("File Console", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                                Spacer(Modifier.width(10.dp))
+                                FilterChip(
+                                    selected = activePane == Pane.SOURCE,
+                                    onClick = { activePane = Pane.SOURCE },
+                                    label = { Text("USB / SD") },
+                                    leadingIcon = { Icon(Icons.Default.Usb, null, modifier = Modifier.size(15.dp)) }
+                                )
+                                Icon(Icons.Default.SwapHoriz, null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(horizontal = 4.dp).size(16.dp))
+                                FilterChip(
+                                    selected = activePane == Pane.PHONE,
+                                    onClick = { activePane = Pane.PHONE },
+                                    label = { Text("Phone") },
+                                    leadingIcon = { Icon(Icons.Default.Smartphone, null, modifier = Modifier.size(15.dp)) }
+                                )
+                                Spacer(Modifier.weight(1f))
+                                Text(
+                                    if (clipboard.isNotEmpty()) "${clipboard.size} staged to ${if (cutMode) "move" else "copy"}"
+                                    else if (activePane == Pane.SOURCE) "USB / SD \u2192 Phone" else "Phone \u2192 USB / SD",
+                                    style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.SemiBold
+                                )
+                            }
+                        }
+                        Row(Modifier.weight(1f).fillMaxWidth().padding(horizontal = 8.dp).padding(bottom = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            ConsolePaneCard(
+                                title = "USB / SD",
+                                subtitle = (source.stack.joinToString("  \u203a  ") { it.name ?: "Folder" }.ifBlank { "No drive selected yet" }) + "  \u2022  ${source.items.size} items",
+                                icon = Icons.Default.Usb,
+                                active = activePane == Pane.SOURCE,
+                                onActivate = { activePane = Pane.SOURCE },
+                                modifier = Modifier.weight(1f).fillMaxHeight()
+                            ) {
+                                PaneBrowser("USB / SD", source, Pane.SOURCE, activePane == Pane.SOURCE, viewStyle, search, sortBy, sortAscending, showThumbnails, showHiddenSystemFiles, categoryFilter, favoritesOnly, favoriteUris,
+                                    onActivate = { activePane = Pane.SOURCE }, onOpen = { navigatePage(Pane.SOURCE, it, source.root ?: it, source.stack + it) },
+                                    onUp = { if (source.stack.size > 1) scan(Pane.SOURCE, source.stack[source.stack.lastIndex - 1], source.root!!, source.stack.dropLast(1)) },
+                                    onCopy = { clipboard = it; clipboardRootUri = source.root?.uri; cutMode = false; message = "${it.size} item(s) copied" },
+                                    onCut = { clipboard = it; clipboardRootUri = source.root?.uri; cutMode = true; message = "Cut selection staged for verified move." },
+                                    onPreview = { preview = it }, onManage = { activePane = Pane.SOURCE; managePane = Pane.SOURCE; manageItem = it; renameText = it.name },
+                                    onDeleteSelection = { requestDelete(it, Pane.SOURCE) }, pageIdentity = "landscape-source", foldersFirst = foldersFirst, pinnedUris = pinnedFolders.map { it.uri }.toSet(), onTogglePin = { togglePinFolder(it) })
+                            }
+                            ConsolePaneCard(
+                                title = "PHONE STORAGE",
+                                subtitle = (phone.stack.joinToString("  \u203a  ") { it.name ?: "Folder" }.ifBlank { "Phone storage" }) + "  \u2022  ${phone.items.size} items",
+                                icon = Icons.Default.Smartphone,
+                                active = activePane == Pane.PHONE,
+                                onActivate = { activePane = Pane.PHONE },
+                                modifier = Modifier.weight(1f).fillMaxHeight()
+                            ) {
+                                PaneBrowser("PHONE STORAGE", phone, Pane.PHONE, activePane == Pane.PHONE, viewStyle, search, sortBy, sortAscending, showThumbnails, showHiddenSystemFiles, categoryFilter, favoritesOnly, favoriteUris,
+                                    onActivate = { activePane = Pane.PHONE }, onOpen = { navigatePage(Pane.PHONE, it, phone.root ?: it, phone.stack + it) },
+                                    onUp = { if (phone.stack.size > 1) scan(Pane.PHONE, phone.stack[phone.stack.lastIndex - 1], phone.root!!, phone.stack.dropLast(1)) },
+                                    onCopy = { clipboard = it; clipboardRootUri = phone.root?.uri; cutMode = false }, onCut = { clipboard = it; clipboardRootUri = phone.root?.uri; cutMode = true },
+                                    onPreview = { preview = it }, onManage = { activePane = Pane.PHONE; managePane = Pane.PHONE; manageItem = it; renameText = it.name }, onDeleteSelection = { requestDelete(it, Pane.PHONE) }, pageIdentity = "landscape-phone", foldersFirst = foldersFirst, pinnedUris = pinnedFolders.map { it.uri }.toSet(), onTogglePin = { togglePinFolder(it) })
+                            }
                         }
                     } else {
                         val pane = if (activePane == Pane.SOURCE) source else phone
-                        PaneBrowser(if (activePane == Pane.SOURCE) "USB / SD" else "PHONE STORAGE", pane, activePane, true, viewStyle, search, sortBy, sortAscending, showThumbnails, showHiddenSystemFiles, categoryFilter, favoritesOnly, favoriteUris,
-                            onActivate = {}, onOpen = { doc -> val p = if (activePane == Pane.SOURCE) source else phone; navigatePage(activePane, doc, p.root ?: doc, p.stack + doc) },
-                            onUp = { val p = if (activePane == Pane.SOURCE) source else phone; if (p.stack.size > 1) scan(activePane, p.stack[p.stack.lastIndex - 1], p.root!!, p.stack.dropLast(1)) },
-                            onCopy = { clipboard = it; clipboardRootUri = pane.root?.uri; cutMode = false; message = "${it.size} item(s) copied" },
-                            onCut = { clipboard = it; clipboardRootUri = pane.root?.uri; cutMode = true; message = "Cut selection staged for verified move." },
-                            onPreview = { preview = it }, onManage = { managePane = activePane; manageItem = it; renameText = it.name }, onDeleteSelection = { requestDelete(it, activePane) }, onRefresh = { val current = if (activePane == Pane.SOURCE) source else phone; current.stack.lastOrNull()?.let { scan(activePane, it, current.root ?: it, current.stack) } }, onMessage = { message = it }, pageIdentity = activeLayerLabel, pinnedUris = pinnedFolders.map { it.uri }.toSet(), onTogglePin = { togglePinFolder(it) }, modifier = Modifier.weight(1f))
+                        ConsolePaneCard(
+                            title = if (activePane == Pane.SOURCE) "USB / SD" else "PHONE STORAGE",
+                            subtitle = (pane.stack.joinToString("  \u203a  ") { it.name ?: "Folder" }.ifBlank { if (activePane == Pane.SOURCE) "No drive selected yet" else "Phone storage" }) + "  \u2022  ${pane.items.size} items",
+                            icon = if (activePane == Pane.SOURCE) Icons.Default.Usb else Icons.Default.Smartphone,
+                            active = true,
+                            onActivate = {},
+                            modifier = Modifier.weight(1f).fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp)
+                        ) {
+                            PaneBrowser(if (activePane == Pane.SOURCE) "USB / SD" else "PHONE STORAGE", pane, activePane, true, viewStyle, search, sortBy, sortAscending, showThumbnails, showHiddenSystemFiles, categoryFilter, favoritesOnly, favoriteUris,
+                                onActivate = {}, onOpen = { doc -> val p = if (activePane == Pane.SOURCE) source else phone; navigatePage(activePane, doc, p.root ?: doc, p.stack + doc) },
+                                onUp = { val p = if (activePane == Pane.SOURCE) source else phone; if (p.stack.size > 1) scan(activePane, p.stack[p.stack.lastIndex - 1], p.root!!, p.stack.dropLast(1)) },
+                                onCopy = { clipboard = it; clipboardRootUri = pane.root?.uri; cutMode = false; message = "${it.size} item(s) copied" },
+                                onCut = { clipboard = it; clipboardRootUri = pane.root?.uri; cutMode = true; message = "Cut selection staged for verified move." },
+                                onPreview = { preview = it }, onManage = { managePane = activePane; manageItem = it; renameText = it.name }, onDeleteSelection = { requestDelete(it, activePane) }, onRefresh = { val current = if (activePane == Pane.SOURCE) source else phone; current.stack.lastOrNull()?.let { scan(activePane, it, current.root ?: it, current.stack) } }, onMessage = { message = it }, pageIdentity = activeLayerLabel, foldersFirst = foldersFirst, pinnedUris = pinnedFolders.map { it.uri }.toSet(), onTogglePin = { togglePinFolder(it) })
+                        }
                     }
                     if (message.startsWith("Cannot") || message.contains("failed", true) || message.contains("denied", true)) Text(message, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp))
                 }
@@ -1442,11 +1735,14 @@ private fun ProFileManagerApp() {
                             if (!item.isDirectory && (mime.startsWith("image/") || mime.startsWith("video/"))) {
                                 MediaFileThumbnail(item.doc.uri, Modifier.fillMaxWidth().height(132.dp), mime)
                             } else {
-                                Surface(shape = MaterialTheme.shapes.extraLarge, color = MaterialTheme.colorScheme.primaryContainer, modifier = Modifier.size(76.dp)) {
-                                    Box(contentAlignment = Alignment.Center) {
-                                        val (detailIcon, _) = browserItemIcon(item)
-                                        Icon(detailIcon, null, tint = MaterialTheme.colorScheme.onPrimaryContainer, modifier = Modifier.size(42.dp))
-                                    }
+                                if (item.isDirectory) {
+                                    BrowserFolderGlyph(
+                                        item,
+                                        pinned = item.doc.uri.toString() in pinnedFolders.map { it.uri }.toSet(),
+                                        iconSize = 84.dp
+                                    )
+                                } else {
+                                    ProFileIcon(fileName = item.name, mimeType = item.mimeType ?: item.doc.type, size = 80.dp)
                                 }
                             }
                             Text(item.name, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis)
@@ -1483,7 +1779,7 @@ private fun ProFileManagerApp() {
                         TextButton(onClick = {
                             togglePinFolder(item)
                             manageItem = null
-                        }) { Text(if (item.doc.uri.toString() in pinnedFolders.map { it.uri }.toSet()) "Unpin" else "Pin") }
+                        }) { Text(if (item.doc.uri.toString() in pinnedFolders.map { it.uri }.toSet()) "Unpin" else "Pin to top") }
                     }
                     TextButton(onClick = {
                         val key = item.doc.uri.toString()
@@ -1654,7 +1950,7 @@ private fun PaneBrowser(
     onActivate: () -> Unit, onOpen: (DocumentFile) -> Unit, onUp: () -> Unit,
     onCopy: (List<Uri>) -> Unit, onCut: (List<Uri>) -> Unit, onPreview: (BrowserItem) -> Unit,
     onManage: (BrowserItem) -> Unit = {}, onDeleteSelection: (List<BrowserItem>) -> Unit = {}, onRefresh: () -> Unit = {}, onMessage: (String) -> Unit = {}, pageIdentity: String = "",
-    pinnedUris: Set<String> = emptySet(), onTogglePin: (BrowserItem) -> Unit = {}, modifier: Modifier = Modifier
+    foldersFirst: Boolean = true, pinnedUris: Set<String> = emptySet(), onTogglePin: (BrowserItem) -> Unit = {}, modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
     var selected by remember(which, pageIdentity, pane.stack.lastOrNull()?.uri?.toString()) { mutableStateOf(setOf<String>()) }
@@ -1662,7 +1958,7 @@ private fun PaneBrowser(
     var selectedMoreExpanded by remember { mutableStateOf(false) }
     var batchRenameOpen by remember { mutableStateOf(false) }
     BackHandler(enabled = active && selected.isNotEmpty()) { selected = emptySet(); anchorIndex = -1 }
-    val visible = remember(pane.items, search, categoryFilter, sortBy, sortAscending, favoritesOnly, favoriteUris, showHiddenSystemFiles) {
+    val visible = remember(pane.items, search, categoryFilter, sortBy, sortAscending, foldersFirst, pinnedUris, favoritesOnly, favoriteUris, showHiddenSystemFiles) {
         val filtered = pane.items.filter { item ->
             val mime = (item.mimeType ?: item.doc.type).orEmpty().lowercase()
             val matchesCategory = when (categoryFilter) {
@@ -1683,7 +1979,20 @@ private fun PaneBrowser(
             "Modified" -> compareBy<BrowserItem> { it.modified }.thenBy { it.name.lowercase() }
             else -> compareBy<BrowserItem> { it.name.lowercase() }
         }
-        filtered.sortedWith(if (sortAscending) comparator else comparator.reversed())
+        val directed = if (sortAscending) comparator else comparator.reversed()
+        // Pinned folders always come first in the browsing list itself, then
+        // (optionally) the remaining folders, then the chosen sort order.
+        // Descending reverses only the sort comparator, never the pinned /
+        // folders-first grouping, so a pinned folder can never sink.
+        filtered.sortedWith(Comparator { a, b ->
+            val aPinned = if (a.isDirectory && a.doc.uri.toString() in pinnedUris) 0 else 1
+            val bPinned = if (b.isDirectory && b.doc.uri.toString() in pinnedUris) 0 else 1
+            if (aPinned != bPinned) return@Comparator aPinned - bPinned
+            if (foldersFirst && a.isDirectory != b.isDirectory) {
+                return@Comparator if (a.isDirectory) -1 else 1
+            }
+            directed.compare(a, b)
+        })
     }
     val selectedItems = visible.filter { it.doc.uri.toString() in selected }
     val zipScope = rememberCoroutineScope()
@@ -1742,7 +2051,7 @@ private fun PaneBrowser(
                                     }.padding(vertical = 9.dp),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    Icon(Icons.Default.Folder, null, tint = Color(0xFF438BE8))
+                                    ProFolderIcon(size = 36.dp, variant = if (folder.uri.toString() in pinnedUris) ProFolderVariant.Pinned else ProFolderVariant.Normal)
                                     Spacer(Modifier.width(10.dp))
                                     Text(folder.name ?: "Folder", modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
                                     Icon(Icons.Default.ChevronRight, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -1857,12 +2166,17 @@ private fun PaneBrowser(
                             if (!item.isDirectory && showThumbnails && ((item.mimeType ?: item.doc.type)?.startsWith("video/") == true || (item.mimeType ?: item.doc.type)?.startsWith("image/") == true)) MediaFileThumbnail(item.doc.uri, Modifier.fillMaxSize(), (item.mimeType ?: item.doc.type).orEmpty())
                             else {
                                 if (item.isDirectory) {
-                                    BrowserFolderGlyph(item)
+                                    BrowserFolderGlyph(
+                                        item,
+                                        pinned = item.doc.uri.toString() in pinnedUris,
+                                        iconSize = when (viewStyle) { "Large icons" -> 88.dp; "Small icons" -> 48.dp; else -> 68.dp }
+                                    )
                                 } else {
-                                    val (itemIcon, iconTint) = browserItemIcon(item)
-                                    Box(Modifier.size(62.dp).background(iconTint.copy(alpha = 0.12f), MaterialTheme.shapes.large), contentAlignment = Alignment.Center) {
-                                        Icon(itemIcon, null, modifier = Modifier.size(38.dp), tint = iconTint)
-                                    }
+                                    ProFileIcon(
+                                        fileName = item.name,
+                                        mimeType = item.mimeType ?: item.doc.type,
+                                        size = when (viewStyle) { "Large icons" -> 84.dp; "Small icons" -> 46.dp; else -> 64.dp }
+                                    )
                                 }
                             }
                             if (item.isDirectory && item.doc.uri.toString() in pinnedUris) {
@@ -1919,12 +2233,9 @@ private fun PaneBrowser(
                         if (!item.isDirectory && showThumbnails && ((item.mimeType ?: item.doc.type)?.startsWith("video/") == true || (item.mimeType ?: item.doc.type)?.startsWith("image/") == true)) MediaFileThumbnail(item.doc.uri, Modifier.size(52.dp), (item.mimeType ?: item.doc.type).orEmpty())
                         else {
                             if (item.isDirectory) {
-                                BrowserFolderGlyph(item, compact = true)
+                                BrowserFolderGlyph(item, compact = true, pinned = item.doc.uri.toString() in pinnedUris)
                             } else {
-                                val (itemIcon, iconTint) = browserItemIcon(item)
-                                Box(Modifier.size(44.dp).background(iconTint.copy(alpha = 0.12f), MaterialTheme.shapes.medium), contentAlignment = Alignment.Center) {
-                                    Icon(itemIcon, null, tint = iconTint, modifier = Modifier.size(28.dp))
-                                }
+                                ProFileIcon(fileName = item.name, mimeType = item.mimeType ?: item.doc.type, size = 46.dp)
                             }
                         }
                         Spacer(Modifier.width(12.dp))
@@ -1989,6 +2300,16 @@ private fun PaneBrowser(
                     }
                     SelectionAction(Icons.Default.DriveFileRenameOutline, "Rename", actionPolicy.canManageSingleItem) {
                         selectedItems.singleOrNull()?.let(onManage)
+                    }
+                    if (selectedItems.size == 1 && selectedItems.single().isDirectory) {
+                        val pinTarget = selectedItems.single()
+                        SelectionAction(
+                            Icons.Default.PushPin,
+                            if (pinTarget.doc.uri.toString() in pinnedUris) "Unpin" else "Pin"
+                        ) {
+                            onTogglePin(pinTarget)
+                            selected = emptySet(); anchorIndex = -1
+                        }
                     }
                     Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
                         Column(Modifier.fillMaxWidth().clickable { selectedMoreExpanded = true }.padding(vertical = 7.dp),
@@ -2496,7 +2817,7 @@ private fun GlobalSearchDialog(
                                 Modifier.fillMaxWidth().clickable { onOpenFile(item) }.padding(vertical = 8.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Icon(Icons.Default.InsertDriveFile, null, tint = MaterialTheme.colorScheme.primary)
+                                ProFileIcon(fileName = item.name, mimeType = item.mimeType ?: item.doc.type, size = 42.dp)
                                 Spacer(Modifier.width(10.dp))
                                 Column(Modifier.weight(1f)) {
                                     Text(item.name, maxLines = 1, overflow = TextOverflow.Ellipsis)
