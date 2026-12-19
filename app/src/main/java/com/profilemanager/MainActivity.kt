@@ -1175,8 +1175,10 @@ private fun ProFileManagerApp() {
                 }
             } else if (homeScreen) {
                 val stats = remember { runCatching { StatFs(Environment.getExternalStorageDirectory().absolutePath) }.getOrNull() }
+                // Read capacity from one volume; /data free space is not interchangeable
+                // with shared-storage capacity and previously caused used > total displays.
                 val totalBytes = stats?.totalBytes ?: 0L
-                val availableBytes = stats?.availableBytes ?: freeBytes
+                val availableBytes = stats?.availableBytes?.coerceAtMost(totalBytes) ?: 0L
                 val usedBytes = (totalBytes - availableBytes).coerceAtLeast(0L)
                 Column(Modifier.fillMaxSize().padding(padding).then(pageSwipeModifier()).verticalScroll(rememberScrollState()).padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
                     if (layerShortcuts.isNotEmpty()) {
@@ -1205,20 +1207,20 @@ private fun ProFileManagerApp() {
                         homeScreen = false; categoryFilter = "All"; activePane = Pane.PHONE
                         layerShortcuts = layerShortcuts.map { if (it.label == activeLayerLabel) it.copy(pane = Pane.PHONE, isHome = false) else it }
                         if (phone.root == null) requestAllFilesAccess() else phone.root?.let { scan(Pane.PHONE, it, it, listOf(it)) }
-                    }, colors = CardDefaults.cardColors(containerColor = Color(0xFFEAF2FF))) {
+                    }, colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)) {
                         Column(Modifier.fillMaxWidth().padding(18.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Icon(Icons.Default.Smartphone, null, tint = Color(0xFF2475E8), modifier = Modifier.size(34.dp))
                                 Spacer(Modifier.width(12.dp))
                                 Column(Modifier.weight(1f)) {
-                                    Text("Internal Storage", style = MaterialTheme.typography.titleMedium)
-                                    Text("Phone storage", style = MaterialTheme.typography.bodySmall, color = Color.Gray)
+                                    Text("Internal Storage", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurface)
+                                    Text("Phone storage", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                 }
-                                Icon(Icons.Default.ChevronRight, null)
+                                Icon(Icons.Default.ChevronRight, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
                             if (totalBytes > 0L) {
                                 LinearProgressIndicator(progress = { (usedBytes.toFloat() / totalBytes.toFloat()).coerceIn(0f, 1f) }, modifier = Modifier.fillMaxWidth())
-                                Text("${formatBytes(usedBytes)} used • ${formatBytes(availableBytes)} free of ${formatBytes(totalBytes)}", style = MaterialTheme.typography.labelSmall)
+                                Text("${formatBytes(usedBytes)} used • ${formatBytes(availableBytes)} free of ${formatBytes(totalBytes)}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             } else Text("Tap to open phone files", style = MaterialTheme.typography.bodySmall)
                         }
                     }
@@ -1233,12 +1235,12 @@ private fun ProFileManagerApp() {
                             Spacer(Modifier.width(12.dp))
                             Column(Modifier.weight(1f)) {
                                 Text("USB / OTG Storage", style = MaterialTheme.typography.titleMedium)
-                                Text(if (source.root?.exists() == true) "Connected drive • Tap to browse" else "Connect USB OTG, then tap to select drive", style = MaterialTheme.typography.bodySmall, color = Color.Gray)
+                                Text(if (source.root?.exists() == true) "Connected drive • Tap to browse" else "Connect USB OTG, then tap to select drive", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
                             Icon(Icons.Default.ChevronRight, null)
                         }
                     }
-                    Text("USB access may require selecting the drive once using Android's folder picker.", style = MaterialTheme.typography.bodySmall, color = Color.Gray)
+                    Text("USB access may require selecting the drive once using Android's folder picker.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
 
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         ConverterShortcutCard("Image Converter", "JPEG • PNG • WEBP • Batch", Icons.Default.Image, Modifier.weight(1f)) {
