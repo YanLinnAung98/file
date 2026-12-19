@@ -73,6 +73,7 @@ import java.io.BufferedOutputStream
 import java.util.zip.ZipEntry
 import java.util.zip.ZipInputStream
 import java.util.zip.ZipOutputStream
+import kotlin.math.abs
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -474,6 +475,49 @@ private fun ProFileManagerApp() {
             else -> {
                 message = "Android 10 uses scoped storage. Choose an accessible folder once to browse it inside this app."
                 phonePicker.launch(null)
+            }
+        }
+    }
+
+    fun selectAdjacentPage(direction: Int) {
+        if (selectedTab != 0 || layerShortcuts.size < 2) return
+        val currentIndex = layerShortcuts.indexOfFirst { it.pane == activePane && it.label == activeLayerLabel }
+        if (currentIndex < 0) return
+        val nextIndex = (currentIndex + direction + layerShortcuts.size) % layerShortcuts.size
+        val next = layerShortcuts[nextIndex]
+        activePane = next.pane
+        activeLayerLabel = next.label
+        homeScreen = next.isHome
+        selectedTab = 0
+        categoryFilter = "All"
+        search = ""
+        searchExpanded = false
+        if (!next.isHome) scan(next.pane, next.folder, next.root, next.stack, next.label)
+    }
+
+    fun pageSwipeModifier(): Modifier = Modifier.pointerInput(layerShortcuts, activeLayerLabel, activePane, selectedTab, homeScreen) {
+        if (selectedTab == 0 && layerShortcuts.size > 1) {
+            awaitEachGesture {
+                awaitFirstDown(requireUnconsumed = false)
+                var totalX = 0f
+                var totalY = 0f
+                var tracking = true
+                while (tracking) {
+                    val event = awaitPointerEvent()
+                    val change = event.changes.firstOrNull()
+                    if (change == null) {
+                        tracking = false
+                    } else {
+                        val delta = change.positionChange()
+                        totalX += delta.x
+                        totalY += delta.y
+                        if (abs(totalX) > abs(totalY) * 1.2f && abs(totalX) > 18f) change.consume()
+                        tracking = change.pressed
+                    }
+                }
+                if (abs(totalX) > 90f && abs(totalX) > abs(totalY) * 1.25f) {
+                    selectAdjacentPage(if (totalX < 0f) 1 else -1)
+                }
             }
         }
     }
@@ -1072,7 +1116,7 @@ private fun ProFileManagerApp() {
                 val totalBytes = stats?.totalBytes ?: 0L
                 val availableBytes = stats?.availableBytes ?: freeBytes
                 val usedBytes = (totalBytes - availableBytes).coerceAtLeast(0L)
-                Column(Modifier.fillMaxSize().padding(padding).verticalScroll(rememberScrollState()).padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                Column(Modifier.fillMaxSize().padding(padding).then(pageSwipeModifier()).verticalScroll(rememberScrollState()).padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
                     if (layerShortcuts.isNotEmpty()) {
                         Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(top = 10.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                             layerShortcuts.forEach { page ->
@@ -1152,7 +1196,7 @@ private fun ProFileManagerApp() {
                     }
                 }
             } else {
-                Column(Modifier.fillMaxSize().padding(padding), verticalArrangement = Arrangement.spacedBy(0.dp)) {
+                Column(Modifier.fillMaxSize().padding(padding).then(pageSwipeModifier()), verticalArrangement = Arrangement.spacedBy(0.dp)) {
                             if (activePane == Pane.PHONE && phone.root == null) {
                         Card(Modifier.fillMaxWidth()) {
                             Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
