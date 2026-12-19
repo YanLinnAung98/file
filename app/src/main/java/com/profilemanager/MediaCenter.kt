@@ -60,6 +60,8 @@ import java.util.zip.ZipInputStream
 
 private enum class MediaKind { VIDEO, AUDIO, IMAGE, PDF, TEXT, ARCHIVE, OTHER }
 
+private data class AudioTrackMetadata(val title: String?, val artist: String?, val album: String?, val artwork: Bitmap?)
+
 private fun mediaKind(name: String, mime: String?): MediaKind {
     val ext = name.substringAfterLast('.', "").lowercase()
     return when {
@@ -115,6 +117,9 @@ internal fun MediaCenter(uri: android.net.Uri, fileName: String, fileSize: Long,
     var repeatMode by remember(uri) { mutableIntStateOf(mediaSettings.getInt("repeat_mode", androidx.media3.common.Player.REPEAT_MODE_OFF).coerceIn(androidx.media3.common.Player.REPEAT_MODE_OFF, androidx.media3.common.Player.REPEAT_MODE_ONE)) }
     var audioIsPlaying by remember(uri) { mutableStateOf(false) }
     var audioTitle by remember(uri) { mutableStateOf(fileName.substringBeforeLast(".")) }
+    var audioArtist by remember(uri) { mutableStateOf("Local audio") }
+    var audioAlbum by remember(uri) { mutableStateOf("") }
+    var currentAudioUri by remember(uri) { mutableStateOf(uri) }
     val audioManager = remember(context) { context.getSystemService(Context.AUDIO_SERVICE) as AudioManager }
     val activity = remember(context) { context.findActivity() }
     var brightness by remember(uri) { mutableFloatStateOf(activity?.window?.attributes?.screenBrightness?.takeIf { it >= 0f } ?: 0.5f) }
@@ -217,30 +222,40 @@ internal fun MediaCenter(uri: android.net.Uri, fileName: String, fileSize: Long,
                 audioDuration = (player?.duration ?: 0L).coerceAtLeast(0L)
                 audioPosition = (player?.currentPosition ?: 0L).coerceAtLeast(0L)
                 audioIsPlaying = player?.isPlaying == true
+                currentAudioUri = player?.currentMediaItem?.localConfiguration?.uri ?: uri
                 audioTitle = player?.currentMediaItem?.mediaMetadata?.title?.toString()?.takeIf { it.isNotBlank() } ?: fileName.substringBeforeLast(".")
                 kotlinx.coroutines.delay(500)
             }
         }
     }
 
-    // Read embedded album artwork off the main thread; keep playback fully local/offline.
-    val audioArtwork by produceState<Bitmap?>(initialValue = null, uri, kind) {
+    // Read each active track's embedded metadata and artwork off the main thread.
+    val trackMetadata by produceState<AudioTrackMetadata?>(null, currentAudioUri, kind) {
         value = if (kind != MediaKind.AUDIO) null else withContext(Dispatchers.IO) {
             runCatching {
                 val retriever = MediaMetadataRetriever()
                 try {
-                    retriever.setDataSource(context, uri)
-                    retriever.embeddedPicture?.let { bytes ->
-                        BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
-                    }
+                    retriever.setDataSource(context, currentAudioUri)
+                    val title = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_TITLE)
+                    val artist = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ARTIST)
+                        ?: retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ALBUMARTIST)
+                    val album = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ALBUM)
+                    val artwork = retriever.embeddedPicture?.let { bytes -> BitmapFactory.decodeByteArray(bytes, 0, bytes.size) }
+                    AudioTrackMetadata(title, artist, album, artwork)
                 } finally {
                     retriever.release()
                 }
             }.getOrNull()
         }
     }
-    DisposableEffect(audioArtwork) {
-        val artwork = audioArtwork
+    LaunchedEffect(trackMetadata, currentAudioUri) {
+        val metadata = trackMetadata
+        audioArtist = metadata?.artist?.takeIf { it.isNotBlank() } ?: "Local audio"
+        audioAlbum = metadata?.album.orEmpty()
+        metadata?.title?.takeIf { it.isNotBlank() }?.let { audioTitle = it }
+    }
+    DisposableEffect(trackMetadata) {
+        val artwork = trackMetadata?.artwork
         onDispose { if (artwork != null && !artwork.isRecycled) artwork.recycle() }
     }
 
@@ -430,9 +445,9 @@ internal fun MediaCenter(uri: android.net.Uri, fileName: String, fileSize: Long,
                                 shape = MaterialTheme.shapes.extraLarge,
                                 color = Color(0xFF17243A)
                             ) {
-                                if (audioArtwork != null && !audioArtwork!!.isRecycled) {
+                                if (trackMetadata?.artwork != null && !trackMetadata!!.artwork!!.isRecycled) {
                                     Image(
-                                        bitmap = audioArtwork!!.asImageBitmap(),
+                                        bitmap = trackMetadata!!.artwork!!.asImageBitmap(),
                                         contentDescription = "Album artwork",
                                         contentScale = ContentScale.Crop,
                                         modifier = Modifier.fillMaxSize()
@@ -447,10 +462,10 @@ internal fun MediaCenter(uri: android.net.Uri, fileName: String, fileSize: Long,
                             Spacer(Modifier.height(20.dp))
                             Text(audioTitle, color = Color.White, modifier = Modifier.align(Alignment.CenterHorizontally).padding(horizontal = 20.dp), maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleLarge)
                             Text(
-                                player?.currentMediaItem?.mediaMetadata?.artist?.toString()?.takeIf { it.isNotBlank() } ?: "Local audio",
+                                audioArtist,
                                 color = Color.LightGray, modifier = Modifier.align(Alignment.CenterHorizontally), style = MaterialTheme.typography.bodySmall
                             )
-                            Spacer(Modifier.height(18.dp))
+                            if (audioAlbum.isNotBlank()) {\n                                Text(audioAlbum, color = Color(0xFF9CA3AF), modifier = Modifier.align(Alignment.CenterHorizontally).padding(top = 3.dp), maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelSmall)\n                            }\n                            Spacer(Modifier.height(18.dp))
                             Slider(
                                 value = if (audioDuration > 0L) audioPosition.coerceAtMost(audioDuration).toFloat() else 0f,
                                 onValueChange = { audioPosition = it.toLong() },
