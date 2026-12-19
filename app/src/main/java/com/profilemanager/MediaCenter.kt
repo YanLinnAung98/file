@@ -64,6 +64,26 @@ private enum class MediaKind { VIDEO, AUDIO, IMAGE, PDF, TEXT, ARCHIVE, OTHER }
 
 private data class AudioTrackMetadata(val title: String?, val artist: String?, val album: String?, val artwork: Bitmap?, val artworkBytes: ByteArray?)
 
+private fun decodeAlbumArtwork(bytes: ByteArray): Bitmap? {
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+    if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+
+    var sampleSize = 1
+    while (bounds.outWidth / sampleSize > 512 || bounds.outHeight / sampleSize > 512) {
+        sampleSize *= 2
+    }
+    return BitmapFactory.decodeByteArray(
+        bytes,
+        0,
+        bytes.size,
+        BitmapFactory.Options().apply {
+            inSampleSize = sampleSize
+            inPreferredConfig = Bitmap.Config.RGB_565
+        }
+    )
+}
+
 private fun mediaKind(name: String, mime: String?): MediaKind {
     val ext = name.substringAfterLast('.', "").lowercase()
     return when {
@@ -249,19 +269,10 @@ internal fun MediaCenter(uri: android.net.Uri, fileName: String, fileSize: Long,
                         ?: retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ALBUMARTIST)
                     val album = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ALBUM)
                     val artworkBytes = retriever.embeddedPicture?.let { bytes ->
-                        val decoded = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+                        val decoded = decodeAlbumArtwork(bytes)
                         if (decoded == null) null else {
-                            val maxSide = 512
-                            val scale = minOf(1f, maxSide.toFloat() / maxOf(decoded.width, decoded.height).coerceAtLeast(1))
-                            val scaled = if (scale < 1f) Bitmap.createScaledBitmap(
-                                decoded,
-                                (decoded.width * scale).toInt().coerceAtLeast(1),
-                                (decoded.height * scale).toInt().coerceAtLeast(1),
-                                true
-                            ) else decoded
                             val output = java.io.ByteArrayOutputStream()
-                            scaled.compress(Bitmap.CompressFormat.JPEG, 85, output)
-                            if (scaled !== decoded) scaled.recycle()
+                            decoded.compress(Bitmap.CompressFormat.JPEG, 85, output)
                             decoded.recycle()
                             output.toByteArray()
                         }
