@@ -119,7 +119,12 @@ class DurableTransferWorker(
                 }
                 return@withContext Result.success()
             }
-            if (existingFinal != null) {
+            // Replace only when the user explicitly chose it for this job
+            // and the clash is a file (never a folder). The old file stays
+            // untouched until the verified .part is ready to finalize.
+            val replaceExisting = existingFinal != null && !existingFinal.isDirectory &&
+                job.conflictPolicy == "replace" && !recoveringVerifiedDestination
+            if (existingFinal != null && !replaceExisting) {
                 if (recoveringFinalizing && filesMatch(applicationContext, source, existingFinal.uri, job.size)) {
                     if (!TransferQueue.saveUnlessCancelled(applicationContext, job.copy(
                             state = "DestinationVerified", progress = 99,
@@ -156,11 +161,24 @@ class DurableTransferWorker(
                 return@withContext Result.success()
             }
 
-            val available = StatFs(android.os.Environment.getDataDirectory().absolutePath).availableBytes
+            // Free-space check on the DESTINATION volume. The old code
+            // always measured internal storage, so copying a large file
+            // TO a stick could fail with a bogus "not enough internal
+            // storage". Unknown capacity (some SAF providers) skips the
+            // guess; the write itself then fails safely via the .part file.
+            val destinationVolumeKey = ExternalVolumes.volumeKeyOfUri(destinationUri)
+            val available: Long? = when {
+                destinationVolumeKey == null || destinationVolumeKey.equals("primary", true) ->
+                    runCatching { StatFs(android.os.Environment.getDataDirectory().absolutePath).availableBytes }.getOrNull()
+                else -> runCatching {
+                    val mount = File("/storage/$destinationVolumeKey")
+                    if (mount.isDirectory) StatFs(mount.absolutePath).availableBytes else null
+                }.getOrNull()
+            }
             val reserve = 128L * 1024L * 1024L
             val requiredWithReserve = if (job.size > Long.MAX_VALUE - reserve) Long.MAX_VALUE else job.size + reserve
-            if (job.size > 0L && (available <= reserve || job.size > available - reserve)) {
-                if (!TransferQueue.saveUnlessCancelled(applicationContext, job.copy(state = "Failed", message = "Not enough internal storage. Need about ${formatBytes(requiredWithReserve)}; available ${formatBytes(available)}"), id.toString())) {
+            if (available != null && job.size > 0L && (available <= reserve || job.size > available - reserve)) {
+                if (!TransferQueue.saveUnlessCancelled(applicationContext, job.copy(state = "Failed", message = "Not enough space on the destination drive. Need about ${formatBytes(requiredWithReserve)}; available ${formatBytes(available)}. Source file was not touched."), id.toString())) {
                     throw IllegalStateException("Could not persist insufficient-storage state")
                 }
                 return@withContext Result.success()
@@ -270,10 +288,25 @@ class DurableTransferWorker(
                     }
                     throw IllegalStateException("Could not persist finalizing state")
                 }
-                if (destination.findFile(job.fileName) != null) {
+                val appearedFinal = destination.findFile(job.fileName)
+                if (appearedFinal != null && !replaceExisting) {
                     throw IllegalStateException("Destination name appeared during copy; refusing to overwrite")
                 }
-                if (!temp.renameTo(job.fileName)) {
+                if (appearedFinal != null && replaceExisting) {
+                    // Verified .part is ready. Park the old file under a
+                    // backup name, move the new file in, then delete the
+                    // backup; any failure restores the old file's name.
+                    val backupName = ".profilemanager-backup-${job.id}.part"
+                    destination.findFile(backupName)?.delete()
+                    if (!appearedFinal.renameTo(backupName)) {
+                        throw IllegalStateException("Could not set aside the existing file; it was left untouched")
+                    }
+                    if (!temp.renameTo(job.fileName)) {
+                        runCatching { destination.findFile(backupName)?.renameTo(job.fileName) }
+                        throw IllegalStateException("Storage provider cannot finalize the temporary file; existing file restored")
+                    }
+                    runCatching { destination.findFile(backupName)?.delete() }
+                } else if (!temp.renameTo(job.fileName)) {
                     throw IllegalStateException("Storage provider cannot finalize the temporary file")
                 }
                 if (!TransferQueue.saveUnlessCancelled(applicationContext, job.copy(
@@ -316,8 +349,20 @@ class DurableTransferWorker(
             )
             throw cancelled
         } catch (error: Exception) {
-            val message = error.message ?: "Transfer failed"
-            if (runAttemptCount < 2 && !message.contains("not enough internal storage", true)) {
+            // Unplug mid-copy surfaces as assorted IO errors. Name it
+            // clearly: partial data only ever lived in the hidden .part
+            // file (deleted above where reachable), the destination never
+            // shows a half file as complete, and the source is untouched.
+            val rawMessage = error.message ?: "Transfer failed"
+            val driveGone = error is java.io.IOException &&
+                listOf("no such file", "not exist", "unavailable", "input/output", "broken pipe", "transport endpoint")
+                    .any { rawMessage.contains(it, ignoreCase = true) }
+            val message = if (driveGone) {
+                "Drive disconnected during transfer. The incomplete copy was discarded and the source file was not touched. " +
+                    "Reconnect the stick, then tap Retry in File Console. • " +
+                    "Drive ပြတ်သွားပါသည်။ မပြီးသေးတဲ့ copy ကို ပယ်လိုက်ပြီး မူရင်း file ကို မထိပါ။ Stick ပြန်ထိုးပြီး Retry နှိပ်ပါ။"
+            } else rawMessage
+            if (runAttemptCount < 2 && !message.contains("not enough space", true)) {
                 val currentState = TransferQueue.get(applicationContext, jobId)?.state
                 val retryState = when {
                     recoveringVerifiedDestination -> "DestinationVerified"
@@ -355,8 +400,16 @@ class DurableTransferWorker(
         recoveringFinalizing: Boolean, recoveringVerifiedDestination: Boolean
     ): Result {
         val canonicalRoot = root.canonicalFile
-        if (!canonicalRoot.isDirectory || canonicalRoot != android.os.Environment.getExternalStorageDirectory().canonicalFile) {
-            throw IllegalStateException("Internal destination must be the shared-storage root")
+        // Destination root must be phone shared storage or a removable
+        // volume mount (/storage/<uuid>). Anything else is refused, and
+        // every segment below is canonical-checked to stay inside it.
+        val internalRoot = android.os.Environment.getExternalStorageDirectory().canonicalFile
+        val removableRoot = canonicalRoot.parentFile?.name == "storage" &&
+            canonicalRoot.name.isNotBlank() &&
+            !canonicalRoot.name.equals("emulated", true) &&
+            !canonicalRoot.name.equals("self", true)
+        if (!canonicalRoot.isDirectory || (canonicalRoot != internalRoot && !removableRoot)) {
+            throw IllegalStateException("Destination must be phone storage or a USB/SD drive root")
         }
         var destination = canonicalRoot
         for (segment in job.destinationPath) {
@@ -375,7 +428,7 @@ class DurableTransferWorker(
             }
             destination = child
         }
-        if (!destination.isDirectory || isProtectedAndroidPath(destination)) throw IllegalStateException("Internal destination folder is unavailable or restricted")
+        if (!destination.isDirectory || isProtectedAndroidPath(destination)) throw IllegalStateException("Destination folder is unavailable or restricted (drive may have been removed)")
         val finalFile = File(destination, job.fileName)
         if (finalFile.canonicalFile.parentFile != destination || job.fileName.isBlank() || job.fileName == "." ||
             job.fileName == ".." || job.fileName.contains("/") || job.fileName.contains(92.toChar())) {
@@ -391,7 +444,9 @@ class DurableTransferWorker(
             if (!TransferQueue.saveUnlessCancelled(applicationContext, job.copy(state="Completed", progress=100, message=msg), id.toString())) throw IllegalStateException("Could not persist recovered completion")
             return Result.success()
         }
-        if (finalFile.exists()) {
+        val replaceExistingFile = finalFile.isFile && job.conflictPolicy == "replace" &&
+            !recoveringVerifiedDestination
+        if (finalFile.exists() && !replaceExistingFile) {
             if (recoveringFinalizing && finalFile.isFile && filesMatchUris(applicationContext, source, Uri.fromFile(finalFile), job.size)) {
                 if (!TransferQueue.saveUnlessCancelled(applicationContext, job.copy(state="DestinationVerified", progress=99, message="Recovered verified destination; finalizing"), id.toString())) throw IllegalStateException("Could not persist recovered verification")
                 val removed = if (job.moveAfterCopy) deleteSourceUri(applicationContext, source) else false
@@ -416,7 +471,7 @@ class DurableTransferWorker(
         val available = StatFs(destination.absolutePath).availableBytes
         val reserve = 128L * 1024L * 1024L
         if (job.size > 0L && (available <= reserve || job.size > available - reserve)) {
-            if (!TransferQueue.saveUnlessCancelled(applicationContext, job.copy(state="Failed", message="Not enough internal storage"), id.toString())) throw IllegalStateException("Could not persist insufficient-storage state")
+            if (!TransferQueue.saveUnlessCancelled(applicationContext, job.copy(state="Failed", message="Not enough space on the destination drive. Source file was not touched."), id.toString())) throw IllegalStateException("Could not persist insufficient-storage state")
             return Result.success()
         }
 
@@ -495,8 +550,24 @@ class DurableTransferWorker(
                 if (latest?.state == "Cancelled" || latest?.workerId != id.toString()) throw JobCancelledException()
                 throw IllegalStateException("Could not persist internal transfer finalizing state")
             }
-            if (finalFile.exists()) throw IllegalStateException("Destination name appeared during copy; refusing to overwrite")
-            runCatching { Files.move(temp.toPath(), finalFile.toPath()) }.getOrElse { throw IllegalStateException("Could not finalize internal-storage file without overwriting an existing name", it) }
+            if (finalFile.exists() && !replaceExistingFile) throw IllegalStateException("Destination name appeared during copy; refusing to overwrite")
+            if (finalFile.exists() && replaceExistingFile) {
+                // Same backup dance as the SAF path: old file is parked,
+                // verified .part moves in, backup is deleted; failure
+                // restores the old file.
+                val backup = File(destination, ".profilemanager-backup-${job.id}.part")
+                if (backup.exists()) backup.delete()
+                Files.move(finalFile.toPath(), backup.toPath())
+                try {
+                    Files.move(temp.toPath(), finalFile.toPath())
+                } catch (moveError: Exception) {
+                    runCatching { Files.move(backup.toPath(), finalFile.toPath()) }
+                    throw IllegalStateException("Could not finalize replacement file; existing file restored", moveError)
+                }
+                runCatching { backup.delete() }
+            } else {
+                runCatching { Files.move(temp.toPath(), finalFile.toPath()) }.getOrElse { throw IllegalStateException("Could not finalize destination file without overwriting an existing name", it) }
+            }
             if (!TransferQueue.saveUnlessCancelled(applicationContext, job.copy(state="DestinationVerified", progress=99, message=if (verifiedCopy) "Destination renamed and SHA-256 verified; finalizing" else "Destination renamed (fast mode, size checked); finalizing"), id.toString())) throw IllegalStateException("Could not persist verified destination state")
             val removed = if (job.moveAfterCopy) deleteSourceUri(applicationContext, source) else false
             // moveAfterCopy always took the verified path above, so the

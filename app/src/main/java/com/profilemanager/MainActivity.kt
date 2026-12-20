@@ -20,6 +20,14 @@ import android.content.Intent
 import android.content.ClipData
 import android.provider.Settings
 import android.widget.MediaController
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.IntentFilter
+import android.os.storage.StorageManager
+import android.os.storage.StorageVolume
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -289,6 +297,7 @@ private fun ConsolePaneCard(
     active: Boolean,
     onActivate: () -> Unit,
     modifier: Modifier = Modifier,
+    onEject: (() -> Unit)? = null,
     content: @Composable () -> Unit
 ) {
     Surface(
@@ -315,6 +324,16 @@ private fun ConsolePaneCard(
                     Text(title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     Text(subtitle, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
+                if (onEject != null) {
+                    IconButton(onClick = onEject, modifier = Modifier.size(36.dp)) {
+                        Icon(
+                            Icons.Default.Eject,
+                            contentDescription = "Safe eject / လုံခြုံစွာ ထုတ်ရန်",
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                }
                 if (active) {
                     Surface(shape = RoundedCornerShape(percent = 50), color = MaterialTheme.colorScheme.primary) {
                         Text("ACTIVE", color = Color.White, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold,
@@ -337,6 +356,8 @@ private data class DrawerEntry(
     val icon: ImageVector,
     val selected: Boolean,
     val badge: String? = null,
+    /** Safe-eject action shown at the trailing edge (USB/SD entries only). */
+    val onEject: (() -> Unit)? = null,
     val onClick: () -> Unit
 )
 
@@ -355,9 +376,23 @@ private fun DrawerSection(title: String, entries: List<DrawerEntry>) {
         NavigationDrawerItem(
             icon = { Icon(entry.icon, contentDescription = null) },
             label = { Text(entry.label, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-            badge = if (badgeText != null) {
-                { Badge { Text(badgeText) } }
-            } else null,
+            badge = when {
+                entry.onEject != null -> {
+                    {
+                        IconButton(onClick = entry.onEject, modifier = Modifier.size(36.dp)) {
+                            Icon(
+                                Icons.Default.Eject,
+                                contentDescription = "Safe eject / လုံခြုံစွာ ထုတ်ရန်",
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                    }
+                }
+                badgeText != null -> {
+                    { Badge { Text(badgeText) } }
+                }
+                else -> null
+            },
             selected = entry.selected,
             onClick = entry.onClick,
             shape = RoundedCornerShape(12.dp),
@@ -428,6 +463,17 @@ private fun ProFileManagerApp() {
     var themeMode by remember { mutableStateOf("System") }
     var accentName by remember { mutableStateOf("Ocean Blue") }
     var confirmBeforeDelete by remember { mutableStateOf(true) }
+    // Live removable volumes (USB OTG / SD) reported by Android itself.
+    var externalVolumes by remember { mutableStateOf<List<ExternalVolumeInfo>>(emptyList()) }
+    var volumeRefreshInFlight by remember { mutableStateOf(false) }
+    var pendingVolumeUuid by remember { mutableStateOf<String?>(null) }
+    // Volumes the user asked to eject: never auto-reattach these while they
+    // are still mounted, or Safe Eject preparation would undo itself.
+    var ejectPreparedKeys by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var ejectVolume by remember { mutableStateOf<ExternalVolumeInfo?>(null) }
+    // Paste conflict prompt: destination pane + same-name files found there.
+    var pasteConflictPane by remember { mutableStateOf<Pane?>(null) }
+    var pasteConflictNames by remember { mutableStateOf<List<String>>(emptyList()) }
 
     fun updatePane(which: Pane, value: PaneState) {
         if (which == Pane.SOURCE) source = value else phone = value
@@ -622,13 +668,58 @@ private fun ProFileManagerApp() {
     }
 
     val sourcePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
-        if (uri != null) runCatching {
-            context.contentResolver.takePersistableUriPermission(uri, android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION or android.content.Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
-            context.getSharedPreferences("file_manager_settings", android.content.Context.MODE_PRIVATE).edit().putString("source_tree_uri", uri.toString()).apply()
+        if (uri == null) {
+            // Picker cancelled: keep any previous state, never loop dialogs.
+            pendingVolumeUuid = null
+            message = "USB/SD access not allowed yet. Tap the drive again when ready. • " +
+                "ခွင့်ပြုချက် မပေးရသေးပါ။ အဆင်သင့်ဖြစ်မှ drive ကို ပြန်နှိပ်ပါ။"
+        } else runCatching {
+            val pickedVolume = ExternalVolumes.volumeKeyOfUri(uri)
+            val expected = pendingVolumeUuid
+            pendingVolumeUuid = null
+            require(!pickedVolume.equals("primary", ignoreCase = true)) {
+                "That is Phone Storage, not the USB/SD drive. Tap the USB drive and choose its top folder, then Allow. • " +
+                    "ဒါက ဖုန်း Storage ဖြစ်နေပါတယ်။ USB drive ရဲ့ အပေါ်ဆုံး folder ကို ရွေးပြီး Allow နှိပ်ပါ။"
+            }
+            require(expected == null || pickedVolume.equals(expected, ignoreCase = true)) {
+                "That folder is on a different drive. Tap the USB drive shown in the app and choose its top folder, then Allow. • " +
+                    "တခြား drive က folder ဖြစ်နေပါတယ်။ App မှာပြတဲ့ USB drive ကို နှိပ်ပြီး အပေါ်ဆုံး folder ကို ရွေးပါ။"
+            }
+            val prefs = context.getSharedPreferences("file_manager_settings", android.content.Context.MODE_PRIVATE)
+            val previous = prefs.getString("source_tree_uri", null)
+            // Persist read+write so the next plug-in opens directly. Some
+            // providers offer read-only grants; that must not lose the pick.
+            val persisted = runCatching {
+                context.contentResolver.takePersistableUriPermission(
+                    uri,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                )
+                true
+            }.getOrDefault(false)
+            if (persisted) {
+                prefs.edit().putString("source_tree_uri", uri.toString()).apply()
+                // Release the replaced grant so persisted permissions do not pile up.
+                if (previous != null && previous != uri.toString()) {
+                    runCatching {
+                        context.contentResolver.releasePersistableUriPermission(
+                            Uri.parse(previous),
+                            Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                        )
+                    }
+                }
+            }
             val root = DocumentFile.fromTreeUri(context, uri) ?: error("Cannot open source folder")
+            ejectPreparedKeys = ejectPreparedKeys - (pickedVolume?.lowercase() ?: "")
             scan(Pane.SOURCE, root, root, listOf(root))
             activePane = Pane.SOURCE
-        }.onFailure { message = "Source permission failed: ${it.message}" }
+            homeScreen = false
+            selectedTab = 0
+            message = if (persisted) {
+                "USB/SD drive connected. Next time it will open directly. • ချိတ်ဆက်ပြီးပါပြီ။ နောက်တစ်ခါ တန်းပွင့်ပါမယ်။"
+            } else {
+                "USB/SD drive opened for this session (Android did not offer a lasting grant). • ဒီတစ်ခါ ဖွင့်ထားပါသည်။"
+            }
+        }.onFailure { message = it.message ?: "Source permission failed" }
     }
     val allFilesAccessLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && Environment.isExternalStorageManager()) {
@@ -812,6 +903,182 @@ private fun ProFileManagerApp() {
         scan(pane, folder, root, stack)
     }
 
+    // ---- Removable volumes (USB OTG / SD): detection, open, safe eject ----
+
+    fun sourceVolumeKey(): String? = source.root?.uri?.let { ExternalVolumes.volumeKeyOfUri(it) }
+
+    fun clearSourceForVolume(volume: ExternalVolumeInfo) {
+        if (source.root?.uri?.let { ExternalVolumes.isUriOnVolume(it, volume) } == true) {
+            source = PaneState()
+            sourceScanToken++
+        }
+        if (clipboardRootUri?.let { ExternalVolumes.isUriOnVolume(it, volume) } == true) {
+            clipboard = emptyList()
+            clipboardRootUri = null
+            cutMode = false
+        }
+        if (preview?.doc?.uri?.let { ExternalVolumes.isUriOnVolume(it, volume) } == true) {
+            preview = null
+            previewQueue = emptyList()
+        }
+    }
+
+    /**
+     * Re-read Android's mounted-volume list and reconcile the USB pane:
+     * a plugged stick attaches by itself when access is already available
+     * (All-files access or a persisted SAF grant); an unplugged/ejected
+     * stick clears its pane with a friendly message instead of stale
+     * listings or crashes. Never navigates the user anywhere.
+     */
+    fun refreshExternalVolumes() {
+        if (volumeRefreshInFlight) return
+        volumeRefreshInFlight = true
+        scope.launch {
+            try {
+                val volumes = withContext(Dispatchers.IO) { ExternalVolumes.list(context) }
+                externalVolumes = volumes
+                // Forget eject preparations for volumes that are truly gone,
+                // so plugging the same stick back in attaches it again.
+                ejectPreparedKeys = ejectPreparedKeys.filter { key ->
+                    volumes.any { it.key == key }
+                }.toSet()
+                val attachedKey = sourceVolumeKey()
+                if (attachedKey != null && !attachedKey.equals("primary", true) &&
+                    volumes.none { it.uuid?.equals(attachedKey, true) == true }
+                ) {
+                    val gone = ExternalVolumeInfo(
+                        uuid = attachedKey, description = "USB / SD", path = null,
+                        totalBytes = 0L, freeBytes = 0L, state = Environment.MEDIA_UNMOUNTED,
+                        isRemovable = true
+                    )
+                    clearSourceForVolume(gone)
+                    message = "USB/SD drive removed. Copy jobs that were running are kept in File Console for retry. • " +
+                        "USB/SD drive ဖြုတ်လိုက်ပါပြီ။ လုပ်လက်စ copy များကို File Console မှာ ပြန်လုပ်နိုင်ပါသည်။"
+                    return@launch
+                }
+                if (source.root == null) {
+                    val volume = volumes.firstOrNull {
+                        it.mounted && it.key !in ejectPreparedKeys
+                    } ?: return@launch
+                    val persisted = ExternalVolumes.persistedTreeUri(context, volume)
+                    val direct = if (persisted == null) {
+                        withContext(Dispatchers.IO) { ExternalVolumes.directRootFile(context, volume) }
+                    } else null
+                    when {
+                        persisted != null -> {
+                            val root = DocumentFile.fromTreeUri(context, persisted)
+                            if (root != null && root.exists()) {
+                                scan(Pane.SOURCE, root, root, listOf(root))
+                                message = "${volume.description} connected • ချိတ်ဆက်ထားသည် — USB/SD မှာ ကြည့်နိုင်ပါပြီ။"
+                            }
+                        }
+                        direct != null -> {
+                            val root = DocumentFile.fromFile(direct)
+                            scan(Pane.SOURCE, root, root, listOf(root))
+                            message = "${volume.description} connected • ချိတ်ဆက်ထားသည် — USB/SD မှာ ကြည့်နိုင်ပါပြီ။"
+                        }
+                        else -> {
+                            // Detected but needs the one-time SAF allow step;
+                            // the Home/drawer card says so and tapping opens
+                            // the picker pre-pointed at this drive.
+                            message = "${volume.description} detected. Tap it once and Allow to browse. • " +
+                                "Drive တွေ့ပါပြီ။ တစ်ခါနှိပ်ပြီး Allow ပေးပါ။"
+                        }
+                    }
+                }
+            } finally {
+                volumeRefreshInFlight = false
+            }
+        }
+    }
+
+    /** Open a detected volume in the USB pane, asking for access only if needed. */
+    fun openExternalVolume(volume: ExternalVolumeInfo) {
+        selectedTab = 0
+        homeScreen = false
+        categoryFilter = "All"
+        activePane = Pane.SOURCE
+        search = ""
+        searchExpanded = false
+        layerShortcuts = layerShortcuts.map {
+            if (it.label == activeLayerLabel) {
+                if (it.pane != Pane.SOURCE) {
+                    it.copy(pane = Pane.SOURCE, isHome = false, backStack = emptyList(), forwardStack = emptyList())
+                } else it.copy(pane = Pane.SOURCE, isHome = false)
+            } else it
+        }
+        ejectPreparedKeys = ejectPreparedKeys - volume.key
+        val persisted = ExternalVolumes.persistedTreeUri(context, volume)
+        if (persisted != null) {
+            val root = DocumentFile.fromTreeUri(context, persisted)
+            if (root != null && root.exists()) {
+                scan(Pane.SOURCE, root, root, listOf(root))
+                return
+            }
+        }
+        scope.launch {
+            val direct = withContext(Dispatchers.IO) { ExternalVolumes.directRootFile(context, volume) }
+            if (direct != null) {
+                val root = DocumentFile.fromFile(direct)
+                scan(Pane.SOURCE, root, root, listOf(root))
+            } else {
+                pendingVolumeUuid = volume.uuid
+                message = "Allow access once: choose this drive's top folder, then tap Allow. • " +
+                    "တစ်ခါ ခွင့်ပြုပေးပါ — drive ရဲ့ အပေါ်ဆုံး folder ကို ရွေးပြီး Allow နှိပ်ပါ။"
+                runCatching { sourcePicker.launch(ExternalVolumes.safInitialUri(volume)) }
+                    .onFailure {
+                        pendingVolumeUuid = null
+                        message = "Could not open Android's folder picker on this phone. • Folder ရွေးတဲ့ screen ဖွင့်မရပါ။"
+                    }
+            }
+        }
+    }
+
+    /** Active transfer jobs reading from or writing to this volume. */
+    fun activeOpsOnVolume(volume: ExternalVolumeInfo): List<TransferJob> =
+        history.filter { job ->
+            job.state in setOf("Queued", "Running", "Interrupted", "Finalizing", "DestinationVerified") &&
+                (ExternalVolumes.isUriOnVolume(Uri.parse(job.sourceUri), volume) ||
+                    ExternalVolumes.isUriOnVolume(Uri.parse(job.destinationUri), volume))
+        }
+
+    fun openStorageSettings() {
+        val candidates = listOf(
+            Intent(Settings.ACTION_INTERNAL_STORAGE_SETTINGS),
+            Intent("android.settings.STORAGE_SETTINGS"),
+            Intent(Settings.ACTION_SETTINGS)
+        )
+        val intent = candidates.firstOrNull {
+            runCatching { it.resolveActivity(context.packageManager) != null }.getOrDefault(false)
+        }
+        if (intent == null) {
+            message = "Open phone Settings › Storage, tap the USB drive, then Eject. • " +
+                "ဖုန်း Settings › Storage မှာ USB drive ကို နှိပ်ပြီး Eject လုပ်ပါ။"
+            return
+        }
+        runCatching { context.startActivity(intent) }.onFailure {
+            message = "Open phone Settings › Storage, tap the USB drive, then Eject. • " +
+                "ဖုန်း Settings › Storage မှာ USB drive ကို နှိပ်ပြီး Eject လုပ်ပါ။"
+        }
+    }
+
+    /**
+     * App-side Safe Eject preparation. Honest limit: a normal app cannot
+     * force-unmount USB OTG on modern Android (system permission), so this
+     * stops/clears everything this app holds on the volume, then hands over
+     * to system Storage settings for the real Eject tap. It never claims
+     * the drive is ejected while Android still reports it mounted; the
+     * live volume refresh confirms disappearance afterwards.
+     */
+    fun prepareEject(volume: ExternalVolumeInfo) {
+        ejectPreparedKeys = ejectPreparedKeys + volume.key
+        clearSourceForVolume(volume)
+        ejectVolume = null
+        message = "App is ready: no files open on ${volume.description}. In Storage settings tap the drive › Eject, wait, then unplug. • " +
+            "App ဘက်က အဆင်သင့်ဖြစ်ပါပြီ။ Storage settings မှာ drive ကို နှိပ်ပြီး Eject လုပ်၊ ခဏစောင့်ပြီးမှ ဖြုတ်ပါ။"
+        openStorageSettings()
+    }
+
     LaunchedEffect(Unit) {
         val prefs = context.getSharedPreferences("file_manager_settings", android.content.Context.MODE_PRIVATE)
         viewStyle = prefs.getString("view_style", "Medium icons") ?: "Medium icons"
@@ -979,6 +1246,68 @@ private fun ProFileManagerApp() {
         }
     }
 
+    // Live volume changes: StorageVolumeCallback (Android 11+), media
+    // mount/eject broadcasts, returning to the app, and a gentle poll as a
+    // safety net for OEMs whose callbacks lag (MIUI/HyperOS included).
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        refreshExternalVolumes()
+        val storageManager = context.getSystemService(StorageManager::class.java)
+        val volumeCallback = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            object : StorageManager.StorageVolumeCallback() {
+                override fun onStateChanged(volume: StorageVolume) {
+                    refreshExternalVolumes()
+                }
+            }
+        } else null
+        if (volumeCallback != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            runCatching {
+                storageManager?.registerStorageVolumeCallback(context.mainExecutor, volumeCallback)
+            }
+        }
+        val mediaReceiver = object : BroadcastReceiver() {
+            override fun onReceive(receiverContext: Context?, intent: Intent?) {
+                refreshExternalVolumes()
+            }
+        }
+        runCatching {
+            val filter = IntentFilter().apply {
+                addAction(Intent.ACTION_MEDIA_MOUNTED)
+                addAction(Intent.ACTION_MEDIA_UNMOUNTED)
+                addAction(Intent.ACTION_MEDIA_EJECT)
+                addAction(Intent.ACTION_MEDIA_REMOVED)
+                addAction(Intent.ACTION_MEDIA_BAD_REMOVAL)
+                addDataScheme("file")
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                context.registerReceiver(mediaReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
+            } else {
+                @Suppress("UnspecifiedRegisterReceiverFlag")
+                context.registerReceiver(mediaReceiver, filter)
+            }
+        }
+        val lifecycleObserver = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) refreshExternalVolumes()
+        }
+        lifecycleOwner.lifecycle.addObserver(lifecycleObserver)
+        onDispose {
+            if (volumeCallback != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                runCatching { storageManager?.unregisterStorageVolumeCallback(volumeCallback) }
+            }
+            runCatching { context.unregisterReceiver(mediaReceiver) }
+            lifecycleOwner.lifecycle.removeObserver(lifecycleObserver)
+        }
+    }
+    LaunchedEffect(Unit) {
+        while (true) {
+            delay(2500)
+            refreshExternalVolumes()
+        }
+    }
+    LaunchedEffect(drawerState.isOpen) {
+        if (drawerState.isOpen) refreshExternalVolumes()
+    }
+
     LaunchedEffect(viewStyle, sortBy, sortAscending, foldersFirst, showThumbnails, showHiddenSystemFiles) {
         context.getSharedPreferences("file_manager_settings", android.content.Context.MODE_PRIVATE).edit()
             .putString("view_style", viewStyle)
@@ -990,7 +1319,14 @@ private fun ProFileManagerApp() {
             .apply()
     }
 
-    fun pasteTo(which: Pane) {
+    /**
+     * Queue a paste. [conflictPolicy] is null on the first attempt: if any
+     * same-name files already sit in the destination folder, the user is
+     * asked first (skip / keep both / replace / cancel) and nothing is
+     * queued until they choose. The worker additionally never overwrites
+     * unless the job explicitly carries the replace policy.
+     */
+    fun pasteTo(which: Pane, conflictPolicy: String? = null) {
         val destinationState = if (which == Pane.SOURCE) source else phone
         val target = destinationState.stack.lastOrNull()
         if (target == null || clipboard.isEmpty()) {
@@ -1036,19 +1372,50 @@ private fun ProFileManagerApp() {
                 message = "The selected source folders are empty or unavailable. Clipboard is preserved."
                 return@launch
             }
+            // Same-name conflict check against the destination folder itself
+            // (top level; nested folder contents keep the worker's safe
+            // skip-existing behaviour unless Replace was chosen).
+            val destinationNames = withContext(Dispatchers.IO) {
+                runCatching { target.listFiles().mapNotNull { it.name?.lowercase() }.toSet() }
+                    .getOrDefault(emptySet())
+            }
+            val clashNames = files
+                .filter { it.relativePath.isEmpty() && it.name.lowercase() in destinationNames }
+                .map { it.name }
+                .distinct()
+            if (clashNames.isNotEmpty() && conflictPolicy == null) {
+                pasteConflictNames = clashNames
+                pasteConflictPane = which
+                return@launch
+            }
             val requiredBytes = files.fold(0L) { total, file ->
                 if (Long.MAX_VALUE - total < file.size) Long.MAX_VALUE else total + file.size
             }
-            // Internal storage has a known free-space API. SAF-backed USB/SD
-            // providers may not expose capacity consistently, so do not guess it.
-            if (which == Pane.PHONE) {
-                val availableBytes = runCatching {
-                    withContext(Dispatchers.IO) { StatFs(Environment.getDataDirectory().absolutePath).availableBytes }
-                }.getOrDefault(0L)
+            // Free-space check before queueing a bulk copy, whichever side
+            // is the destination. Phone storage and directly-mounted USB/SD
+            // expose StatFs; a SAF-only drive may not, in which case we say
+            // so instead of guessing, and the worker re-checks per file.
+            val destinationVolume = externalVolumes.firstOrNull { volume ->
+                ExternalVolumes.isUriOnVolume(destinationRootUri, volume)
+            }
+            val availableBytes: Long? = withContext(Dispatchers.IO) {
+                when {
+                    which == Pane.PHONE ->
+                        runCatching { StatFs(Environment.getDataDirectory().absolutePath).availableBytes }.getOrNull()
+                    destinationRootUri.scheme == "file" ->
+                        runCatching { StatFs(destinationRootUri.path ?: "").availableBytes }.getOrNull()
+                    destinationVolume != null && destinationVolume.totalBytes > 0L ->
+                        destinationVolume.freeBytes
+                    else -> null
+                }
+            }
+            if (availableBytes != null) {
                 val reserveBytes = 128L * 1024L * 1024L
                 val requiredWithReserve = if (requiredBytes > Long.MAX_VALUE - reserveBytes) Long.MAX_VALUE else requiredBytes + reserveBytes
                 if (availableBytes <= reserveBytes || requiredBytes > availableBytes - reserveBytes) {
-                    message = "Not enough phone storage for this batch. Need ${formatBytes(requiredWithReserve)} including safety reserve; available ${formatBytes(availableBytes)}."
+                    message = "Not enough space on ${if (which == Pane.SOURCE) "the USB/SD drive" else "phone storage"} for this batch. " +
+                        "Need ${formatBytes(requiredWithReserve)} including safety reserve; available ${formatBytes(availableBytes)}. Nothing was queued. • " +
+                        "နေရာမလုံလောက်ပါ။ လိုအပ်တာ ${formatBytes(requiredWithReserve)}၊ ရနိုင်တာ ${formatBytes(availableBytes)}။ ဘာမှ မစရသေးပါ။"
                     return@launch
                 }
             }
@@ -1059,9 +1426,31 @@ private fun ProFileManagerApp() {
                 " $emptySources selected item(s) contained no files; empty folders are not copied."
             } else ""
             var added = 0
+            val usedNames = destinationNames.toMutableSet()
             for (file in files) {
+                // Keep both: rename only the clashing top-level files to
+                // "name (1).ext" style, unique against the destination.
+                var enqueueName = file.name
+                if (conflictPolicy == "keepBoth" && file.relativePath.isEmpty() &&
+                    file.name.lowercase() in destinationNames
+                ) {
+                    val dot = file.name.lastIndexOf('.')
+                    val stem = if (dot > 0) file.name.substring(0, dot) else file.name
+                    val extension = if (dot > 0) file.name.substring(dot) else ""
+                    var counter = 1
+                    do {
+                        enqueueName = "$stem ($counter)$extension"
+                        counter++
+                    } while (enqueueName.lowercase() in usedNames)
+                }
+                usedNames.add(enqueueName.lowercase())
                 runCatching {
-                    TransferQueue.enqueue(context, file.uri, destinationTreeUri, destinationPath + file.relativePath, file.name, file.size, moveAfterCopy = move)
+                    TransferQueue.enqueue(
+                        context, file.uri, destinationTreeUri,
+                        destinationPath + file.relativePath, enqueueName, file.size,
+                        moveAfterCopy = move,
+                        conflictPolicy = if (conflictPolicy == "replace") "replace" else "skip"
+                    )
                 }.onSuccess { added++ }
             }
             if (added > 0) {
@@ -1180,7 +1569,7 @@ private fun ProFileManagerApp() {
                   Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Text("File Manager", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold,
                         color = MaterialTheme.colorScheme.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Text("PROFESSIONAL PRO \u2022 v0.5.0", style = MaterialTheme.typography.labelMedium,
+                    Text("PROFESSIONAL PRO \u2022 v0.5.1", style = MaterialTheme.typography.labelMedium,
                         fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary, maxLines = 1)
                     Text("Offline \u2022 Local storage", style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
@@ -1203,27 +1592,43 @@ private fun ProFileManagerApp() {
               val activeQueueCount = history.count { it.state in setOf("Queued", "Running", "Interrupted", "Finalizing", "DestinationVerified") }
               fun closeDrawer() { scope.launch { drawerState.close() } }
               Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(bottom = 12.dp)) {
-                DrawerSection("MAIN", listOf(
-                  DrawerEntry("Home", Icons.Default.Home,
+                // MAIN lists every removable drive Android reports right
+                // now, each with its own Safe Eject button. With no drive
+                // plugged in, one USB/SD entry leads to the instructions.
+                DrawerSection("MAIN", buildList {
+                  add(DrawerEntry("Home", Icons.Default.Home,
                       selected = selectedTab == 0 && homeScreen,
-                      onClick = { homeScreen = true; selectedTab = 0; categoryFilter = "All"; search = ""; searchExpanded = false; preview = null; closeDrawer() }),
-                  DrawerEntry("Phone Storage", Icons.Default.Smartphone,
+                      onClick = { homeScreen = true; selectedTab = 0; categoryFilter = "All"; search = ""; searchExpanded = false; preview = null; closeDrawer() }))
+                  add(DrawerEntry("Phone Storage", Icons.Default.Smartphone,
                       selected = selectedTab == 0 && !homeScreen && activePane == Pane.PHONE,
                       onClick = {
                           selectedTab = 0; activePane = Pane.PHONE; homeScreen = false; categoryFilter = "All"
                           // Rescan the current folder so the listing is not stale.
                           phone.stack.lastOrNull()?.let { scan(Pane.PHONE, it, phone.root ?: it, phone.stack) }
                           closeDrawer()
-                      }),
-                  DrawerEntry("USB / SD", Icons.Default.Usb,
-                      selected = selectedTab == 0 && !homeScreen && activePane == Pane.SOURCE,
-                      onClick = {
-                          selectedTab = 0; activePane = Pane.SOURCE; homeScreen = false; categoryFilter = "All"
-                          if (source.root == null) sourcePicker.launch(null)
-                          else source.stack.lastOrNull()?.let { scan(Pane.SOURCE, it, source.root ?: it, source.stack) }
-                          closeDrawer()
-                      })
-                ))
+                      }))
+                  if (externalVolumes.isEmpty()) {
+                      add(DrawerEntry("USB / SD (not connected)", Icons.Default.Usb,
+                          selected = selectedTab == 0 && !homeScreen && activePane == Pane.SOURCE,
+                          onClick = {
+                              selectedTab = 0; activePane = Pane.SOURCE; homeScreen = false; categoryFilter = "All"
+                              refreshExternalVolumes()
+                              closeDrawer()
+                          }))
+                  } else {
+                      externalVolumes.forEach { volume ->
+                          add(DrawerEntry(
+                              label = volume.description +
+                                  if (volume.freeBytes > 0L) " \u2022 ${formatBytes(volume.freeBytes)} free" else "",
+                              icon = Icons.Default.Usb,
+                              selected = selectedTab == 0 && !homeScreen && activePane == Pane.SOURCE &&
+                                  sourceVolumeKey()?.equals(volume.uuid, true) == true,
+                              onEject = { ejectVolume = volume; closeDrawer() },
+                              onClick = { openExternalVolume(volume); closeDrawer() }
+                          ))
+                      }
+                  }
+                })
                 DrawerSection("MEDIA", listOf(
                   DrawerEntry("Video Player", Icons.Default.VideoLibrary,
                       selected = selectedTab == 5,
@@ -1720,12 +2125,34 @@ private fun ProFileManagerApp() {
                                 }
                                 // Source / destination chips; tapping one makes it the active pane.
                                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    val consoleVolume = externalVolumes.firstOrNull()
                                     FilterChip(
                                         selected = activePane == Pane.SOURCE,
-                                        onClick = { activePane = Pane.SOURCE },
-                                        label = { Text(if (source.root != null) "USB / SD" else "USB / SD (not selected)") },
+                                        onClick = {
+                                            if (source.root == null && consoleVolume != null) openExternalVolume(consoleVolume)
+                                            else activePane = Pane.SOURCE
+                                        },
+                                        label = {
+                                            Text(
+                                                when {
+                                                    consoleVolume != null -> consoleVolume.description
+                                                    source.root != null -> "USB / SD"
+                                                    else -> "USB / SD (not connected)"
+                                                }
+                                            )
+                                        },
                                         leadingIcon = { Icon(Icons.Default.Usb, null, modifier = Modifier.size(16.dp)) }
                                     )
+                                    if (consoleVolume != null) {
+                                        IconButton(onClick = { ejectVolume = consoleVolume }, modifier = Modifier.size(36.dp)) {
+                                            Icon(
+                                                Icons.Default.Eject,
+                                                contentDescription = "Safe eject / လုံခြုံစွာ ထုတ်ရန်",
+                                                tint = MaterialTheme.colorScheme.primary,
+                                                modifier = Modifier.size(20.dp)
+                                            )
+                                        }
+                                    }
                                     Icon(Icons.Default.SwapHoriz, null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(18.dp))
                                     FilterChip(
                                         selected = activePane == Pane.PHONE,
@@ -1885,29 +2312,76 @@ private fun ProFileManagerApp() {
                             } else Text("Tap to open phone files", style = MaterialTheme.typography.bodySmall)
                         }
                     }
-                    Card(Modifier.fillMaxWidth().clickable {
-                        homeScreen = false; categoryFilter = "All"; activePane = Pane.SOURCE
-                        layerShortcuts = layerShortcuts.map {
-                            if (it.label == activeLayerLabel) {
-                                if (it.pane != Pane.SOURCE) {
-                                    it.copy(pane = Pane.SOURCE, isHome = false, backStack = emptyList(), forwardStack = emptyList())
-                                } else it.copy(pane = Pane.SOURCE, isHome = false)
-                            } else it
-                        }
-                        if (source.root == null || !source.root!!.exists()) sourcePicker.launch(null)
-                        else source.root?.let { scan(Pane.SOURCE, it, it, listOf(it)) }
-                    }) {
-                        Row(Modifier.fillMaxWidth().padding(18.dp), verticalAlignment = Alignment.CenterVertically) {
-                            ProFolderIcon(size = 52.dp, variant = ProFolderVariant.Usb)
-                            Spacer(Modifier.width(12.dp))
-                            Column(Modifier.weight(1f)) {
-                                Text("USB / OTG Storage", style = MaterialTheme.typography.titleMedium)
-                                Text(if (source.root?.exists() == true) "Connected drive • Tap to browse" else "Connect USB OTG, then tap to select drive", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    // One card per removable drive Android currently reports
+                    // (USB OTG stick / SD card), appearing live on plug-in.
+                    if (externalVolumes.isEmpty()) {
+                        Card(Modifier.fillMaxWidth()) {
+                            Row(Modifier.fillMaxWidth().padding(18.dp), verticalAlignment = Alignment.CenterVertically) {
+                                ProFolderIcon(size = 52.dp, variant = ProFolderVariant.Usb)
+                                Spacer(Modifier.width(12.dp))
+                                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                    Text("USB / OTG Storage", style = MaterialTheme.typography.titleMedium)
+                                    Text(
+                                        "No USB/SD drive detected. Plug the stick into the phone; it will appear here automatically. " +
+                                            "If it does not, check the phone's OTG/storage notification first. • " +
+                                            "USB/SD drive မတွေ့သေးပါ။ Stick ထိုးလိုက်ရင် ဒီမှာ အလိုအလျောက် ပေါ်လာပါမယ်။ " +
+                                            "မပေါ်ရင် ဖုန်းရဲ့ OTG/storage အသိပေးချက်ကို အရင်စစ်ပါ။",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                    TextButton(onClick = {
+                                        pendingVolumeUuid = null
+                                        runCatching { sourcePicker.launch(null) }
+                                    }) { Text("Select drive manually / ကိုယ်တိုင် ရွေးရန်") }
+                                }
                             }
-                            Icon(Icons.Default.ChevronRight, null)
+                        }
+                    } else {
+                        externalVolumes.forEach { volume ->
+                            val attached = sourceVolumeKey()?.equals(volume.uuid, true) == true &&
+                                source.root != null
+                            Card(Modifier.fillMaxWidth().clickable { openExternalVolume(volume) }) {
+                                Column(Modifier.fillMaxWidth().padding(18.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        ProFolderIcon(size = 52.dp, variant = ProFolderVariant.Usb)
+                                        Spacer(Modifier.width(12.dp))
+                                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                            Text(volume.description, style = MaterialTheme.typography.titleMedium)
+                                            Text(
+                                                when {
+                                                    attached -> "Connected \u2022 Tap to browse \u2022 ချိတ်ဆက်ထားသည်၊ နှိပ်ဖွင့်ပါ"
+                                                    volume.readOnly -> "Connected (read-only) \u2022 Tap to browse"
+                                                    else -> "Connected \u2022 Tap once and Allow to browse \u2022 တစ်ခါနှိပ်ပြီး Allow ပေးပါ"
+                                                },
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                        IconButton(onClick = { ejectVolume = volume }) {
+                                            Icon(
+                                                Icons.Default.Eject,
+                                                contentDescription = "Safe eject / လုံခြုံစွာ ထုတ်ရန်",
+                                                tint = MaterialTheme.colorScheme.primary
+                                            )
+                                        }
+                                        Icon(Icons.Default.ChevronRight, null)
+                                    }
+                                    if (volume.totalBytes > 0L) {
+                                        val used = (volume.totalBytes - volume.freeBytes).coerceAtLeast(0L)
+                                        LinearProgressIndicator(
+                                            progress = { (used.toFloat() / volume.totalBytes.toFloat()).coerceIn(0f, 1f) },
+                                            modifier = Modifier.fillMaxWidth()
+                                        )
+                                        Text(
+                                            "${formatBytes(used)} used \u2022 ${formatBytes(volume.freeBytes)} free of ${formatBytes(volume.totalBytes)}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                }
+                            }
                         }
                     }
-                    Text("USB access may require selecting the drive once using Android's folder picker.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
 
                     Text("Tools", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                     Card(Modifier.fillMaxWidth().clickable { converterCategory = "Video"; selectedTab = 2; homeScreen = false },
@@ -1943,6 +2417,56 @@ private fun ProFileManagerApp() {
                                 Button(onClick = { requestAllFilesAccess() }, modifier = Modifier.fillMaxWidth()) { Text("Grant / Open Internal Storage") }
                                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                                     TextButton(onClick = { phonePicker.launch(null) }) { Text("Choose a folder instead (limited access)") }
+                                }
+                            }
+                        }
+                    }
+                    if (activePane == Pane.SOURCE && source.root == null) {
+                        Card(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp)) {
+                            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                if (externalVolumes.isEmpty()) {
+                                    Text("No USB/SD drive detected", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                                    Text(
+                                        "Plug the stick into the phone — it appears here automatically, no restart needed. " +
+                                            "If the phone's own file app sees it but this app does not, pull the stick out, wait a few seconds, and plug it in again. • " +
+                                            "Stick ကို ဖုန်းထဲ ထိုးလိုက်ပါ — ဒီမှာ အလိုအလျောက် ပေါ်လာပါမယ်၊ app ပြန်ဖွင့်စရာ မလိုပါ။ " +
+                                            "ဖုန်း မူရင်း app မှာ ပေါ်ပြီး ဒီမှာ မပေါ်ရင် stick ကို ဖြုတ်၊ ခဏစောင့်ပြီး ပြန်ထိုးကြည့်ပါ။",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                    OutlinedButton(onClick = {
+                                        pendingVolumeUuid = null
+                                        runCatching { sourcePicker.launch(null) }
+                                    }, modifier = Modifier.fillMaxWidth()) {
+                                        Text("Select drive manually / ကိုယ်တိုင် ရွေးရန်")
+                                    }
+                                } else {
+                                    externalVolumes.forEach { volume ->
+                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                            Icon(Icons.Default.Usb, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(26.dp))
+                                            Spacer(Modifier.width(10.dp))
+                                            Column(Modifier.weight(1f)) {
+                                                Text(volume.description, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                                                Text(
+                                                    if (volume.freeBytes > 0L) "Connected \u2022 ${formatBytes(volume.freeBytes)} free" else "Connected",
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                )
+                                            }
+                                            IconButton(onClick = { ejectVolume = volume }) {
+                                                Icon(Icons.Default.Eject, contentDescription = "Safe eject / လုံခြုံစွာ ထုတ်ရန်", tint = MaterialTheme.colorScheme.primary)
+                                            }
+                                            Button(onClick = { openExternalVolume(volume) }) {
+                                                Text("Open / ဖွင့်ရန်")
+                                            }
+                                        }
+                                    }
+                                    Text(
+                                        "First time only: Android asks you to Allow this drive once; after that it opens directly. • " +
+                                            "ပထမတစ်ခါပဲ Allow ပေးရပါမယ်။ နောက်ပိုင်း တန်းပွင့်ပါမယ်။",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
                                 }
                             }
                         }
@@ -2007,11 +2531,12 @@ private fun ProFileManagerApp() {
                         Row(Modifier.weight(1f).fillMaxWidth().padding(horizontal = 8.dp).padding(bottom = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             ConsolePaneCard(
                                 title = "USB / SD",
-                                subtitle = (source.stack.joinToString("  \u203a  ") { it.name ?: "Folder" }.ifBlank { "No drive selected yet" }) + "  \u2022  ${source.items.size} items",
+                                subtitle = (source.stack.joinToString("  \u203a  ") { it.name ?: "Folder" }.ifBlank { if (externalVolumes.isEmpty()) "No USB/SD drive connected" else externalVolumes.first().description }) + "  \u2022  ${source.items.size} items",
                                 icon = Icons.Default.Usb,
                                 active = activePane == Pane.SOURCE,
                                 onActivate = { activePane = Pane.SOURCE },
-                                modifier = Modifier.weight(1f).fillMaxHeight()
+                                modifier = Modifier.weight(1f).fillMaxHeight(),
+                                onEject = externalVolumes.firstOrNull()?.let { volume -> { ejectVolume = volume } }
                             ) {
                                 PaneBrowser("USB / SD", source, Pane.SOURCE, activePane == Pane.SOURCE, viewStyle, search, sortBy, sortAscending, showThumbnails, showHiddenSystemFiles, categoryFilter, favoritesOnly, favoriteUris,
                                     onActivate = { activePane = Pane.SOURCE }, onOpen = { navigatePage(Pane.SOURCE, it, source.root ?: it, source.stack + it) },
@@ -2050,13 +2575,16 @@ private fun ProFileManagerApp() {
                             // location indicator, so this header shows count only.
                             subtitle = when {
                                 pane.loading -> "Loading\u2026"
-                                pane.stack.isEmpty() -> if (activePane == Pane.SOURCE) "No drive selected yet" else "No folder open yet"
+                                pane.stack.isEmpty() -> if (activePane == Pane.SOURCE) (if (externalVolumes.isEmpty()) "No USB/SD drive connected" else externalVolumes.first().description) else "No folder open yet"
                                 else -> "${pane.items.size} items"
                             },
                             icon = if (activePane == Pane.SOURCE) Icons.Default.Usb else Icons.Default.Smartphone,
                             active = true,
                             onActivate = {},
-                            modifier = Modifier.weight(1f).fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp)
+                            modifier = Modifier.weight(1f).fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp),
+                            onEject = if (activePane == Pane.SOURCE) {
+                                externalVolumes.firstOrNull()?.let { volume -> { ejectVolume = volume } }
+                            } else null
                         ) {
                             PaneBrowser(if (activePane == Pane.SOURCE) "USB / SD" else "PHONE STORAGE", pane, activePane, true, viewStyle, search, sortBy, sortAscending, showThumbnails, showHiddenSystemFiles, categoryFilter, favoritesOnly, favoriteUris,
                                 onActivate = {}, onOpen = { doc -> val p = if (activePane == Pane.SOURCE) source else phone; navigatePage(activePane, doc, p.root ?: doc, p.stack + doc) },
@@ -2071,6 +2599,123 @@ private fun ProFileManagerApp() {
             }
         }
       }
+    }
+
+    // Safe Eject dialog: never eject mid-write silently. Active jobs on
+    // the volume must finish or be cancelled first; when idle, app-side
+    // preparation runs and system Storage settings does the real unmount.
+    ejectVolume?.let { volume ->
+        val activeOps = activeOpsOnVolume(volume)
+        val editorOpenOnVolume = preview?.doc?.uri?.let {
+            ExternalVolumes.isUriOnVolume(it, volume)
+        } == true
+        MaterialTheme(colorScheme = appColorScheme) {
+            AlertDialog(
+                onDismissRequest = { ejectVolume = null },
+                icon = { Icon(Icons.Default.Eject, contentDescription = null) },
+                title = { Text("Safe Eject / လုံခြုံစွာ ထုတ်ရန်") },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(volume.description, fontWeight = FontWeight.Bold)
+                        when {
+                            activeOps.isNotEmpty() -> Text(
+                                "${activeOps.size} copy job(s) are still using this drive. Ejecting now could corrupt the file being written. " +
+                                    "Wait for them to finish, or cancel the queue first. • " +
+                                    "Copy ${activeOps.size} ခု လုပ်နေဆဲပါ။ အခု ဖြုတ်ရင် ရေးလက်စ file ပျက်နိုင်ပါတယ်။ " +
+                                    "ပြီးအောင် စောင့်ပါ၊ ဒါမှမဟုတ် queue ကို အရင် ရပ်ပါ။"
+                            )
+                            editorOpenOnVolume -> Text(
+                                "A file from this drive is open in the viewer/editor. Save and close it first, then eject. • " +
+                                    "ဒီ drive က file တစ်ခု ဖွင့်ထားဆဲပါ။ သိမ်းပြီး ပိတ်ပြီးမှ ထုတ်ပါ။"
+                            )
+                            else -> Text(
+                                "No copy is running on this drive. The app will close everything it holds on the drive, " +
+                                    "then open Android Storage settings: tap the drive, tap Eject, wait for it to disappear, then unplug. " +
+                                    "Android does not let normal apps unmount USB by themselves, so that last tap is in Settings. • " +
+                                    "Copy လုပ်နေတာ မရှိပါ။ App က drive ပေါ်က ဖွင့်ထားတာတွေ ပိတ်ပေးပြီး Storage settings ဖွင့်ပေးပါမယ် — " +
+                                    "drive ကို နှိပ်၊ Eject နှိပ်၊ ပျောက်သွားမှ stick ကို ဖြုတ်ပါ။"
+                            )
+                        }
+                    }
+                },
+                confirmButton = {
+                    when {
+                        activeOps.isNotEmpty() -> TextButton(onClick = {
+                            activeOps.forEach { TransferQueue.cancel(context, it) }
+                            history = TransferQueue.all(context)
+                            ejectVolume = null
+                            message = "Copy jobs cancelled. Wait a moment for the current file to stop, then tap Safe Eject again. " +
+                                "Incomplete copies are discarded; source files are untouched. • " +
+                                "Copy တွေ ရပ်လိုက်ပါပြီ။ ခဏစောင့်ပြီး Safe Eject ပြန်နှိပ်ပါ။ မူရင်း file တွေ မထိပါ။"
+                        }) { Text("Cancel queue / Queue ရပ်ရန်") }
+                        editorOpenOnVolume -> TextButton(onClick = { ejectVolume = null }) {
+                            Text("OK")
+                        }
+                        else -> TextButton(onClick = { prepareEject(volume) }) {
+                            Text("Prepare & open Settings")
+                        }
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { ejectVolume = null }) {
+                        Text(if (activeOps.isNotEmpty()) "Wait / စောင့်မယ်" else "Cancel / မလုပ်တော့ပါ")
+                    }
+                }
+            )
+        }
+    }
+
+    // Paste conflict prompt: nothing is queued until the user chooses.
+    pasteConflictPane?.let { conflictPane ->
+        MaterialTheme(colorScheme = appColorScheme) {
+            AlertDialog(
+                onDismissRequest = {
+                    pasteConflictPane = null
+                    pasteConflictNames = emptyList()
+                    message = "Paste cancelled. Nothing was copied or overwritten. • မကူးတော့ပါ။ ဘာမှ မပျက်ပါ။"
+                },
+                title = { Text("Same-name files / နာမည်တူ file များ") },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            "${pasteConflictNames.size} file(s) already exist in the destination folder: " +
+                                pasteConflictNames.take(5).joinToString(", ") +
+                                if (pasteConflictNames.size > 5) " \u2026" else ""
+                        )
+                        Text(
+                            "Skip keeps the existing files. Keep both saves copies with (1), (2) names. " +
+                                "Replace overwrites only after the new copy is verified, keeping the old file until then. • " +
+                                "Skip = ရှိပြီးသား မထိ။ Keep both = နာမည်ခွဲသိမ်း။ Replace = အသစ် စစ်ပြီးမှ အဟောင်းကို လဲ။",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                },
+                confirmButton = {
+                    Column {
+                        TextButton(onClick = {
+                            pasteConflictPane = null; pasteConflictNames = emptyList()
+                            pasteTo(conflictPane, "skip")
+                        }) { Text("Skip existing / ရှိပြီးသား ကျော်ရန်") }
+                        TextButton(onClick = {
+                            pasteConflictPane = null; pasteConflictNames = emptyList()
+                            pasteTo(conflictPane, "keepBoth")
+                        }) { Text("Keep both / နှစ်ခုလုံး ထားရန်") }
+                        TextButton(onClick = {
+                            pasteConflictPane = null; pasteConflictNames = emptyList()
+                            pasteTo(conflictPane, "replace")
+                        }) { Text("Replace / အစားထိုးရန်") }
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = {
+                        pasteConflictPane = null
+                        pasteConflictNames = emptyList()
+                        message = "Paste cancelled. Nothing was copied or overwritten. • မကူးတော့ပါ။ ဘာမှ မပျက်ပါ။"
+                    }) { Text("Cancel / မလုပ်တော့ပါ") }
+                }
+            )
+        }
     }
 
     preview?.let { item ->

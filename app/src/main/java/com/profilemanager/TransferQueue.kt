@@ -20,7 +20,9 @@ data class TransferJob(
     val attempt: Int = 0,
     val moveAfterCopy: Boolean = false,
     val workerId: String = "",
-    val destinationPath: List<String> = emptyList()
+    val destinationPath: List<String> = emptyList(),
+    /** "skip" (never overwrite, default) or "replace" (user explicitly chose). */
+    val conflictPolicy: String = "skip"
 )
 
 object TransferQueue {
@@ -49,7 +51,8 @@ object TransferQueue {
                     workerId = item.optString("workerId", ""),
                     destinationPath = (item.optJSONArray("destinationPath")?.let { path ->
                         (0 until path.length()).mapNotNull { path.optString(it).takeIf { value -> value.isNotBlank() } }
-                    } ?: emptyList())
+                    } ?: emptyList()),
+                    conflictPolicy = item.optString("conflictPolicy", "skip")
                 )
             }.sortedByDescending { it.createdAt }
         } catch (_: Exception) { emptyList() }
@@ -129,13 +132,13 @@ object TransferQueue {
                 put("destinationUri", item.destinationUri); put("fileName", item.fileName)
                 put("size", item.size); put("state", item.state); put("progress", item.progress)
                 put("message", item.message); put("createdAt", item.createdAt); put("attempt", item.attempt)
-                put("moveAfterCopy", item.moveAfterCopy); put("workerId", item.workerId); put("destinationPath", JSONArray(item.destinationPath))
+                put("moveAfterCopy", item.moveAfterCopy); put("workerId", item.workerId); put("destinationPath", JSONArray(item.destinationPath)); put("conflictPolicy", item.conflictPolicy)
             })
         }
         return context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString(KEY_JOBS, array.toString()).commit()
     }
 
-    fun enqueue(context: Context, sourceUri: Uri, destinationUri: Uri, destinationPath: List<String>, fileName: String, size: Long, moveAfterCopy: Boolean = false) {
+    fun enqueue(context: Context, sourceUri: Uri, destinationUri: Uri, destinationPath: List<String>, fileName: String, size: Long, moveAfterCopy: Boolean = false, conflictPolicy: String = "skip") {
         val job = TransferJob(
             id = UUID.randomUUID().toString(),
             sourceUri = sourceUri.toString(),
@@ -143,7 +146,8 @@ object TransferQueue {
             fileName = fileName,
             size = size,
             moveAfterCopy = moveAfterCopy,
-            destinationPath = destinationPath
+            destinationPath = destinationPath,
+            conflictPolicy = if (conflictPolicy == "replace") "replace" else "skip"
         )
         if (!save(context, job)) throw IllegalStateException("Could not save transfer job to local storage")
         schedule(context, job)
