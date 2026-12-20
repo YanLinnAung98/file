@@ -82,3 +82,23 @@ gradle.buildFinished {
         errs.take(40).forEach { println("::error::KOTLIN " + it.trim().replace("%", "%25").take(400)) }
     }
 }
+
+// CI diagnostic 3: internal log listener, single packed annotation.
+val logEvents = java.util.Collections.synchronizedList(mutableListOf<String>())
+try {
+    val lm = gradle.services.get(org.gradle.internal.logging.LoggingManagerInternal::class.java)
+    lm.addOutputEventListener { event ->
+        if (event is org.gradle.internal.logging.events.LogEvent) {
+            val msg = event.message ?: ""
+            if (msg.contains("e: ") || msg.contains("error:") || msg.contains("Unresolved")) logEvents.add(msg)
+        }
+    }
+} catch (t: Throwable) {
+    println("::error::LOG_LISTENER_FAILED " + t.message)
+}
+gradle.buildFinished {
+    if (failure != null) {
+        val packed = logEvents.distinct().take(30).joinToString("%0A") { it.trim().replace("%", "%25").replace("\n", "%0A").take(300) }
+        println("::error::KOTLIN_PACKED " + if (packed.isEmpty()) "EMPTY" else packed)
+    }
+}
