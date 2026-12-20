@@ -50,6 +50,7 @@ dependencies {
 // CI diagnostic: packed daemon-log compiler errors, one annotation.
 gradle.buildFinished {
     if (failure != null) {
+      try {
         val sb = StringBuilder()
         val daemonRoot = java.io.File(System.getProperty("user.home"), ".gradle/daemon")
         val versions = daemonRoot.listFiles()
@@ -72,5 +73,8 @@ gradle.buildFinished {
             }
         }
         println("::error::KERRPACKED " + sb.toString().take(1500))
+      } catch (e: Exception) {
+        println("::error::DIAGEX " + e.javaClass.name + " " + (e.message ?: ""))
+      }
     }
 }
