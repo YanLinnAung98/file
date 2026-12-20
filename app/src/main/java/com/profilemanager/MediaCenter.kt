@@ -1615,6 +1615,7 @@ internal fun MediaCenter(uri: android.net.Uri, fileName: String, fileSize: Long,
                             Text("${(volume * 100).toInt()}%", color = Color.White, style = MaterialTheme.typography.labelSmall)
                         }
                     }
+                    }
                     MediaKind.IMAGE -> {
                         var scale by remember(uri) { mutableFloatStateOf(1f) }
                         var offsetX by remember(uri) { mutableFloatStateOf(0f) }
@@ -2308,7 +2309,6 @@ internal fun MediaCenter(uri: android.net.Uri, fileName: String, fileSize: Long,
         }
       }
     }
-}
 }
 
 private fun mediaClock(ms: Long): String {
