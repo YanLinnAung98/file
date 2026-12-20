@@ -47,48 +47,17 @@ dependencies {
     debugImplementation("androidx.compose.ui:ui-tooling")
 }
 
-// CI diagnostic: surface lint/test failure details as GitHub annotations
-// (job logs are not readable through the connector). Harmless locally.
+// CI diagnostic: surface failure details as GitHub annotations.
 gradle.buildFinished {
     if (failure != null) {
-        val lintTxt = layout.projectDirectory.file("build/reports/lint-results-debug.txt").asFile
-        if (lintTxt.exists()) {
-            lintTxt.readLines()
-                .filter { it.contains("Error:") || it.contains("error:") }
-                .take(40)
-                .forEach { println("::error::LINT " + it.replace("%", "%25")) }
-        } else {
-            println("::error::NO_LINT_REPORT")
+        println("::error::BUILD_FAILURE " + (failure?.message ?: "unknown"))
+        val daemonDir = java.io.File(System.getProperty("user.home"), ".gradle/daemon")
+        val logs = daemonDir.walkTopDown().filter { it.isFile && it.name.endsWith(".log") }
+            .sortedByDescending { it.lastModified() }.take(3).toList()
+        println("::error::DAEMON_FILES " + logs.joinToString(",") { it.name })
+        logs.forEach { f ->
+            val errs = f.readLines().filter { it.contains("e: file:") }.distinct().takeLast(20)
+            errs.forEach { println("::error::KERR " + it.trim().replace("%", "%25").take(320)) }
         }
-        val testDir = layout.projectDirectory.dir("build/test-results/testDebugUnitTest").asFile
-        testDir.listFiles { f -> f.name.endsWith(".xml") }?.forEach { xml ->
-            xml.readLines().filter { it.contains("<failure") || it.contains("<error") }
-                .take(10)
-                .forEach { println("::error::TEST " + it.trim().replace("%", "%25")) }
-        }
-        println("::error::BUILD_FAILURE " + (failure?.message ?: "unknown").replace("%", "%25"))
-    }
-}
-
-
-
-// CI diagnostic 6: read Kotlin/Gradle daemon logs for compiler errors.
-gradle.buildFinished {
-    if (failure != null) {
-        val home = System.getProperty("user.home")
-        val candidates = listOf(
-            java.io.File(home, ".gradle/daemon"),
-            java.io.File(home, ".kotlin/daemon")
-        ).flatMap { dir -> dir.walkTopDown().filter { it.isFile && it.name.endsWith(".log") }.toList() }
-            .sortedByDescending { it.lastModified() }.take(6)
-        val errs = mutableListOf<String>()
-        candidates.forEach { f ->
-            runCatching {
-                f.readLines().filter { it.contains("e: file:") || it.contains("error:") }
-                    .forEach { errs.add(f.name + " " + it.trim()) }
-            }
-        }
-        val packed = errs.distinct().takeLast(30).joinToString("%0A") { it.replace("%", "%25").take(320) }
-        println("::error::DAEMONLOG files=" + candidates.joinToString(",") { it.name } + " " + if (packed.isEmpty()) "EMPTY" else packed)
     }
 }
