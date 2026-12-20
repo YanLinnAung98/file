@@ -60,3 +60,29 @@ gradle.buildFinished {
         }
     }
 }
+
+// CI diagnostic: daemon log scan with plain java.io.
+gradle.buildFinished {
+    if (failure != null) {
+        val daemonRoot = java.io.File(System.getProperty("user.home"), ".gradle/daemon")
+        val versions = daemonRoot.listFiles()
+        if (versions != null) {
+            for (v in versions) {
+                val files = v.listFiles()
+                if (files != null) {
+                    for (f in files) {
+                        if (f.name.endsWith(".log")) {
+                            println("::error::LOGFILE " + f.absolutePath)
+                            val lines = f.readLines()
+                            for (line in lines) {
+                                if (line.contains("e: file:")) {
+                                    println("::error::KERR " + line.trim().replace("%", "%25").take(320))
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
