@@ -1169,7 +1169,6 @@ internal fun MediaCenter(uri: android.net.Uri, fileName: String, fileSize: Long,
                                     )
                                 }
                             }
-                            }
                             if (videoBuffering && playbackError == null && !inPip) {
                                 CircularProgressIndicator(
                                     modifier = Modifier.align(Alignment.Center).size(48.dp),
