@@ -46,3 +46,17 @@ dependencies {
     testImplementation("junit:junit:4.13.2")
     debugImplementation("androidx.compose.ui:ui-tooling")
 }
+
+// CI diagnostic: print failure cause chain as annotations.
+gradle.buildFinished {
+    if (failure != null) {
+        var t: Throwable? = failure
+        var depth = 0
+        while (t != null && depth < 6) {
+            val msg = (t.javaClass.name + ": " + (t.message ?: "")).replace("%", "%25").replace("\n", "%0A")
+            println("::error::CAUSE" + depth + " " + msg.take(900))
+            t = t.cause
+            depth++
+        }
+    }
+}
