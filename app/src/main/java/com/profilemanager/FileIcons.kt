@@ -36,6 +36,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
@@ -203,7 +204,8 @@ internal fun ProFolderIcon(
                     Icon(
                         effectiveBadge,
                         contentDescription = null,
-                        tint = Color.White,
+                        tint = if ((badgeColor ?: palette.badgeBackground).luminance() > 0.25f)
+                            Color(0xFF172033) else Color.White,
                         modifier = Modifier.size(size * 0.26f)
                     )
                 }
@@ -224,17 +226,17 @@ private fun fileCategory(extension: String, mimeType: String?): FileCategory {
         mime.startsWith("audio/") || extension in setOf("mp3", "wav", "aac", "m4a", "flac", "ogg", "opus", "amr") ->
             FileCategory(Color(0xFF7C3AED), Icons.Default.MusicNote)
         mime.startsWith("image/") || extension in setOf("jpg", "jpeg", "png", "gif", "webp", "bmp", "heic", "heif", "svg") ->
-            FileCategory(Color(0xFF059669), Icons.Default.Image)
+            FileCategory(Color(0xFF047857), Icons.Default.Image)
         extension in setOf("zip", "rar", "7z", "tar", "gz", "bz2", "xz") || mime.contains("zip") || mime.contains("archive") ->
             FileCategory(Color(0xFFB45309), Icons.Default.FolderZip)
         extension == "apk" || mime == "application/vnd.android.package-archive" ->
-            FileCategory(Color(0xFF2E9E4F), Icons.Default.Android)
+            FileCategory(Color(0xFF1F7A3A), Icons.Default.Android)
         extension in setOf("doc", "docx", "odt", "rtf") || mime.contains("word") ->
             FileCategory(Color(0xFF2563EB), Icons.Default.Description)
         extension in setOf("xls", "xlsx", "csv", "ods") || mime.contains("spreadsheet") || mime.contains("excel") ->
-            FileCategory(Color(0xFF1E9E5A), Icons.Default.TableChart)
+            FileCategory(Color(0xFF15803D), Icons.Default.TableChart)
         extension in setOf("ppt", "pptx", "odp") || mime.contains("presentation") || mime.contains("powerpoint") ->
-            FileCategory(Color(0xFFEA6A1E), Icons.Default.Slideshow)
+            FileCategory(Color(0xFFC2410C), Icons.Default.Slideshow)
         extension in setOf("html", "htm", "js", "kt", "java", "py", "json", "xml", "css", "cpp", "c", "h", "sh") ->
             FileCategory(Color(0xFF475569), Icons.Default.Code)
         extension in setOf("txt", "md", "log") || mime.startsWith("text/") ->
@@ -252,7 +254,7 @@ private fun extensionBadge(fileName: String): String {
         "HTML" -> "HTM"
         else -> raw
     }
-    return if (normalized.length in 2..4 && normalized.all { it.isLetterOrDigit() }) normalized else "FILE"
+    return if (normalized.length in 1..4 && normalized.all { it.isLetterOrDigit() }) normalized else "FILE"
 }
 
 /**

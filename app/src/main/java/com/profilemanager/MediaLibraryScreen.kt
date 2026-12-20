@@ -13,11 +13,13 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items as gridItems
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
@@ -38,6 +40,8 @@ import java.text.DateFormat
 import java.util.Date
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
 
 internal enum class MediaLibraryType { VIDEO, AUDIO }
 
@@ -157,10 +161,11 @@ internal fun MediaLibraryScreen(
     val context = LocalContext.current
     val isVideo = mediaType == MediaLibraryType.VIDEO
     var query by remember(mediaType) { mutableStateOf("") }
-    var sortNewest by remember(mediaType) { mutableStateOf(true) }
+    var sortMode by remember(mediaType) { mutableStateOf("Newest") }
+    var sortMenu by remember(mediaType) { mutableStateOf(false) }
     var gridMode by remember(mediaType) { mutableStateOf(false) }
     val tabs = if (isVideo) listOf("All", "Folders", "Recent", "Favorites")
-    else listOf("All", "Albums", "Artists", "Folders", "Favorites")
+    else listOf("All", "Albums", "Artists", "Folders", "Favorites", "Playlists")
     var libraryTab by remember(mediaType) { mutableStateOf("All") }
     var selectedGroup by remember(mediaType) { mutableStateOf<String?>(null) }
     val favoritesPrefsName = if (isVideo) "video_library" else "audio_library"
@@ -169,6 +174,46 @@ internal fun MediaLibraryScreen(
             context.getSharedPreferences(favoritesPrefsName, android.content.Context.MODE_PRIVATE)
                 .getStringSet("favorites", emptySet())?.toSet() ?: emptySet()
         )
+    }
+    // Playlists (audio): name -> ordered track uris, stored as JSON in prefs.
+    // Create / add / remove / delete / play are all wired below.
+    var playlists by remember(mediaType) {
+        mutableStateOf<Map<String, List<String>>>(
+            if (isVideo) emptyMap() else runCatching {
+                val raw = context.getSharedPreferences("audio_playlists", android.content.Context.MODE_PRIVATE)
+                    .getString("playlists_json", null) ?: return@runCatching emptyMap()
+                val json = JSONObject(raw)
+                val result = LinkedHashMap<String, List<String>>()
+                json.keys().forEach { name ->
+                    val array = json.optJSONArray(name) ?: JSONArray()
+                    result[name] = (0 until array.length()).mapNotNull { array.optString(it).takeIf { uri -> uri.isNotBlank() } }
+                }
+                result
+            }.getOrDefault(emptyMap())
+        )
+    }
+    var selectedPlaylist by remember(mediaType) { mutableStateOf<String?>(null) }
+    var showCreatePlaylist by remember(mediaType) { mutableStateOf(false) }
+    var newPlaylistName by remember(mediaType) { mutableStateOf("") }
+    var addToPlaylistEntry by remember(mediaType) { mutableStateOf<MediaLibraryEntry?>(null) }
+    fun savePlaylists(updated: Map<String, List<String>>) {
+        playlists = updated
+        runCatching {
+            val json = JSONObject()
+            updated.forEach { (name, uris) -> json.put(name, JSONArray(uris)) }
+            context.getSharedPreferences("audio_playlists", android.content.Context.MODE_PRIVATE)
+                .edit().putString("playlists_json", json.toString()).apply()
+        }
+    }
+    fun createPlaylist(name: String, firstEntry: MediaLibraryEntry? = null) {
+        val clean = name.trim()
+        if (clean.isBlank() || playlists.containsKey(clean)) return
+        savePlaylists(playlists + (clean to listOfNotNull(firstEntry?.uri?.toString())))
+    }
+    fun addToPlaylist(name: String, entry: MediaLibraryEntry) {
+        val current = playlists[name] ?: return
+        if (entry.uri.toString() in current) return
+        savePlaylists(playlists + (name to current + entry.uri.toString()))
     }
     var refreshKey by remember(mediaType) { mutableIntStateOf(0) }
     var hasAccess by remember {
@@ -292,23 +337,44 @@ internal fun MediaLibraryScreen(
     }
     val isGroupTab = libraryTab in listOf("Folders", "Albums", "Artists")
     val groups = remember(searched, libraryTab) {
-        if (!isGroupTab) emptyList()
+        if (!isGroupTab) emptyList<Triple<String, Int, Long>>()
         else searched.groupBy { groupKey(it) }.entries
-            .map { it.key to it.value.size }
-            .sortedByDescending { it.second }
+            .map { Triple(it.key, it.value.size, it.value.sumOf { entry -> entry.durationMs }) }
+            .sortedWith(compareByDescending<Triple<String, Int, Long>> { it.second }.thenBy { it.first.lowercase() })
     }
-    val visible = remember(searched, sortNewest, libraryTab, favoriteUris, selectedGroup, history) {
+    // Continue watching: real in-progress videos from resume positions,
+    // most recently watched first.
+    val continueWatching = remember(allEntries, history, resumePositions) {
+        if (!isVideo) emptyList()
+        else allEntries.filter { entry ->
+            val resume = resumePositions[entry.uri.toString()] ?: return@filter false
+            entry.durationMs > 0L && resume > 5_000L && resume < entry.durationMs - 5_000L
+        }.sortedByDescending { history[it.uri.toString()] ?: 0L }.take(12)
+    }
+    val visible = remember(searched, sortMode, libraryTab, favoriteUris, selectedGroup, selectedPlaylist, playlists, history) {
         val filtered = when {
             libraryTab == "Recent" -> searched
                 .filter { history.containsKey(it.uri.toString()) }
                 .sortedByDescending { history[it.uri.toString()] ?: 0L }
             libraryTab == "Favorites" -> searched.filter { it.uri.toString() in favoriteUris }
+            libraryTab == "Playlists" && selectedPlaylist != null -> {
+                val order = playlists[selectedPlaylist].orEmpty()
+                searched.filter { it.uri.toString() in order }
+                    .sortedBy { order.indexOf(it.uri.toString()) }
+            }
+            libraryTab == "Playlists" -> emptyList()
             isGroupTab && selectedGroup != null -> searched.filter { groupKey(it) == selectedGroup }
             else -> searched
         }
-        if (libraryTab == "Recent") filtered
-        else if (sortNewest) filtered.sortedByDescending { it.modified }
-        else filtered.sortedBy { it.name.lowercase() }
+        // Recent keeps watch order; a playlist keeps its own track order.
+        if (libraryTab == "Recent" || libraryTab == "Playlists") filtered
+        else when (sortMode) {
+            "Name" -> filtered.sortedBy { it.name.lowercase() }
+            "Oldest" -> filtered.sortedBy { it.modified }
+            "Duration" -> filtered.sortedByDescending { it.durationMs }
+            "Size" -> filtered.sortedByDescending { it.size }
+            else -> filtered.sortedByDescending { it.modified }
+        }
     }
     fun tabCount(tab: String): Int = when (tab) {
         "All" -> allEntries.size
@@ -317,6 +383,7 @@ internal fun MediaLibraryScreen(
         "Folders" -> allEntries.map { it.folder ?: "Other" }.distinct().size
         "Albums" -> allEntries.map { it.album ?: "Unknown album" }.distinct().size
         "Artists" -> allEntries.map { it.artist ?: "Unknown artist" }.distinct().size
+        "Playlists" -> playlists.size
         else -> 0
     }
 
@@ -352,8 +419,8 @@ internal fun MediaLibraryScreen(
                         Text(
                             when {
                                 entries == null -> "Loading…"
-                                isVideo -> "${allEntries.size} videos on this device"
-                                else -> "${allEntries.size} songs on this device"
+                                isVideo -> "${allEntries.size} videos • ${libraryMediaClock(allEntries.sumOf { it.durationMs })} total"
+                                else -> "${allEntries.size} songs • ${libraryMediaClock(allEntries.sumOf { it.durationMs })} total"
                             },
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -374,7 +441,7 @@ internal fun MediaLibraryScreen(
                 tabs.forEach { tab ->
                     FilterChip(
                         selected = libraryTab == tab,
-                        onClick = { libraryTab = tab; selectedGroup = null },
+                        onClick = { libraryTab = tab; selectedGroup = null; selectedPlaylist = null },
                         label = { Text("$tab (${tabCount(tab)})") }
                     )
                 }
@@ -396,6 +463,8 @@ internal fun MediaLibraryScreen(
                 Text(
                     when {
                         isGroupTab && selectedGroup == null -> "${groups.size} ${libraryTab.lowercase()}"
+                        libraryTab == "Playlists" && selectedPlaylist == null -> "${playlists.size} playlists"
+                        selectedPlaylist != null -> "$selectedPlaylist • ${visible.size} songs"
                         selectedGroup != null -> "$selectedGroup • ${visible.size} items"
                         else -> "${visible.size} items"
                     },
@@ -405,10 +474,21 @@ internal fun MediaLibraryScreen(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
-                TextButton(onClick = { sortNewest = !sortNewest }) {
-                    Icon(Icons.Default.Sort, null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(4.dp))
-                    Text(if (sortNewest) "Newest" else "Name")
+                Box {
+                    TextButton(onClick = { sortMenu = true }) {
+                        Icon(Icons.Default.Sort, null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text(sortMode)
+                    }
+                    DropdownMenu(expanded = sortMenu, onDismissRequest = { sortMenu = false }) {
+                        listOf("Newest", "Oldest", "Name", "Duration", "Size").forEach { mode ->
+                            DropdownMenuItem(
+                                text = { Text(if (mode == "Duration") "Longest first" else if (mode == "Size") "Largest first" else mode) },
+                                leadingIcon = { if (sortMode == mode) Icon(Icons.Default.Check, null) },
+                                onClick = { sortMode = mode; sortMenu = false }
+                            )
+                        }
+                    }
                 }
                 IconButton(onClick = { gridMode = !gridMode }) {
                     Icon(
@@ -425,6 +505,143 @@ internal fun MediaLibraryScreen(
                     Text("All ${libraryTab.lowercase()}")
                 }
             }
+            if (libraryTab == "Playlists" && selectedPlaylist == null) {
+                Button(onClick = { newPlaylistName = ""; showCreatePlaylist = true }) {
+                    Icon(Icons.Default.PlaylistAdd, null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("New playlist")
+                }
+            }
+            if (libraryTab == "Playlists" && selectedPlaylist != null) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    TextButton(onClick = { selectedPlaylist = null }) {
+                        Icon(Icons.Default.ArrowBack, null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("All playlists")
+                    }
+                    Spacer(Modifier.weight(1f))
+                    Button(
+                        onClick = { visible.firstOrNull()?.let { onOpen(it, visible) } },
+                        enabled = visible.isNotEmpty()
+                    ) {
+                        Icon(Icons.Default.PlayArrow, null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("Play all")
+                    }
+                }
+            }
+            if (isVideo && libraryTab == "All" && query.isBlank() && continueWatching.isNotEmpty()) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Continue watching", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        items(continueWatching, key = { "cw-" + it.uri.toString() }) { entry ->
+                            val resume = resumePositions[entry.uri.toString()] ?: 0L
+                            ElevatedCard(
+                                modifier = Modifier.width(184.dp).clickable { onOpen(entry, allEntries) },
+                                shape = RoundedCornerShape(14.dp)
+                            ) {
+                                Column {
+                                    VideoThumbnail(entry, Modifier.fillMaxWidth().aspectRatio(16f / 9f))
+                                    LinearProgressIndicator(
+                                        progress = {
+                                            if (entry.durationMs > 0L)
+                                                (resume.toFloat() / entry.durationMs.toFloat()).coerceIn(0f, 1f)
+                                            else 0f
+                                        },
+                                        modifier = Modifier.fillMaxWidth().height(3.dp)
+                                    )
+                                    Column(Modifier.padding(9.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                        Text(entry.name, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        Text(
+                                            libraryMediaClock((entry.durationMs - resume).coerceAtLeast(0L)) + " left • Resume " + libraryMediaClock(resume),
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1, overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if (showCreatePlaylist) {
+            AlertDialog(
+                onDismissRequest = { showCreatePlaylist = false },
+                title = { Text("New playlist") },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedTextField(
+                            value = newPlaylistName, onValueChange = { newPlaylistName = it },
+                            singleLine = true, label = { Text("Playlist name") }
+                        )
+                        if (newPlaylistName.trim().isNotBlank() && playlists.containsKey(newPlaylistName.trim())) {
+                            Text("A playlist with this name already exists.", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.labelSmall)
+                        }
+                    }
+                },
+                confirmButton = {
+                    TextButton(
+                        enabled = newPlaylistName.trim().isNotBlank() && !playlists.containsKey(newPlaylistName.trim()),
+                        onClick = { createPlaylist(newPlaylistName); showCreatePlaylist = false }
+                    ) { Text("Create") }
+                },
+                dismissButton = { TextButton(onClick = { showCreatePlaylist = false }) { Text("Cancel") } }
+            )
+        }
+        addToPlaylistEntry?.let { entry ->
+            AlertDialog(
+                onDismissRequest = { addToPlaylistEntry = null },
+                title = { Text("Add to playlist") },
+                text = {
+                    Column(Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState())) {
+                        Text(entry.name, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Spacer(Modifier.height(8.dp))
+                        if (playlists.isEmpty()) {
+                            Text("No playlists yet. Create one below.", style = MaterialTheme.typography.bodySmall)
+                        }
+                        playlists.forEach { (name, uris) ->
+                            val alreadyIn = entry.uri.toString() in uris
+                            Row(
+                                Modifier.fillMaxWidth().clickable(enabled = !alreadyIn) {
+                                    addToPlaylist(name, entry); addToPlaylistEntry = null
+                                }.padding(vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(Icons.Default.QueueMusic, null, tint = MaterialTheme.colorScheme.primary)
+                                Spacer(Modifier.width(10.dp))
+                                Column(Modifier.weight(1f)) {
+                                    Text(name, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Text(
+                                        if (alreadyIn) "Already in this playlist" else "${uris.size} songs",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                if (alreadyIn) Icon(Icons.Default.Check, null, tint = MaterialTheme.colorScheme.primary)
+                            }
+                        }
+                        Spacer(Modifier.height(8.dp))
+                        OutlinedTextField(
+                            value = newPlaylistName, onValueChange = { newPlaylistName = it },
+                            singleLine = true, label = { Text("New playlist name") },
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                },
+                confirmButton = {
+                    TextButton(
+                        enabled = newPlaylistName.trim().isNotBlank() && !playlists.containsKey(newPlaylistName.trim()),
+                        onClick = {
+                            createPlaylist(newPlaylistName, entry)
+                            newPlaylistName = ""
+                            addToPlaylistEntry = null
+                        }
+                    ) { Text("Create & add") }
+                },
+                dismissButton = { TextButton(onClick = { addToPlaylistEntry = null }) { Text("Cancel") } }
+            )
         }
 
         when {
@@ -446,6 +663,57 @@ internal fun MediaLibraryScreen(
                     CircularProgressIndicator()
                 }
             }
+            libraryTab == "Playlists" && selectedPlaylist == null -> {
+                if (playlists.isEmpty()) {
+                    EmptyLibrary(isVideo, query, libraryTab) { query = "" }
+                } else {
+                    LazyColumn(
+                        modifier = Modifier.fillMaxSize(),
+                        contentPadding = PaddingValues(start = 14.dp, end = 14.dp, bottom = 22.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        items(playlists.entries.toList(), key = { it.key }) { (name, uris) ->
+                            val songs = uris.mapNotNull { uri -> allEntries.firstOrNull { it.uri.toString() == uri } }
+                            ElevatedCard(
+                                modifier = Modifier.fillMaxWidth().clickable { selectedPlaylist = name },
+                                shape = RoundedCornerShape(17.dp)
+                            ) {
+                                Row(Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    val first = songs.firstOrNull()
+                                    if (first != null) {
+                                        AlbumArtwork(first, Modifier.size(54.dp).clip(RoundedCornerShape(10.dp)))
+                                    } else {
+                                        Box(
+                                            Modifier.size(54.dp).clip(RoundedCornerShape(10.dp))
+                                                .background(MaterialTheme.colorScheme.surfaceVariant),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Icon(Icons.Default.QueueMusic, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(28.dp))
+                                        }
+                                    }
+                                    Spacer(Modifier.width(12.dp))
+                                    Column(Modifier.weight(1f)) {
+                                        Text(name, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        Text(
+                                            "${songs.size} songs" +
+                                                if (songs.isNotEmpty()) " • " + libraryMediaClock(songs.sumOf { it.durationMs }) else " • Add songs from the list",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                    IconButton(onClick = {
+                                        savePlaylists(playlists - name)
+                                        if (selectedPlaylist == name) selectedPlaylist = null
+                                    }) {
+                                        Icon(Icons.Default.Delete, "Delete playlist", tint = MaterialTheme.colorScheme.error)
+                                    }
+                                    Icon(Icons.Default.ChevronRight, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
             isGroupTab && selectedGroup == null -> {
                 if (groups.isEmpty()) {
                     EmptyLibrary(isVideo, query) { query = "" }
@@ -455,26 +723,33 @@ internal fun MediaLibraryScreen(
                         contentPadding = PaddingValues(start = 14.dp, end = 14.dp, bottom = 22.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        items(groups, key = { it.first }) { (name, count) ->
+                        items(groups, key = { it.first }) { (name, count, totalDuration) ->
                             ElevatedCard(
                                 modifier = Modifier.fillMaxWidth().clickable { selectedGroup = name },
                                 shape = RoundedCornerShape(17.dp)
                             ) {
-                                Row(Modifier.fillMaxWidth().padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
-                                    Icon(
-                                        when (libraryTab) {
-                                            "Albums" -> Icons.Default.Album
-                                            "Artists" -> Icons.Default.Person
-                                            else -> Icons.Default.Folder
-                                        },
-                                        null,
-                                        tint = MaterialTheme.colorScheme.primary,
-                                        modifier = Modifier.size(34.dp)
-                                    )
+                                Row(Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    val representative = searched.firstOrNull { groupKey(it) == name }
+                                    when {
+                                        libraryTab == "Albums" && representative != null ->
+                                            AlbumArtwork(representative, Modifier.size(54.dp).clip(RoundedCornerShape(10.dp)))
+                                        isVideo && representative != null ->
+                                            VideoThumbnail(representative, Modifier.size(width = 76.dp, height = 48.dp).clip(RoundedCornerShape(10.dp)))
+                                        else -> Icon(
+                                            when (libraryTab) {
+                                                "Albums" -> Icons.Default.Album
+                                                "Artists" -> Icons.Default.Person
+                                                else -> Icons.Default.Folder
+                                            },
+                                            null,
+                                            tint = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.size(34.dp)
+                                        )
+                                    }
                                     Spacer(Modifier.width(12.dp))
                                     Column(Modifier.weight(1f)) {
                                         Text(name, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                        Text("$count items", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                        Text("$count items" + if (totalDuration > 0L) " • " + libraryMediaClock(totalDuration) else "", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                     }
                                     Icon(Icons.Default.ChevronRight, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
                                 }
@@ -500,10 +775,36 @@ internal fun MediaLibraryScreen(
                             shape = RoundedCornerShape(15.dp)
                         ) {
                             Column {
-                                if (isVideo) {
-                                    VideoThumbnail(entry, Modifier.fillMaxWidth().aspectRatio(16f / 9f))
-                                } else {
-                                    AlbumArtwork(entry, Modifier.fillMaxWidth().aspectRatio(1f))
+                                Box {
+                                    if (isVideo) {
+                                        VideoThumbnail(entry, Modifier.fillMaxWidth().aspectRatio(16f / 9f))
+                                    } else {
+                                        AlbumArtwork(entry, Modifier.fillMaxWidth().aspectRatio(1f))
+                                    }
+                                    IconButton(
+                                        onClick = { toggleFavorite(entry) },
+                                        modifier = Modifier.align(Alignment.TopEnd)
+                                            .background(
+                                                MaterialTheme.colorScheme.surface.copy(alpha = 0.75f),
+                                                RoundedCornerShape(bottomStart = 12.dp)
+                                            )
+                                    ) {
+                                        Icon(
+                                            if (entry.uri.toString() in favoriteUris) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
+                                            "Toggle favorite",
+                                            tint = if (entry.uri.toString() in favoriteUris)
+                                                MaterialTheme.colorScheme.error
+                                            else MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.size(20.dp)
+                                        )
+                                    }
+                                }
+                                val gridResume = resumePositions[entry.uri.toString()]
+                                if (gridResume != null && entry.durationMs > 0L && gridResume < entry.durationMs - 5_000L) {
+                                    LinearProgressIndicator(
+                                        progress = { (gridResume.toFloat() / entry.durationMs.toFloat()).coerceIn(0f, 1f) },
+                                        modifier = Modifier.fillMaxWidth().height(3.dp)
+                                    )
                                 }
                                 Column(Modifier.padding(9.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                     Text(entry.name, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -576,6 +877,26 @@ internal fun MediaLibraryScreen(
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
                                     )
+                                    val listResume = resumePositions[entry.uri.toString()]
+                                    if (listResume != null && entry.durationMs > 0L && listResume < entry.durationMs - 5_000L) {
+                                        LinearProgressIndicator(
+                                            progress = { (listResume.toFloat() / entry.durationMs.toFloat()).coerceIn(0f, 1f) },
+                                            modifier = Modifier.fillMaxWidth().height(3.dp)
+                                        )
+                                    }
+                                }
+                                if (!isVideo && libraryTab != "Playlists") {
+                                    IconButton(onClick = { newPlaylistName = ""; addToPlaylistEntry = entry }) {
+                                        Icon(Icons.Default.PlaylistAdd, "Add to playlist", tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    }
+                                }
+                                if (libraryTab == "Playlists" && selectedPlaylist != null) {
+                                    IconButton(onClick = {
+                                        val name = selectedPlaylist!!
+                                        savePlaylists(playlists + (name to playlists[name].orEmpty().filter { it != entry.uri.toString() }))
+                                    }) {
+                                        Icon(Icons.Default.Close, "Remove from playlist", tint = MaterialTheme.colorScheme.error)
+                                    }
                                 }
                                 IconButton(onClick = { toggleFavorite(entry) }) {
                                     Icon(
@@ -610,6 +931,7 @@ private fun EmptyLibrary(isVideo: Boolean, query: String, tab: String = "All", o
                     query.isNotBlank() -> "No matching files"
                     tab == "Recent" -> "Nothing watched yet"
                     tab == "Favorites" -> "No favorites yet"
+                    tab == "Playlists" -> "No playlists yet"
                     else -> "No media found"
                 },
                 style = MaterialTheme.typography.titleMedium,
@@ -620,6 +942,7 @@ private fun EmptyLibrary(isVideo: Boolean, query: String, tab: String = "All", o
                     query.isNotBlank() -> "Try another search."
                     tab == "Recent" -> "Videos you watch will appear here, ready to resume."
                     tab == "Favorites" -> "Tap the heart on any item to keep it here."
+                    tab == "Playlists" -> "Create a playlist, then add songs with the playlist button on any song."
                     else -> "Add media to your device or refresh the library."
                 },
                 color = MaterialTheme.colorScheme.onSurfaceVariant

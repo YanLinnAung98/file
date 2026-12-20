@@ -22,16 +22,20 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 
 private val appAccentOptions = linkedMapOf(
     "Ocean Blue" to Color(0xFF2457D6),
     "Royal Purple" to Color(0xFF7654C8),
-    "Emerald" to Color(0xFF16865B),
-    "Teal" to Color(0xFF0F9D91),
-    "Sunset Orange" to Color(0xFFE47732),
-    "Rose" to Color(0xFFD64F78),
+    "Emerald" to Color(0xFF12734D),
+    "Teal" to Color(0xFF0B7A6E),
+    "Sunset Orange" to Color(0xFFC2571B),
+    "Rose" to Color(0xFFBE3A63),
     "Slate" to Color(0xFF52647D)
 )
 
@@ -58,19 +62,20 @@ internal fun AppSettingsScreen(
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Text("Personalize your workspace", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+            Text("Personalize your workspace • စိတ်ကြိုက်ပြင်ဆင်ရန်", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
             Text("Control the appearance and everyday file browsing experience.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
 
-        SettingsSection(title = "Appearance", icon = Icons.Default.Palette) {
+        SettingsSection(title = "Appearance • အသွင်အပြင်", icon = Icons.Default.Palette) {
             Text("Theme", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
             Text("Follow your device or choose a fixed appearance.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 listOf("System", "Light", "Dark").forEach { option ->
                     FilterChip(
+                        modifier = Modifier.weight(1f),
                         selected = themeMode == option,
                         onClick = { onThemeModeChange(option) },
-                        label = { Text(option) },
+                        label = { Text(option, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                         leadingIcon = {
                             Icon(
                                 when (option) {
@@ -93,17 +98,17 @@ internal fun AppSettingsScreen(
                             val selected = accentName == name
                             val swatchScale by animateFloatAsState(if (selected) 1f else 0.88f, animationSpec = tween(180), label = "accent-swatch-scale")
                             Column(
-                                Modifier.weight(1f).clickable { onAccentChange(name) }.padding(vertical = 4.dp),
+                                Modifier.weight(1f).clickable { onAccentChange(name) }.padding(vertical = 6.dp),
                                 horizontalAlignment = Alignment.CenterHorizontally,
                                 verticalArrangement = Arrangement.spacedBy(4.dp)
                             ) {
                                 Box(
-                                    Modifier.size(34.dp).graphicsLayer { scaleX = swatchScale; scaleY = swatchScale }.background(color, CircleShape),
+                                    Modifier.size(40.dp).graphicsLayer { scaleX = swatchScale; scaleY = swatchScale }.background(color, CircleShape),
                                     contentAlignment = Alignment.Center
                                 ) {
-                                    if (selected) Icon(Icons.Default.Check, null, tint = Color.White, modifier = Modifier.size(19.dp))
+                                    if (selected) Icon(Icons.Default.Check, null, tint = if (color.luminance() > 0.25f) Color(0xFF172033) else Color.White, modifier = Modifier.size(20.dp))
                                 }
-                                Text(name, style = MaterialTheme.typography.labelSmall, color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+                                Text(name, style = MaterialTheme.typography.labelSmall, color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2, textAlign = TextAlign.Center, fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal)
                             }
                         }
                         repeat(4 - rowOptions.size) { Spacer(Modifier.weight(1f)) }
@@ -112,7 +117,7 @@ internal fun AppSettingsScreen(
             }
         }
 
-        SettingsSection(title = "File browsing", icon = Icons.Default.FolderOpen) {
+        SettingsSection(title = "File browsing • ဖိုင်ကြည့်ရှုမှု", icon = Icons.Default.FolderOpen) {
             SettingsSwitchRow(
                 title = "Default grid view",
                 description = "Show files as icon tiles instead of a list.",
@@ -140,10 +145,10 @@ internal fun AppSettingsScreen(
 
         CopyVerifyModeSection()
 
-        SettingsSection(title = "Safety", icon = Icons.Default.Security) {
+        SettingsSection(title = "Safety • လုံခြုံရေး", icon = Icons.Default.Security) {
             SettingsSwitchRow(
                 title = "Confirm before deleting",
-                description = "Ask before moving selected files to deletion.",
+                description = "Ask for confirmation before files are deleted.",
                 checked = confirmBeforeDelete,
                 onCheckedChange = onConfirmBeforeDeleteChange,
                 icon = Icons.Default.DeleteOutline
@@ -169,11 +174,17 @@ private fun SettingsSection(
     icon: androidx.compose.ui.graphics.vector.ImageVector,
     content: @Composable ColumnScope.() -> Unit
 ) {
-    Card(Modifier.animateContentSize(tween(220)), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+    Card(
+        Modifier.animateContentSize(tween(220)),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+    ) {
         Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(9.dp)) {
-                Icon(icon, null, tint = MaterialTheme.colorScheme.primary)
-                Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Surface(shape = CircleShape, color = MaterialTheme.colorScheme.primaryContainer) {
+                    Icon(icon, null, tint = MaterialTheme.colorScheme.onPrimaryContainer, modifier = Modifier.padding(7.dp).size(19.dp))
+                }
+                Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
             }
             content()
         }
@@ -188,7 +199,10 @@ private fun SettingsSwitchRow(
     onCheckedChange: (Boolean) -> Unit,
     icon: androidx.compose.ui.graphics.vector.ImageVector
 ) {
-    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+    Row(
+        Modifier.fillMaxWidth().clickable { onCheckedChange(!checked) }.padding(vertical = 2.dp),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
         Icon(icon, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text(title, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
@@ -226,21 +240,16 @@ private fun CopyVerifyModeSection() {
     SettingsSection(title = "Copy speed / ကူးယူမှု", icon = Icons.Default.Speed) {
         CopyModeRow(
             title = "Verified copy (SHA-256 စစ်ပြီး)",
-            description = "Safest (default). After copying, the destination file is read back and its " +
-                "SHA-256 is compared with the source, so silent USB/storage corruption is caught. " +
-                "Slower: every file is read twice. / " +
-                "အလုံခြုံဆုံး (default)။ ကူးပြီးရင် destination file ကို ပြန်ဖတ်ပြီး SHA-256 တိုက်စစ်ပါတယ်။ ဒါပေမယ့် file ကို နှစ်ခါဖတ်ရလို့ ပိုနှေးပါတယ်။",
+            description = "Safest (default). Destination is read back and SHA-256-checked, so silent USB corruption is caught — but every file is read twice. " +
+                "အလုံခြုံဆုံး (default) — SHA-256 တိုက်စစ်သော်လည်း နှစ်ခါဖတ်ရလို့ ပိုနှေးသည်။",
             selected = copyMode != DurableTransferWorker.COPY_MODE_FAST,
             onClick = { select(DurableTransferWorker.COPY_MODE_VERIFIED) }
         )
         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
         CopyModeRow(
             title = "Fast copy (အမြန်)",
-            description = "Faster, especially for large USB videos: only the copied size is checked, " +
-                "the destination is not read back and no SHA-256 is computed, so silent corruption " +
-                "would not be detected. Move/cut always uses verified copy before the source is " +
-                "deleted, even in fast mode. / " +
-                "အမြန်ကူးယူမှု — အရွယ်အစားကိုသာ စစ်ပါတယ်၊ ပြန်မဖတ်ပါ။ ရွှေ့ပြောင်းမှု (move/cut) မှာတော့ မူရင်း file မဖျက်ခင် verified ကိုသာ အမြဲသုံးပါတယ်။",
+            description = "Faster for large USB videos: only the copied size is checked, no read-back, so silent corruption would not be detected. Move/cut always stays verified. " +
+                "အမြန်ကူးယူမှု — အရွယ်အစားသာ စစ်သည်။ Move/cut တွင် verified ကိုသာ အမြဲသုံးသည်။",
             selected = copyMode == DurableTransferWorker.COPY_MODE_FAST,
             onClick = { select(DurableTransferWorker.COPY_MODE_FAST) }
         )

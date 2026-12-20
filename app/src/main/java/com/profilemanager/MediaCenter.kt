@@ -15,16 +15,23 @@ import android.provider.MediaStore
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.pdf.PdfRenderer
+import android.content.ClipData
 import android.content.Intent
 import android.content.pm.ActivityInfo
 import android.content.res.Configuration
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.unit.IntSize
 import android.provider.OpenableColumns
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
@@ -42,14 +49,16 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.draw.blur
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalConfiguration
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -100,14 +109,67 @@ private fun decodeAlbumArtwork(bytes: ByteArray): Bitmap? {
 private fun mediaKind(name: String, mime: String?): MediaKind {
     val ext = name.substringAfterLast('.', "").lowercase()
     return when {
-        mime?.startsWith("video/") == true || ext in setOf("mp4","m4v","mov","3gp","webm","mkv","ts","mpeg","mpg","avi","flv","wmv") -> MediaKind.VIDEO
+        // Editable text first (extension wins over MIME, so ".ts" is
+        // TypeScript here, never video/mp2t). MainActivity routes these to
+        // the text editor before MediaCenter; this keeps any direct call
+        // consistent instead of double-opening in two viewers.
+        isEditableTextFile(name, mime) -> MediaKind.TEXT
+        mime?.startsWith("video/") == true || ext in setOf("mp4","m4v","mov","3gp","webm","mkv","mpeg","mpg","avi","flv","wmv") -> MediaKind.VIDEO
         mime?.startsWith("audio/") == true || ext in setOf("mp3","m4a","aac","ogg","opus","wav","flac","amr","mid","midi","wma") -> MediaKind.AUDIO
         mime?.startsWith("image/") == true || ext in setOf("jpg","jpeg","png","webp","gif","bmp","heic","heif","avif","svg","tif","tiff") -> MediaKind.IMAGE
         mime == "application/pdf" || ext == "pdf" -> MediaKind.PDF
-        ext in setOf("txt","md","log","json","xml","html","htm","css","js","kt","java","py","csv","srt","vtt","ini","yaml","yml") -> MediaKind.TEXT
         ext in setOf("zip","cbz") -> MediaKind.ARCHIVE
         else -> MediaKind.OTHER
     }
+}
+
+/** PDF viewer states: loading is distinct from failure (no error flash). */
+private sealed interface PdfViewerState {
+    data object Loading : PdfViewerState
+    data class Ready(val bitmap: Bitmap, val pageCount: Int, val page: Int) : PdfViewerState
+    data class Failed(val message: String) : PdfViewerState
+}
+
+private data class ArchiveEntryInfo(val name: String, val isDirectory: Boolean, val size: Long)
+
+private sealed interface ArchiveViewerState {
+    data object Loading : ArchiveViewerState
+    data class Ready(
+        val entries: List<ArchiveEntryInfo>,
+        val truncated: Boolean,
+        val totalBytes: Long,
+        val knownSizes: Int
+    ) : ArchiveViewerState
+    data class Failed(val message: String) : ArchiveViewerState
+}
+
+/** Share one file through the system chooser; failure is a toast, not a crash. */
+private fun shareViewerFile(context: Context, uri: android.net.Uri, name: String, mime: String?) {
+    runCatching {
+        val share = Intent(Intent.ACTION_SEND).apply {
+            type = mime ?: "*/*"
+            putExtra(Intent.EXTRA_STREAM, uri)
+            clipData = ClipData.newUri(context.contentResolver, name, uri)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        context.startActivity(Intent.createChooser(share, "Share $name"))
+    }.onFailure {
+        android.widget.Toast.makeText(
+            context, "Share failed: ${it.message ?: "no app can receive this file"}",
+            android.widget.Toast.LENGTH_LONG
+        ).show()
+    }
+}
+
+/**
+ * Clamp a zoom pan offset so the content can never be dragged off-screen
+ * and lost: at scale 1 the offset is always 0, and it grows only with the
+ * amount the scaled content overflows the container.
+ */
+private fun clampViewerOffset(offset: Float, scale: Float, containerPx: Int): Float {
+    if (scale <= 1f || containerPx <= 0) return 0f
+    val max = containerPx * (scale - 1f) / 2f
+    return offset.coerceIn(-max, max)
 }
 
 @androidx.annotation.OptIn(UnstableApi::class)
@@ -168,8 +230,21 @@ internal fun MediaCenter(uri: android.net.Uri, fileName: String, fileSize: Long,
     var draggingSeek by remember(uri) { mutableStateOf(false) }
     var seekPreviewPosition by remember(uri) { mutableLongStateOf(0L) }
     var seekDragOffset by remember(uri) { mutableFloatStateOf(0f) }
-    var sleepMinutes by remember(uri) { mutableIntStateOf(0) }
-    var sleepRemaining by remember(uri) { mutableIntStateOf(0) }
+    var sleepEndsAtMs by remember(uri) { mutableLongStateOf(0L) }
+    var sleepRemainingSeconds by remember(uri) { mutableIntStateOf(0) }
+    var videoControlsVisible by remember(uri) { mutableStateOf(true) }
+    var videoPosition by remember(uri) { mutableLongStateOf(0L) }
+    var videoDuration by remember(uri) { mutableLongStateOf(0L) }
+    var videoBuffered by remember(uri) { mutableLongStateOf(0L) }
+    var videoSeekInProgress by remember(uri) { mutableStateOf(false) }
+    var videoIsPlaying by remember(uri) { mutableStateOf(false) }
+    var videoBuffering by remember(uri) { mutableStateOf(false) }
+    var audioBuffered by remember(uri) { mutableLongStateOf(0L) }
+    var currentMediaUri by remember(uri) { mutableStateOf(uri) }
+    var currentQueueIndex by remember(uri) { mutableIntStateOf(0) }
+    var seekStartPosition by remember(uri) { mutableLongStateOf(0L) }
+    var volumeDragAccum by remember(uri) { mutableFloatStateOf(0f) }
+    var lastAudibleVolume by remember(uri) { mutableFloatStateOf(1f) }
     var sleepMenu by remember(uri) { mutableStateOf(false) }
     var gestureHint by remember(uri) { mutableStateOf("") }
     var inPip by remember(uri) { mutableStateOf(false) }
@@ -179,8 +254,26 @@ internal fun MediaCenter(uri: android.net.Uri, fileName: String, fileSize: Long,
     var externalSubtitleName by remember(uri) { mutableStateOf<String?>(null) }
     var playbackError by remember(uri) { mutableStateOf<String?>(null) }
     var shuffleEnabled by remember(uri) { mutableStateOf(mediaSettings.getBoolean("shuffle_enabled", false)) }
-    var repeatMode by remember(uri) { mutableIntStateOf(mediaSettings.getInt("repeat_mode", androidx.media3.common.Player.REPEAT_MODE_OFF).coerceIn(androidx.media3.common.Player.REPEAT_MODE_OFF, androidx.media3.common.Player.REPEAT_MODE_ONE)) }
+    // REPEAT_MODE_ALL (2) is the max, not REPEAT_MODE_ONE (1): clamping to
+    // ONE would silently turn a saved "repeat all" into "repeat one".
+    var repeatMode by remember(uri) { mutableIntStateOf(mediaSettings.getInt("repeat_mode", androidx.media3.common.Player.REPEAT_MODE_OFF).coerceIn(androidx.media3.common.Player.REPEAT_MODE_OFF, androidx.media3.common.Player.REPEAT_MODE_ALL)) }
     var audioIsPlaying by remember(uri) { mutableStateOf(false) }
+    // Same prefs/keys the library uses, so a heart here shows there too.
+    val favoritesPrefsName = if (kind == MediaKind.VIDEO) "video_library" else "audio_library"
+    var favoriteUris by remember(uri, kind) {
+        mutableStateOf(
+            context.getSharedPreferences(favoritesPrefsName, Context.MODE_PRIVATE)
+                .getStringSet("favorites", emptySet())?.toSet() ?: emptySet()
+        )
+    }
+    fun toggleCurrentFavorite() {
+        val target = currentMediaUri.toString()
+        val updated = favoriteUris.toMutableSet()
+        if (!updated.add(target)) updated.remove(target)
+        favoriteUris = updated
+        context.getSharedPreferences(favoritesPrefsName, Context.MODE_PRIVATE)
+            .edit().putStringSet("favorites", updated).apply()
+    }
     var audioTitle by remember(uri) { mutableStateOf(fileName.substringBeforeLast(".")) }
     var audioArtist by remember(uri) { mutableStateOf("") }
     var audioAlbum by remember(uri) { mutableStateOf("") }
@@ -221,6 +314,20 @@ internal fun MediaCenter(uri: android.net.Uri, fileName: String, fileSize: Long,
         SessionToken(context, ComponentName(context, PlaybackService::class.java))
     }
     var player by remember { mutableStateOf<MediaController?>(null) }
+    fun cycleRepeatMode() {
+        repeatMode = when (repeatMode) {
+            androidx.media3.common.Player.REPEAT_MODE_OFF -> androidx.media3.common.Player.REPEAT_MODE_ALL
+            androidx.media3.common.Player.REPEAT_MODE_ALL -> androidx.media3.common.Player.REPEAT_MODE_ONE
+            else -> androidx.media3.common.Player.REPEAT_MODE_OFF
+        }
+        mediaSettings.edit().putInt("repeat_mode", repeatMode).apply()
+        player?.repeatMode = repeatMode
+    }
+    fun toggleShuffle() {
+        shuffleEnabled = !shuffleEnabled
+        mediaSettings.edit().putBoolean("shuffle_enabled", shuffleEnabled).apply()
+        player?.shuffleModeEnabled = shuffleEnabled
+    }
     val externalSubtitlePicker = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocument()
     ) { subtitleUri ->
@@ -428,13 +535,29 @@ internal fun MediaCenter(uri: android.net.Uri, fileName: String, fileSize: Long,
             savePlaybackState(controller)
         }
     }
-    LaunchedEffect(sleepMinutes) {
-        if (sleepMinutes > 0) {
-            sleepRemaining = sleepMinutes
-            while (sleepRemaining > 0) { kotlinx.coroutines.delay(60_000); sleepRemaining-- }
+    // Deadline-based sleep timer: precise mm:ss countdown, re-selecting the
+    // same length restarts it, cancelling clears it immediately.
+    LaunchedEffect(sleepEndsAtMs) {
+        if (sleepEndsAtMs > 0L) {
+            while (true) {
+                val remainingMs = sleepEndsAtMs - System.currentTimeMillis()
+                if (remainingMs <= 0L) break
+                sleepRemainingSeconds = ((remainingMs + 999L) / 1000L).toInt()
+                kotlinx.coroutines.delay(500L)
+            }
             player?.pause()
-            sleepMinutes = 0
-            sleepRemaining = 0
+            gestureHint = "Sleep timer • Playback paused"
+            sleepEndsAtMs = 0L
+            sleepRemainingSeconds = 0
+        } else {
+            sleepRemainingSeconds = 0
+        }
+    }
+    // Auto-hide video controls in landscape fullscreen while playing.
+    LaunchedEffect(videoControlsVisible, videoIsPlaying, isLandscape, controlsLocked, playbackError) {
+        if (isLandscape && videoControlsVisible && videoIsPlaying && !controlsLocked && playbackError == null) {
+            kotlinx.coroutines.delay(3_500L)
+            videoControlsVisible = false
         }
     }
 
@@ -446,9 +569,29 @@ internal fun MediaCenter(uri: android.net.Uri, fileName: String, fileSize: Long,
                     audioPosition = (player?.currentPosition ?: 0L).coerceAtLeast(0L)
                 }
                 audioIsPlaying = player?.isPlaying == true
+                audioBuffered = (player?.bufferedPosition ?: 0L).coerceAtLeast(0L)
+                currentMediaUri = player?.currentMediaItem?.localConfiguration?.uri ?: uri
+                currentQueueIndex = player?.currentMediaItemIndex ?: 0
                 currentAudioUri = player?.currentMediaItem?.localConfiguration?.uri ?: uri
                 audioTitle = player?.currentMediaItem?.mediaMetadata?.title?.toString()?.takeIf { it.isNotBlank() } ?: queueNames[currentAudioUri]?.substringBeforeLast(".") ?: fileName.substringBeforeLast(".")
                 kotlinx.coroutines.delay(500)
+            }
+        }
+    }
+
+    LaunchedEffect(player, kind) {
+        if (kind == MediaKind.VIDEO) {
+            while (true) {
+                videoDuration = (player?.duration ?: 0L).coerceAtLeast(0L)
+                if (!videoSeekInProgress) {
+                    videoPosition = (player?.currentPosition ?: 0L).coerceAtLeast(0L)
+                }
+                videoBuffered = (player?.bufferedPosition ?: 0L).coerceAtLeast(0L)
+                videoIsPlaying = player?.isPlaying == true
+                videoBuffering = player?.playbackState == androidx.media3.common.Player.STATE_BUFFERING
+                currentMediaUri = player?.currentMediaItem?.localConfiguration?.uri ?: uri
+                currentQueueIndex = player?.currentMediaItemIndex ?: 0
+                kotlinx.coroutines.delay(250L)
             }
         }
     }
@@ -532,7 +675,7 @@ internal fun MediaCenter(uri: android.net.Uri, fileName: String, fileSize: Long,
                 } else {
                     Column(Modifier.heightIn(max = 520.dp).verticalScroll(rememberScrollState())) {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
-                            Text(if (info.enabled) "Enabled" else "Disabled")
+                            Text(if (info.enabled) "Enabled — settings are remembered" else "Disabled")
                             Switch(checked = info.enabled, onCheckedChange = {
                                 PlaybackService.setEqualizerEnabled(it)
                                 equalizerData = PlaybackService.snapshotEqualizer()
@@ -545,8 +688,11 @@ internal fun MediaCenter(uri: android.net.Uri, fileName: String, fileSize: Long,
                             ) {
                                 info.presets.forEachIndexed { index, preset ->
                                     FilterChip(
-                                        selected = false,
+                                        selected = info.currentPreset == index,
                                         onClick = {
+                                            // Choosing a preset turns the EQ on,
+                                            // otherwise the choice is inaudible.
+                                            PlaybackService.setEqualizerEnabled(true)
                                             PlaybackService.useEqualizerPreset(index)
                                             equalizerData = PlaybackService.snapshotEqualizer()
                                         },
@@ -560,7 +706,7 @@ internal fun MediaCenter(uri: android.net.Uri, fileName: String, fileSize: Long,
                             Column(Modifier.fillMaxWidth().padding(top = 8.dp)) {
                                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                                     Text(if (frequency >= 1000) "${frequency / 1000} kHz" else "$frequency Hz", style = MaterialTheme.typography.labelMedium)
-                                    Text("${level / 100} dB", style = MaterialTheme.typography.labelMedium)
+                                    Text(String.format(java.util.Locale.US, "%+.1f dB", level / 100f), style = MaterialTheme.typography.labelMedium)
                                 }
                                 Slider(
                                     value = level.toFloat(),
@@ -690,15 +836,39 @@ internal fun MediaCenter(uri: android.net.Uri, fileName: String, fileSize: Long,
       MaterialTheme(colorScheme = PlayerDarkScheme) {
         Surface(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding(), color = Color(0xFF080B12)) {
             Column(Modifier.fillMaxSize()) {
-                if ((!isLandscape || kind != MediaKind.VIDEO) && !inPip) {
+                if (!inPip && !controlsLocked && (kind != MediaKind.VIDEO || !isLandscape || videoControlsVisible)) {
                 Row(Modifier.fillMaxWidth().background(Color(0xFF111827)).horizontalScroll(rememberScrollState()).padding(horizontal = 8.dp, vertical = 5.dp), verticalAlignment = Alignment.CenterVertically) {
                     IconButton(onClick = onClose) { Icon(Icons.Default.Close, "Close", tint = Color.White) }
                     Column(Modifier.widthIn(min = 140.dp, max = 260.dp)) {
-                        Text(fileName, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Text("${kind.name} • ${mediaFormatBytes(fileSize)}", color = Color.LightGray, style = MaterialTheme.typography.labelSmall)
+                        // Title follows the queue, not just the file first opened.
+                        Text(
+                            if (kind == MediaKind.AUDIO) audioTitle
+                            else queueNames[currentMediaUri] ?: fileName,
+                            color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Text(
+                            if ((kind == MediaKind.VIDEO || kind == MediaKind.AUDIO) && queueUris.size > 1)
+                                "${kind.name} • ${currentQueueIndex + 1} of ${queueUris.size}" +
+                                    (externalSubtitleName?.let { " • Subtitle: $it" } ?: "")
+                            else "${kind.name} • ${mediaFormatBytes(fileSize)}" +
+                                (externalSubtitleName?.let { " • Subtitle: $it" } ?: ""),
+                            color = Color.LightGray, style = MaterialTheme.typography.labelSmall,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    if (kind == MediaKind.VIDEO || kind == MediaKind.AUDIO) {
+                        val isFavorite = currentMediaUri.toString() in favoriteUris
+                        IconButton(onClick = { toggleCurrentFavorite() }) {
+                            Icon(
+                                if (isFavorite) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
+                                if (isFavorite) "Remove from favorites" else "Add to favorites",
+                                tint = if (isFavorite) Color(0xFFFF8A80) else Color.White
+                            )
+                        }
                     }
                     if (kind == MediaKind.VIDEO) {
-                        IconButton(onClick = {
+                        TextButton(onClick = {
                             if (!frameCaptureBusy) {
                                 val controller = player
                                 val captureUri = controller?.currentMediaItem?.localConfiguration?.uri ?: uri
@@ -734,9 +904,10 @@ internal fun MediaCenter(uri: android.net.Uri, fileName: String, fileSize: Long,
                             }
                         }, enabled = !frameCaptureBusy) {
                             if (frameCaptureBusy) CircularProgressIndicator(Modifier.size(20.dp), color = Color.White, strokeWidth = 2.dp)
-                            else Icon(Icons.Default.PhotoCamera, "Capture frame as photo", tint = Color.White)
+                            else Icon(Icons.Default.PhotoCamera, "Capture frame as photo", tint = Color.White, modifier = Modifier.size(20.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("Frame", color = Color.White, style = MaterialTheme.typography.labelMedium, maxLines = 1, softWrap = false)
                         }
-                        Text("Frame", color = Color.White, style = MaterialTheme.typography.labelMedium)
                         IconButton(onClick = { controlsLocked = !controlsLocked }) {
                             Icon(if (controlsLocked) Icons.Default.Lock else Icons.Default.LockOpen, if (controlsLocked) "Unlock controls" else "Lock controls", tint = Color.White)
                         }
@@ -787,13 +958,33 @@ internal fun MediaCenter(uri: android.net.Uri, fileName: String, fileSize: Long,
                         if (playlistMenu) {
                             AlertDialog(
                                 onDismissRequest = { playlistMenu = false },
-                                title = { Text("Queue • " + queueUris.size) },
+                                title = {
+                                    Column {
+                                        Text("Queue • " + queueUris.size)
+                                        Text(
+                                            listOfNotNull(
+                                                if (shuffleEnabled) "Shuffle on" else null,
+                                                when (repeatMode) {
+                                                    androidx.media3.common.Player.REPEAT_MODE_ONE -> "Repeat one"
+                                                    androidx.media3.common.Player.REPEAT_MODE_ALL -> "Repeat all"
+                                                    else -> null
+                                                }
+                                            ).joinToString(" • ").ifBlank { "Tap a title to play it" },
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                },
                                 text = {
                                     LazyColumn(Modifier.heightIn(max = 440.dp)) {
                                         itemsIndexed(queueUris, key = { _, itemUri -> itemUri.toString() }) { index, itemUri ->
-                                            val isCurrent = index == (player?.currentMediaItemIndex ?: -1)
+                                            val isCurrent = index == currentQueueIndex
                                             Row(
-                                                Modifier.fillMaxWidth().padding(vertical = 2.dp),
+                                                Modifier.fillMaxWidth()
+                                                    .clip(RoundedCornerShape(10.dp))
+                                                    .background(if (isCurrent) MaterialTheme.colorScheme.surfaceVariant else Color.Transparent)
+                                                    .clickable { player?.seekTo(index, 0L); player?.play(); playlistMenu = false }
+                                                    .padding(vertical = 2.dp, horizontal = 4.dp),
                                                 verticalAlignment = Alignment.CenterVertically
                                             ) {
                                                 if (isCurrent) {
@@ -801,8 +992,10 @@ internal fun MediaCenter(uri: android.net.Uri, fileName: String, fileSize: Long,
                                                 } else {
                                                     Spacer(Modifier.width(20.dp))
                                                 }
+                                                Text("${index + 1}.", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                                 Text(
-                                                    queueNames[itemUri] ?: if (kind == MediaKind.AUDIO) "Track " + (index + 1) else "Video " + (index + 1),
+                                                    (queueNames[itemUri] ?: if (kind == MediaKind.AUDIO) "Track " + (index + 1) else "Video " + (index + 1)) +
+                                                        if (isCurrent) "  •  Now playing" else "",
                                                     modifier = Modifier.weight(1f).padding(horizontal = 8.dp),
                                                     maxLines = 1,
                                                     overflow = TextOverflow.Ellipsis,
@@ -843,20 +1036,35 @@ internal fun MediaCenter(uri: android.net.Uri, fileName: String, fileSize: Long,
                             )
                         }
                         Box {
-                            TextButton(onClick = { sleepMenu = true }) { Text(if (sleepRemaining > 0) "Sleep " + sleepRemaining + "m" else "Timer", color = Color.White, maxLines = 1, softWrap = false) }
+                            TextButton(onClick = { sleepMenu = true }) { Icon(Icons.Default.Bedtime, null, tint = Color.White, modifier = Modifier.size(18.dp)); Spacer(Modifier.width(4.dp)); Text(if (sleepRemainingSeconds > 0) "Sleep " + mediaClock(sleepRemainingSeconds * 1000L) else "Timer", color = Color.White, maxLines = 1, softWrap = false) }
                             DropdownMenu(expanded = sleepMenu, onDismissRequest = { sleepMenu = false }) {
-                                listOf(0, 15, 30, 45, 60, 90).forEach { minutes ->
-                                    DropdownMenuItem(text = { Text(if (minutes == 0) "Cancel timer" else minutes.toString() + " minutes") }, onClick = { sleepMinutes = minutes; if (minutes == 0) sleepRemaining = 0; sleepMenu = false })
+                                listOf(0, 5, 10, 15, 30, 45, 60, 90).forEach { minutes ->
+                                    DropdownMenuItem(
+                                        text = { Text(if (minutes == 0) "Cancel timer" else minutes.toString() + " minutes") },
+                                        leadingIcon = {
+                                            if (minutes == 0 && sleepEndsAtMs == 0L) Icon(Icons.Default.Check, null)
+                                            else if (minutes > 0 && sleepRemainingSeconds in (minutes * 60 - 30)..(minutes * 60)) Icon(Icons.Default.Check, null)
+                                        },
+                                        onClick = {
+                                            sleepEndsAtMs = if (minutes == 0) 0L
+                                                else System.currentTimeMillis() + minutes * 60_000L
+                                            sleepMenu = false
+                                        }
+                                    )
                                 }
                             }
                         }
                         Box {
-                            TextButton(onClick = { speedMenu = true }) { Text("${speed}×", color = Color.White, maxLines = 1, softWrap = false) }
+                            TextButton(onClick = { speedMenu = true }) { Text(if (speed == 1f) "1× Normal" else "${speed}×", color = Color.White, maxLines = 1, softWrap = false) }
                             DropdownMenu(expanded = speedMenu, onDismissRequest = { speedMenu = false }) {
                                 listOf(0.5f, 0.75f, 1f, 1.25f, 1.5f, 1.75f, 2f).forEach { value ->
-                                    DropdownMenuItem(text = { Text("${value}×") }, onClick = {
-                                        speed = value; mediaSettings.edit().putFloat("playback_speed", value).apply(); player?.setPlaybackSpeed(value); speedMenu = false
-                                    })
+                                    DropdownMenuItem(
+                                        text = { Text(if (value == 1f) "1× Normal" else "${value}×") },
+                                        leadingIcon = { if (speed == value) Icon(Icons.Default.Check, null) },
+                                        onClick = {
+                                            speed = value; mediaSettings.edit().putFloat("playback_speed", value).apply(); player?.setPlaybackSpeed(value); speedMenu = false
+                                        }
+                                    )
                                 }
                             }
                         }
@@ -870,42 +1078,16 @@ internal fun MediaCenter(uri: android.net.Uri, fileName: String, fileSize: Long,
                             AndroidView(factory = { viewContext ->
                                 PlayerView(viewContext).apply {
                                     this.player = player
-                                    useController = !controlsLocked && !inPip
-                                    controllerShowTimeoutMs = 3000
-                                    controllerHideOnTouch = true
-                                    setShowSubtitleButton(true)
-                                    setShowBuffering(PlayerView.SHOW_BUFFERING_ALWAYS)
+                                    // Custom Compose controls below: the gesture
+                                    // layer would otherwise swallow every touch
+                                    // meant for PlayerView's built-in controller.
+                                    useController = false
+                                    setShowBuffering(PlayerView.SHOW_BUFFERING_NEVER)
                                     setKeepContentOnPlayerReset(true)
                                     resizeMode = fitMode
                                     keepScreenOn = true
                                 }
-                            }, update = { it.player = player; it.resizeMode = fitMode; it.useController = !controlsLocked && !inPip; it.setShowSubtitleButton(true) }, modifier = Modifier.fillMaxSize().graphicsLayer { rotationZ = rotationDegrees.toFloat() })
-                            playbackError?.let { errorText ->
-                                Surface(
-                                    modifier = Modifier.align(Alignment.Center).padding(20.dp),
-                                    color = Color(0xE61B2432),
-                                    shape = MaterialTheme.shapes.large
-                                ) {
-                                    Column(
-                                        modifier = Modifier.padding(18.dp),
-                                        horizontalAlignment = Alignment.CenterHorizontally,
-                                        verticalArrangement = Arrangement.spacedBy(10.dp)
-                                    ) {
-                                        Icon(Icons.Default.ErrorOutline, null, tint = Color(0xFFFFB4AB), modifier = Modifier.size(30.dp))
-                                        Text("Unable to play this video", color = Color.White, style = MaterialTheme.typography.titleMedium)
-                                        Text(errorText, color = Color(0xFFD1D5DB), style = MaterialTheme.typography.bodySmall, maxLines = 4, overflow = TextOverflow.Ellipsis)
-                                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                            OutlinedButton(onClick = { playbackError = null; player?.prepare(); player?.play() }) { Text("Retry") }
-                                            TextButton(onClick = onClose) { Text("Close") }
-                                        }
-                                    }
-                                }
-                            }
-                            if (isLandscape) {
-                                IconButton(onClick = onClose, modifier = Modifier.align(Alignment.TopStart).padding(8.dp).background(Color.Black.copy(alpha = 0.45f), MaterialTheme.shapes.extraLarge)) {
-                                    Icon(Icons.Default.Close, "Close player", tint = Color.White)
-                                }
-                            }
+                            }, update = { it.player = player; it.resizeMode = fitMode; it.useController = false }, modifier = Modifier.fillMaxSize().graphicsLayer { rotationZ = rotationDegrees.toFloat() })
                             if (!controlsLocked && !inPip) {
                             Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.SpaceBetween) {
                                 Box(Modifier.fillMaxHeight().fillMaxWidth(0.22f).pointerInput(uri) {
@@ -918,9 +1100,7 @@ internal fun MediaCenter(uri: android.net.Uri, fileName: String, fileSize: Long,
                                 })
                                 Box(Modifier.fillMaxHeight().weight(1f).pointerInput(uri, player) {
                                     detectTapGestures(
-                                        onTap = {
-                                            player?.let { if (it.isPlaying) it.pause() else it.play() }
-                                        },
+                                        onTap = { videoControlsVisible = !videoControlsVisible },
                                         onDoubleTap = { offset ->
                                             player?.let { controller ->
                                                 val delta = if (offset.x < size.width / 2) -10_000L else 10_000L
@@ -935,7 +1115,8 @@ internal fun MediaCenter(uri: android.net.Uri, fileName: String, fileSize: Long,
                                 }.pointerInput(uri, player) {
                                     detectHorizontalDragGestures(
                                         onDragStart = {
-                                            seekPreviewPosition = player?.currentPosition ?: 0L
+                                            seekStartPosition = player?.currentPosition ?: 0L
+                                            seekPreviewPosition = seekStartPosition
                                             seekDragOffset = 0f
                                             draggingSeek = true
                                         },
@@ -943,7 +1124,7 @@ internal fun MediaCenter(uri: android.net.Uri, fileName: String, fileSize: Long,
                                             change.consume()
                                             seekDragOffset += dragAmount
                                             val duration = (player?.duration ?: 0L).coerceAtLeast(0L)
-                                            val base = player?.currentPosition ?: seekPreviewPosition
+                                            val base = seekStartPosition
                                             val limit = duration.takeIf { it > 0L } ?: Long.MAX_VALUE
                                             seekPreviewPosition = (base + (seekDragOffset * 100f).toLong()).coerceIn(0L, limit)
                                             gestureHint = "Seek • " + mediaClock(seekPreviewPosition)
@@ -961,7 +1142,12 @@ internal fun MediaCenter(uri: android.net.Uri, fileName: String, fileSize: Long,
                                         change.consume()
                                         val max = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
                                         val current = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
-                                        val next = (current - (dragAmount / 45f).toInt()).coerceIn(0, max)
+                                        // Accumulate sub-step drags; truncating each
+                                        // event made the gesture feel dead.
+                                        volumeDragAccum += -dragAmount / 45f
+                                        val steps = volumeDragAccum.toInt()
+                                        if (steps != 0) volumeDragAccum -= steps
+                                        val next = (current + steps).coerceIn(0, max)
                                         audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, next, 0)
                                         volume = next.toFloat() / max.coerceAtLeast(1)
                                         gestureHint = "Volume " + (volume * 100).toInt() + "%"
@@ -984,8 +1170,179 @@ internal fun MediaCenter(uri: android.net.Uri, fileName: String, fileSize: Long,
                                 }
                             }
                             }
+                            if (videoBuffering && playbackError == null && !inPip) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.align(Alignment.Center).size(48.dp),
+                                    color = Color.White, strokeWidth = 3.dp
+                                )
+                            }
+                            if (!videoIsPlaying && !videoBuffering && playbackError == null &&
+                                videoControlsVisible && !controlsLocked && !inPip) {
+                                FilledIconButton(
+                                    onClick = { player?.play() },
+                                    modifier = Modifier.align(Alignment.Center).size(72.dp),
+                                    colors = IconButtonDefaults.filledIconButtonColors(
+                                        containerColor = Color.Black.copy(alpha = 0.55f),
+                                        contentColor = Color.White
+                                    )
+                                ) {
+                                    Icon(Icons.Default.PlayArrow, "Play", modifier = Modifier.size(44.dp))
+                                }
+                            }
+                            if (videoControlsVisible && !controlsLocked && !inPip && playbackError == null) {
+                                Column(
+                                    Modifier.align(Alignment.BottomCenter).fillMaxWidth()
+                                        .background(
+                                            Brush.verticalGradient(
+                                                listOf(Color.Transparent, Color.Black.copy(alpha = 0.82f))
+                                            )
+                                        )
+                                        .padding(horizontal = 14.dp, vertical = 8.dp)
+                                ) {
+                                    Slider(
+                                        value = if (videoDuration > 0L) videoPosition.coerceAtMost(videoDuration).toFloat() else 0f,
+                                        onValueChange = {
+                                            videoSeekInProgress = true
+                                            videoPosition = it.toLong()
+                                        },
+                                        onValueChangeFinished = {
+                                            player?.seekTo(videoPosition.coerceIn(0L, videoDuration.coerceAtLeast(0L)))
+                                            videoSeekInProgress = false
+                                        },
+                                        valueRange = 0f..videoDuration.coerceAtLeast(1L).toFloat(),
+                                        colors = SliderDefaults.colors(
+                                            thumbColor = Color.White,
+                                            activeTrackColor = MaterialTheme.colorScheme.primary,
+                                            inactiveTrackColor = Color.White.copy(alpha = 0.30f)
+                                        ),
+                                        modifier = Modifier.fillMaxWidth()
+                                    )
+                                    // Buffered amount, from ExoPlayer's real bufferedPosition.
+                                    LinearProgressIndicator(
+                                        progress = {
+                                            if (videoDuration > 0L)
+                                                (videoBuffered.toFloat() / videoDuration.toFloat()).coerceIn(0f, 1f)
+                                            else 0f
+                                        },
+                                        modifier = Modifier.fillMaxWidth().height(3.dp),
+                                        color = MaterialTheme.colorScheme.secondary,
+                                        trackColor = Color.White.copy(alpha = 0.18f)
+                                    )
+                                    Row(
+                                        Modifier.fillMaxWidth().padding(top = 4.dp),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(mediaClock(videoPosition), color = Color.White, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+                                        Text(
+                                            "Buffered " + mediaClock(videoBuffered.coerceAtMost(videoDuration.coerceAtLeast(0L))),
+                                            color = Color(0xFFB9C4D4), style = MaterialTheme.typography.labelSmall
+                                        )
+                                        Text(
+                                            "-" + mediaClock((videoDuration - videoPosition).coerceAtLeast(0L)) +
+                                                " / " + mediaClock(videoDuration),
+                                            color = Color.White, style = MaterialTheme.typography.labelMedium
+                                        )
+                                    }
+                                    Row(
+                                        Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                                        horizontalArrangement = Arrangement.Center,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        IconButton(onClick = { toggleShuffle() }) {
+                                            Icon(Icons.Default.Shuffle, "Toggle shuffle", tint = if (shuffleEnabled) Color(0xFF8CB8FF) else Color.LightGray)
+                                        }
+                                        IconButton(onClick = { player?.seekToPreviousMediaItem() }, enabled = queueUris.size > 1) {
+                                            Icon(Icons.Default.SkipPrevious, "Previous video", tint = Color.White, modifier = Modifier.size(32.dp))
+                                        }
+                                        IconButton(onClick = { player?.let { it.seekTo((it.currentPosition - 10_000L).coerceAtLeast(0L)) } }) {
+                                            Icon(Icons.Default.Replay10, "Back 10 seconds", tint = Color.White, modifier = Modifier.size(30.dp))
+                                        }
+                                        FilledIconButton(
+                                            onClick = { player?.let { if (it.isPlaying) it.pause() else it.play() } },
+                                            modifier = Modifier.size(58.dp)
+                                        ) {
+                                            Icon(
+                                                if (videoIsPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
+                                                if (videoIsPlaying) "Pause" else "Play",
+                                                modifier = Modifier.size(34.dp)
+                                            )
+                                        }
+                                        IconButton(onClick = {
+                                            val duration = (player?.duration ?: 0L).coerceAtLeast(0L)
+                                            player?.seekTo(((player?.currentPosition ?: 0L) + 10_000L).coerceAtMost(duration))
+                                        }) {
+                                            Icon(Icons.Default.Forward10, "Forward 10 seconds", tint = Color.White, modifier = Modifier.size(30.dp))
+                                        }
+                                        IconButton(onClick = { player?.seekToNextMediaItem() }, enabled = queueUris.size > 1) {
+                                            Icon(Icons.Default.SkipNext, "Next video", tint = Color.White, modifier = Modifier.size(32.dp))
+                                        }
+                                        IconButton(onClick = { cycleRepeatMode() }) {
+                                            Icon(
+                                                if (repeatMode == androidx.media3.common.Player.REPEAT_MODE_ONE)
+                                                    Icons.Default.RepeatOne else Icons.Default.Repeat,
+                                                "Change repeat mode",
+                                                tint = if (repeatMode == androidx.media3.common.Player.REPEAT_MODE_OFF)
+                                                    Color.LightGray else Color(0xFF8CB8FF)
+                                            )
+                                        }
+                                        TextButton(onClick = {
+                                            // Fit <-> Zoom only. Fill would stretch and
+                                            // distort the picture, so it is not offered.
+                                            fitMode = if (fitMode == AspectRatioFrameLayout.RESIZE_MODE_FIT)
+                                                AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+                                            else AspectRatioFrameLayout.RESIZE_MODE_FIT
+                                        }) {
+                                            Text(
+                                                if (fitMode == AspectRatioFrameLayout.RESIZE_MODE_ZOOM) "Zoom" else "Fit",
+                                                color = Color.White, maxLines = 1, softWrap = false
+                                            )
+                                        }
+                                        IconButton(onClick = { controlsLocked = true }) {
+                                            Icon(Icons.Default.LockOpen, "Lock controls", tint = Color.White)
+                                        }
+                                    }
+                                    val modeLabel = listOfNotNull(
+                                        if (shuffleEnabled) "Shuffle on" else null,
+                                        when (repeatMode) {
+                                            androidx.media3.common.Player.REPEAT_MODE_ONE -> "Repeat one"
+                                            androidx.media3.common.Player.REPEAT_MODE_ALL -> "Repeat all"
+                                            else -> null
+                                        },
+                                        if (speed != 1f) "${speed}× speed" else null
+                                    ).joinToString(" • ")
+                                    if (modeLabel.isNotEmpty()) {
+                                        Text(
+                                            modeLabel, color = Color(0xFFB9C4D4),
+                                            style = MaterialTheme.typography.labelSmall,
+                                            modifier = Modifier.align(Alignment.CenterHorizontally)
+                                        )
+                                    }
+                                }
+                            }
+                            playbackError?.let { errorText ->
+                                Surface(
+                                    modifier = Modifier.align(Alignment.Center).padding(20.dp),
+                                    color = Color(0xE61B2432),
+                                    shape = MaterialTheme.shapes.large
+                                ) {
+                                    Column(
+                                        modifier = Modifier.padding(18.dp),
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                                    ) {
+                                        Icon(Icons.Default.ErrorOutline, null, tint = Color(0xFFFFB4AB), modifier = Modifier.size(30.dp))
+                                        Text("Unable to play this video", color = Color.White, style = MaterialTheme.typography.titleMedium)
+                                        Text(errorText, color = Color(0xFFD1D5DB), style = MaterialTheme.typography.bodySmall, maxLines = 4, overflow = TextOverflow.Ellipsis)
+                                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            OutlinedButton(onClick = { playbackError = null; player?.prepare(); player?.play() }) { Text("Retry") }
+                                            TextButton(onClick = onClose) { Text("Close") }
+                                        }
+                                    }
+                                }
+                            }
                             if (controlsLocked && !inPip) {
-                                Surface(modifier = Modifier.align(Alignment.CenterHorizontally), color = Color.Black.copy(alpha = 0.55f), shape = MaterialTheme.shapes.extraLarge, onClick = { controlsLocked = false }) {
+                                Surface(modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 18.dp), color = Color.Black.copy(alpha = 0.55f), shape = MaterialTheme.shapes.extraLarge, onClick = { controlsLocked = false }) {
                                     Row(Modifier.padding(horizontal = 16.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
                                         Icon(Icons.Default.Lock, null, tint = Color.White)
                                         Spacer(Modifier.width(8.dp))
@@ -993,179 +1350,269 @@ internal fun MediaCenter(uri: android.net.Uri, fileName: String, fileSize: Long,
                                     }
                                 }
                             }
-                            if (!inPip) Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-                                if (isLandscape) {
-                                    IconButton(onClick = onClose) { Icon(Icons.Default.Close, "Close player", tint = Color.White) }
-                                    IconButton(onClick = { controlsLocked = !controlsLocked }) {
-                                        Icon(if (controlsLocked) Icons.Default.Lock else Icons.Default.LockOpen, "Lock controls", tint = Color.White)
-                                    }
-                                    IconButton(onClick = { rotationDegrees = (rotationDegrees + 90) % 360 }) {
-                                        Icon(Icons.Default.ScreenRotation, "Rotate video", tint = Color.White)
-                                    }
-                                    IconButton(onClick = {
-                                        orientationLocked = !orientationLocked
-                                        activity?.requestedOrientation = if (orientationLocked) ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE else ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
-                                    }) {
-                                        Icon(Icons.Default.ScreenLockRotation, "Lock orientation", tint = Color.White)
-                                    }
-                                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                                        TextButton(onClick = {
-                                            runCatching {
-                                                activity?.enterPictureInPictureMode(pipParams())
-                                            }
-                                        }) { Text("PiP", color = Color.White) }
-                                    }
-                                }
-                                TextButton(onClick = { player?.seekToPreviousMediaItem() }, enabled = (player?.mediaItemCount ?: 0) > 1) { Text("Prev", color = Color.White) }
-                                TextButton(onClick = { player?.seekToNextMediaItem() }, enabled = (player?.mediaItemCount ?: 0) > 1) { Text("Next", color = Color.White) }
-                                IconButton(onClick = { player?.let { it.seekTo((it.currentPosition - 10_000).coerceAtLeast(0)) } }) { Icon(Icons.Default.FastRewind, "Back 10 seconds", tint = Color.White) }
-                                IconButton(onClick = { player?.let { it.seekTo((it.currentPosition + 10_000).coerceAtMost(it.duration.coerceAtLeast(0))) } }) { Icon(Icons.Default.FastForward, "Forward 10 seconds", tint = Color.White) }
-                                TextButton(onClick = {
-                                    // Fit <-> Zoom only. Fill would stretch and
-                                    // distort the picture, so it is not offered.
-                                    fitMode = if (fitMode == AspectRatioFrameLayout.RESIZE_MODE_FIT)
-                                        AspectRatioFrameLayout.RESIZE_MODE_ZOOM
-                                    else AspectRatioFrameLayout.RESIZE_MODE_FIT
-                                }) { Text(if (fitMode == AspectRatioFrameLayout.RESIZE_MODE_ZOOM) "Zoom" else "Fit", color = Color.White, maxLines = 1, softWrap = false) }
                             }
                         } else {
-                            Spacer(Modifier.weight(0.6f))
-                            Surface(
-                                modifier = Modifier.size(196.dp).align(Alignment.CenterHorizontally),
-                                shape = MaterialTheme.shapes.extraLarge,
-                                color = Color(0xFF17243A)
-                            ) {
-                                if (trackMetadata?.artwork != null && !trackMetadata!!.artwork!!.isRecycled) {
+                            // Now-playing: blurred artwork backdrop (real embedded
+                            // art only), large cover, scrollable so landscape /
+                            // small screens never clip the controls.
+                            val albumArtUri by produceState<android.net.Uri?>(null, currentAudioUri) {
+                                value = withContext(Dispatchers.IO) {
+                                    runCatching {
+                                        context.contentResolver.query(
+                                            currentAudioUri,
+                                            arrayOf(MediaStore.Audio.Media.ALBUM_ID), null, null, null
+                                        )?.use { cursor ->
+                                            if (cursor.moveToFirst()) {
+                                                cursor.getLong(0).takeIf { it > 0L }?.let { albumId ->
+                                                    android.content.ContentUris.withAppendedId(
+                                                        android.net.Uri.parse("content://media/external/audio/albumart"),
+                                                        albumId
+                                                    )
+                                                }
+                                            } else null
+                                        }
+                                    }.getOrNull()
+                                }
+                            }
+                            val artworkBitmap = trackMetadata?.artwork?.takeIf { !it.isRecycled }
+                            Box(Modifier.fillMaxWidth().weight(1f)) {
+                                if (artworkBitmap != null) {
                                     Image(
-                                        bitmap = trackMetadata!!.artwork!!.asImageBitmap(),
-                                        contentDescription = "Album artwork",
+                                        bitmap = artworkBitmap.asImageBitmap(),
+                                        contentDescription = null,
                                         contentScale = ContentScale.Crop,
                                         modifier = Modifier.fillMaxSize()
+                                            .graphicsLayer { scaleX = 1.25f; scaleY = 1.25f; alpha = 0.45f }
+                                            .blur(48.dp)
                                     )
+                                    Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.55f)))
                                 } else {
-                                    val albumArtUri by produceState<android.net.Uri?>(null, currentAudioUri) {
-                                        value = withContext(Dispatchers.IO) {
-                                            runCatching {
-                                                context.contentResolver.query(
-                                                    currentAudioUri,
-                                                    arrayOf(MediaStore.Audio.Media.ALBUM_ID), null, null, null
-                                                )?.use { cursor ->
-                                                    if (cursor.moveToFirst()) {
-                                                        cursor.getLong(0).takeIf { it > 0L }?.let { albumId ->
-                                                            android.content.ContentUris.withAppendedId(
-                                                                android.net.Uri.parse("content://media/external/audio/albumart"),
-                                                                albumId
-                                                            )
-                                                        }
-                                                    } else null
-                                                }
-                                            }.getOrNull()
-                                        }
-                                    }
-                                    if (albumArtUri != null) {
-                                        AsyncImage(
-                                            model = albumArtUri,
-                                            contentDescription = "Album artwork",
-                                            contentScale = ContentScale.Crop,
-                                            modifier = Modifier.fillMaxSize()
+                                    Box(
+                                        Modifier.fillMaxSize().background(
+                                            Brush.verticalGradient(
+                                                listOf(Color(0xFF17243A), Color(0xFF080B12))
+                                            )
                                         )
-                                    } else {
-                                        Box(contentAlignment = Alignment.Center) {
-                                            Icon(Icons.Default.Album, null, tint = Color(0xFF8CB8FF), modifier = Modifier.size(132.dp))
-                                            Icon(Icons.Default.MusicNote, null, tint = Color.White, modifier = Modifier.size(52.dp))
+                                    )
+                                }
+                                Column(
+                                    Modifier.fillMaxSize().verticalScroll(rememberScrollState())
+                                        .padding(horizontal = 20.dp, vertical = 16.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    Surface(
+                                        modifier = Modifier.size(248.dp),
+                                        shape = RoundedCornerShape(24.dp),
+                                        color = Color(0xFF17243A),
+                                        shadowElevation = 14.dp
+                                    ) {
+                                        when {
+                                            artworkBitmap != null -> Image(
+                                                bitmap = artworkBitmap.asImageBitmap(),
+                                                contentDescription = "Album artwork",
+                                                contentScale = ContentScale.Crop,
+                                                modifier = Modifier.fillMaxSize()
+                                            )
+                                            albumArtUri != null -> AsyncImage(
+                                                model = albumArtUri,
+                                                contentDescription = "Album artwork",
+                                                contentScale = ContentScale.Crop,
+                                                modifier = Modifier.fillMaxSize()
+                                            )
+                                            else -> Box(contentAlignment = Alignment.Center) {
+                                                Icon(Icons.Default.Album, null, tint = Color(0xFF8CB8FF), modifier = Modifier.size(150.dp))
+                                                Icon(Icons.Default.MusicNote, null, tint = Color.White, modifier = Modifier.size(58.dp))
+                                            }
                                         }
                                     }
+                                    Text(
+                                        audioTitle, color = Color.White,
+                                        modifier = Modifier.padding(top = 6.dp),
+                                        maxLines = 2, overflow = TextOverflow.Ellipsis,
+                                        style = MaterialTheme.typography.headlineSmall,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                    Text(
+                                        audioArtist.ifBlank { "Unknown artist" },
+                                        color = Color(0xFFD7DEE9),
+                                        maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                        style = MaterialTheme.typography.bodyMedium
+                                    )
+                                    if (audioAlbum.isNotBlank()) {
+                                        Text(
+                                            audioAlbum, color = Color(0xFF9CA3AF),
+                                            maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                            style = MaterialTheme.typography.labelMedium
+                                        )
+                                    }
+                                    playbackError?.let { errorText ->
+                                        Surface(color = Color(0xE61B2432), shape = MaterialTheme.shapes.large) {
+                                            Column(
+                                                Modifier.padding(14.dp),
+                                                horizontalAlignment = Alignment.CenterHorizontally,
+                                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                                            ) {
+                                                Text("Unable to play this track", color = Color.White, style = MaterialTheme.typography.titleSmall)
+                                                Text(errorText, color = Color(0xFFD1D5DB), style = MaterialTheme.typography.bodySmall, maxLines = 3, overflow = TextOverflow.Ellipsis)
+                                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                                    OutlinedButton(onClick = { playbackError = null; player?.prepare(); player?.play() }) { Text("Retry") }
+                                                    TextButton(onClick = {
+                                                        playbackError = null
+                                                        if (queueUris.size > 1) { player?.seekToNextMediaItem(); player?.play() }
+                                                    }) { Text("Skip track") }
+                                                }
+                                            }
+                                        }
+                                    }
+                                    Column(Modifier.fillMaxWidth()) {
+                                        Slider(
+                                            value = if (audioDuration > 0L) audioPosition.coerceAtMost(audioDuration).toFloat() else 0f,
+                                            onValueChange = {
+                                                audioSeekInProgress = true
+                                                audioPosition = it.toLong()
+                                            },
+                                            onValueChangeFinished = {
+                                                player?.seekTo(audioPosition.coerceIn(0L, audioDuration.coerceAtLeast(0L)))
+                                                audioSeekInProgress = false
+                                            },
+                                            valueRange = 0f..audioDuration.coerceAtLeast(1L).toFloat(),
+                                            colors = SliderDefaults.colors(
+                                                thumbColor = Color.White,
+                                                activeTrackColor = MaterialTheme.colorScheme.primary,
+                                                inactiveTrackColor = Color.White.copy(alpha = 0.28f)
+                                            ),
+                                            modifier = Modifier.fillMaxWidth()
+                                        )
+                                        LinearProgressIndicator(
+                                            progress = {
+                                                if (audioDuration > 0L)
+                                                    (audioBuffered.toFloat() / audioDuration.toFloat()).coerceIn(0f, 1f)
+                                                else 0f
+                                            },
+                                            modifier = Modifier.fillMaxWidth().height(3.dp),
+                                            color = MaterialTheme.colorScheme.secondary,
+                                            trackColor = Color.White.copy(alpha = 0.16f)
+                                        )
+                                        Row(
+                                            Modifier.fillMaxWidth().padding(top = 5.dp),
+                                            horizontalArrangement = Arrangement.SpaceBetween
+                                        ) {
+                                            Text(mediaClock(audioPosition), color = Color.White, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+                                            Text(
+                                                "-" + mediaClock((audioDuration - audioPosition).coerceAtLeast(0L)),
+                                                color = Color(0xFFB9C4D4), style = MaterialTheme.typography.labelSmall
+                                            )
+                                            Text(mediaClock(audioDuration), color = Color.White, style = MaterialTheme.typography.labelMedium)
+                                        }
+                                    }
+                                    Row(
+                                        Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.Center,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        IconButton(onClick = { toggleShuffle() }) {
+                                            Icon(Icons.Default.Shuffle, "Toggle shuffle", tint = if (shuffleEnabled) Color(0xFF8CB8FF) else Color.LightGray)
+                                        }
+                                        IconButton(onClick = { player?.seekToPreviousMediaItem() }, enabled = queueUris.size > 1) {
+                                            Icon(Icons.Default.SkipPrevious, "Previous track", tint = Color.White, modifier = Modifier.size(36.dp))
+                                        }
+                                        IconButton(onClick = { player?.seekTo((player?.currentPosition ?: 0L).minus(10_000L).coerceAtLeast(0L)) }) {
+                                            Icon(Icons.Default.Replay10, "Back 10 seconds", tint = Color.White, modifier = Modifier.size(30.dp))
+                                        }
+                                        FilledIconButton(
+                                            onClick = { player?.let { if (it.isPlaying) it.pause() else it.play() } },
+                                            modifier = Modifier.size(70.dp)
+                                        ) {
+                                            Icon(
+                                                if (audioIsPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
+                                                if (audioIsPlaying) "Pause" else "Play",
+                                                modifier = Modifier.size(40.dp)
+                                            )
+                                        }
+                                        IconButton(onClick = {
+                                            val duration = (player?.duration ?: 0L).coerceAtLeast(0L)
+                                            player?.seekTo(((player?.currentPosition ?: 0L) + 10_000L).coerceAtMost(duration))
+                                        }) {
+                                            Icon(Icons.Default.Forward10, "Forward 10 seconds", tint = Color.White, modifier = Modifier.size(30.dp))
+                                        }
+                                        IconButton(onClick = { player?.seekToNextMediaItem() }, enabled = queueUris.size > 1) {
+                                            Icon(Icons.Default.SkipNext, "Next track", tint = Color.White, modifier = Modifier.size(36.dp))
+                                        }
+                                        IconButton(onClick = { cycleRepeatMode() }) {
+                                            Icon(
+                                                if (repeatMode == androidx.media3.common.Player.REPEAT_MODE_ONE)
+                                                    Icons.Default.RepeatOne else Icons.Default.Repeat,
+                                                "Change repeat mode",
+                                                tint = if (repeatMode == androidx.media3.common.Player.REPEAT_MODE_OFF)
+                                                    Color.LightGray else Color(0xFF8CB8FF)
+                                            )
+                                        }
+                                    }
+                                    Row(
+                                        Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.Center,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        val isFavorite = currentMediaUri.toString() in favoriteUris
+                                        TextButton(onClick = { toggleCurrentFavorite() }) {
+                                            Icon(
+                                                if (isFavorite) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
+                                                null,
+                                                tint = if (isFavorite) Color(0xFFFF8A80) else Color.White,
+                                                modifier = Modifier.size(20.dp)
+                                            )
+                                            Spacer(Modifier.width(4.dp))
+                                            Text(if (isFavorite) "Favorited" else "Favorite", color = Color.White)
+                                        }
+                                        TextButton(onClick = {
+                                            equalizerData = PlaybackService.snapshotEqualizer()
+                                            showEqualizer = true
+                                        }) {
+                                            Icon(Icons.Default.Equalizer, null, tint = Color.White, modifier = Modifier.size(20.dp))
+                                            Spacer(Modifier.width(4.dp))
+                                            Text("Equalizer", color = Color.White)
+                                        }
+                                        TextButton(onClick = { playlistMenu = true }) {
+                                            Icon(Icons.Default.QueueMusic, null, tint = Color.White, modifier = Modifier.size(20.dp))
+                                            Spacer(Modifier.width(4.dp))
+                                            Text("Queue " + queueUris.size, color = Color.White)
+                                        }
+                                    }
+                                    Text(
+                                        listOfNotNull(
+                                            if (shuffleEnabled) "Shuffle on" else "Shuffle off",
+                                            when (repeatMode) {
+                                                androidx.media3.common.Player.REPEAT_MODE_ONE -> "Repeat one"
+                                                androidx.media3.common.Player.REPEAT_MODE_ALL -> "Repeat all"
+                                                else -> "Repeat off"
+                                            },
+                                            if (speed != 1f) "${speed}× speed" else null,
+                                            if (sleepRemainingSeconds > 0)
+                                                "Sleep in " + mediaClock(sleepRemainingSeconds * 1000L) else null,
+                                            if (queueUris.size > 1) "${currentQueueIndex + 1} of ${queueUris.size}" else null
+                                        ).joinToString(" • "),
+                                        color = Color(0xFFB9C4D4),
+                                        style = MaterialTheme.typography.labelSmall
+                                    )
                                 }
                             }
-                            Spacer(Modifier.height(20.dp))
-                            Text(audioTitle, color = Color.White, modifier = Modifier.align(Alignment.CenterHorizontally).padding(horizontal = 20.dp), maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleLarge)
-                            Text(
-                                audioArtist.ifBlank { "Unknown artist" },
-                                color = Color.LightGray, modifier = Modifier.align(Alignment.CenterHorizontally), style = MaterialTheme.typography.bodySmall
-                            )
-                            if (audioAlbum.isNotBlank()) {
-                                Text(
-                                    audioAlbum,
-                                    color = Color(0xFF9CA3AF),
-                                    modifier = Modifier.align(Alignment.CenterHorizontally).padding(top = 3.dp),
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    style = MaterialTheme.typography.labelSmall
+                        if (kind == MediaKind.AUDIO && !inPip) Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                            IconButton(onClick = {
+                                if (volume > 0f) {
+                                    lastAudibleVolume = volume; volume = 0f
+                                } else {
+                                    volume = lastAudibleVolume.coerceIn(0.1f, 1f)
+                                }
+                                mediaSettings.edit().putFloat("player_volume", volume).apply()
+                                player?.volume = volume
+                            }) {
+                                Icon(
+                                    if (volume == 0f) Icons.Default.VolumeOff else Icons.Default.VolumeUp,
+                                    if (volume == 0f) "Unmute" else "Mute", tint = Color.White
                                 )
                             }
-                            Spacer(Modifier.height(18.dp))
-                            Slider(
-                                value = if (audioDuration > 0L) audioPosition.coerceAtMost(audioDuration).toFloat() else 0f,
-                                onValueChange = {
-                                    audioSeekInProgress = true
-                                    audioPosition = it.toLong()
-                                },
-                                onValueChangeFinished = {
-                                    player?.seekTo(audioPosition.coerceIn(0L, audioDuration.coerceAtLeast(0L)))
-                                    audioSeekInProgress = false
-                                },
-                                valueRange = 0f..audioDuration.coerceAtLeast(1L).toFloat(),
-                                modifier = Modifier.fillMaxWidth().padding(horizontal = 18.dp)
-                            )
-                            Row(Modifier.fillMaxWidth().padding(horizontal = 22.dp), horizontalArrangement = Arrangement.SpaceBetween) {
-                                Text(mediaClock(audioPosition), color = Color.LightGray, style = MaterialTheme.typography.labelSmall)
-                                Text("-" + mediaClock((audioDuration - audioPosition).coerceAtLeast(0L)), color = Color.LightGray, style = MaterialTheme.typography.labelSmall)
-                            }
-                            Spacer(Modifier.height(8.dp))
-                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
-                                IconButton(onClick = { shuffleEnabled = !shuffleEnabled; mediaSettings.edit().putBoolean("shuffle_enabled", shuffleEnabled).apply(); player?.shuffleModeEnabled = shuffleEnabled }) {
-                                    Icon(Icons.Default.Shuffle, "Toggle shuffle", tint = if (shuffleEnabled) Color(0xFF8CB8FF) else Color.LightGray)
-                                }
-                                IconButton(onClick = { player?.seekToPreviousMediaItem() }, enabled = (player?.mediaItemCount ?: 0) > 1) {
-                                    Icon(Icons.Default.SkipPrevious, "Previous track", tint = Color.White, modifier = Modifier.size(34.dp))
-                                }
-                                IconButton(onClick = { player?.seekTo((player?.currentPosition ?: 0L).minus(10_000L).coerceAtLeast(0L)) }) {
-                                    Icon(Icons.Default.Replay10, "Back 10 seconds", tint = Color.White, modifier = Modifier.size(30.dp))
-                                }
-                                FilledIconButton(onClick = {
-                                    player?.let { if (it.isPlaying) it.pause() else it.play() }
-                                }, modifier = Modifier.size(66.dp)) {
-                                    Icon(if (audioIsPlaying) Icons.Default.Pause else Icons.Default.PlayArrow, "Play or pause", modifier = Modifier.size(38.dp))
-                                }
-                                IconButton(onClick = {
-                                    val duration = (player?.duration ?: 0L).coerceAtLeast(0L)
-                                    player?.seekTo(((player?.currentPosition ?: 0L) + 10_000L).coerceAtMost(duration))
-                                }) {
-                                    Icon(Icons.Default.Forward10, "Forward 10 seconds", tint = Color.White, modifier = Modifier.size(30.dp))
-                                }
-                                IconButton(onClick = { player?.seekToNextMediaItem() }, enabled = (player?.mediaItemCount ?: 0) > 1) {
-                                    Icon(Icons.Default.SkipNext, "Next track", tint = Color.White, modifier = Modifier.size(34.dp))
-                                }
-                                IconButton(onClick = {
-                                    equalizerData = PlaybackService.snapshotEqualizer()
-                                    showEqualizer = true
-                                }) { Icon(Icons.Default.Equalizer, "Open equalizer", tint = Color.White) }
-                                IconButton(onClick = {
-                                    repeatMode = when (repeatMode) {
-                                        androidx.media3.common.Player.REPEAT_MODE_OFF -> androidx.media3.common.Player.REPEAT_MODE_ALL
-                                        androidx.media3.common.Player.REPEAT_MODE_ALL -> androidx.media3.common.Player.REPEAT_MODE_ONE
-                                        else -> androidx.media3.common.Player.REPEAT_MODE_OFF
-                                    }
-                                    mediaSettings.edit().putInt("repeat_mode", repeatMode).apply()
-                                    player?.repeatMode = repeatMode
-                                }) {
-                                    Icon(Icons.Default.Repeat, "Change repeat mode", tint = if (repeatMode == androidx.media3.common.Player.REPEAT_MODE_OFF) Color.LightGray else Color(0xFF8CB8FF))
-                                }
-                            }
-                            Text(
-                                when (repeatMode) {
-                                    androidx.media3.common.Player.REPEAT_MODE_ONE -> "Repeat one"
-                                    androidx.media3.common.Player.REPEAT_MODE_ALL -> "Repeat all"
-                                    else -> if (shuffleEnabled) "Shuffle on" else "Playing from folder"
-                                },
-                                color = Color.LightGray, style = MaterialTheme.typography.labelSmall,
-                                modifier = Modifier.align(Alignment.CenterHorizontally)
-                            )
-                            Spacer(Modifier.weight(0.6f))
-                        }
-                        if (kind == MediaKind.AUDIO && !inPip) Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Icon(Icons.Default.VolumeUp, null, tint = Color.White)
-                            Slider(value = volume, onValueChange = { volume = it; mediaSettings.edit().putFloat("player_volume", it).apply(); player?.volume = it }, valueRange = 0f..1f, modifier = Modifier.weight(1f))
+                            Slider(value = volume, onValueChange = { volume = it; if (it > 0f) lastAudibleVolume = it; mediaSettings.edit().putFloat("player_volume", it).apply(); player?.volume = it }, valueRange = 0f..1f, modifier = Modifier.weight(1f))
                             Text("${(volume * 100).toInt()}%", color = Color.White, style = MaterialTheme.typography.labelSmall)
                         }
                     }
@@ -1173,17 +1620,208 @@ internal fun MediaCenter(uri: android.net.Uri, fileName: String, fileSize: Long,
                         var scale by remember(uri) { mutableFloatStateOf(1f) }
                         var offsetX by remember(uri) { mutableFloatStateOf(0f) }
                         var offsetY by remember(uri) { mutableFloatStateOf(0f) }
-                        Box(Modifier.fillMaxWidth().weight(1f).pointerInput(uri) {
-                            detectTransformGestures { _, pan, zoomChange, _ ->
-                                scale = (scale * zoomChange).coerceIn(1f, 6f); offsetX += pan.x; offsetY += pan.y
-                            }
-                        }, contentAlignment = Alignment.Center) {
-                            AsyncImage(model = coil.request.ImageRequest.Builder(context).data(uri).crossfade(true).build(),
-                                contentDescription = fileName, contentScale = ContentScale.Fit,
-                                modifier = Modifier.fillMaxSize().graphicsLayer { scaleX = scale; scaleY = scale; translationX = offsetX; translationY = offsetY })
+                        var containerSize by remember(uri) { mutableStateOf(IntSize.Zero) }
+                        // Sibling images for prev/next: the browser passes a
+                        // same-kind queue (works for SAF/USB); otherwise fall
+                        // back to listing the parent folder when reachable.
+                        var siblings by remember(uri) {
+                            mutableStateOf(listOf(Triple(uri, fileName, fileSize)))
                         }
-                        Row(Modifier.fillMaxWidth().padding(12.dp), horizontalArrangement = Arrangement.Center) {
-                            TextButton(onClick = { scale = 1f; offsetX = 0f; offsetY = 0f }) { Text("Reset zoom", color = Color.White) }
+                        var imageIndex by remember(uri) { mutableIntStateOf(0) }
+                        var imageLoading by remember(uri) { mutableStateOf(true) }
+                        var imageError by remember(uri) { mutableStateOf(false) }
+                        var imageDimensions by remember(uri) { mutableStateOf<Pair<Int, Int>?>(null) }
+                        var retryNonce by remember(uri) { mutableIntStateOf(0) }
+                        LaunchedEffect(uri) {
+                            val fromQueue = queue
+                                .filter { mediaKind(it.second, null) == MediaKind.IMAGE }
+                                .map { Triple(it.first, it.second, -1L) }
+                            val found = if (fromQueue.any { it.first == uri }) fromQueue
+                            else withContext(Dispatchers.IO) {
+                                runCatching {
+                                    DocumentFile.fromSingleUri(context, uri)?.parentFile?.listFiles()
+                                        ?.filter { it.isFile && mediaKind(it.name ?: "", it.type) == MediaKind.IMAGE }
+                                        ?.sortedBy { it.name?.lowercase() ?: "" }
+                                        ?.map {
+                                            Triple(
+                                                it.uri, it.name ?: "Image",
+                                                runCatching { it.length() }.getOrDefault(-1L)
+                                            )
+                                        }.orEmpty()
+                                }.getOrDefault(emptyList())
+                            }
+                            if (found.size > 1 && found.any { it.first == uri }) {
+                                siblings = found
+                                imageIndex = found.indexOfFirst { it.first == uri }.coerceAtLeast(0)
+                                queueNames.putAll(found.associate { it.first to it.second })
+                            }
+                        }
+                        val currentImage = siblings.getOrNull(imageIndex) ?: Triple(uri, fileName, fileSize)
+                        fun showImage(index: Int) {
+                            val target = index.coerceIn(0, siblings.lastIndex)
+                            if (target == imageIndex) return
+                            imageIndex = target
+                            scale = 1f; offsetX = 0f; offsetY = 0f
+                            imageLoading = true; imageError = false; imageDimensions = null
+                            // Keep the top-bar title on the image being viewed.
+                            currentMediaUri = siblings[target].first
+                        }
+                        var swipeTotalX by remember(uri) { mutableFloatStateOf(0f) }
+                        Box(
+                            Modifier.fillMaxWidth().weight(1f)
+                                .onSizeChanged { containerSize = it }
+                                .pointerInput(currentImage.first) {
+                                    detectTapGestures(onDoubleTap = { tap ->
+                                        if (scale > 1.05f) {
+                                            scale = 1f; offsetX = 0f; offsetY = 0f
+                                        } else {
+                                            val target = 2.5f
+                                            scale = target
+                                            // Keep the tapped point under the finger.
+                                            offsetX = clampViewerOffset(
+                                                (tap.x - containerSize.width / 2f) * (1f - target),
+                                                target, containerSize.width
+                                            )
+                                            offsetY = clampViewerOffset(
+                                                (tap.y - containerSize.height / 2f) * (1f - target),
+                                                target, containerSize.height
+                                            )
+                                        }
+                                    })
+                                }
+                                .pointerInput(currentImage.first) {
+                                    detectTransformGestures { _, pan, zoomChange, _ ->
+                                        scale = (scale * zoomChange).coerceIn(1f, 6f)
+                                        offsetX = clampViewerOffset(offsetX + pan.x, scale, containerSize.width)
+                                        offsetY = clampViewerOffset(offsetY + pan.y, scale, containerSize.height)
+                                    }
+                                }
+                                // Swipe between images only while unzoomed, so
+                                // it never fights pinch/pan.
+                                .pointerInput(currentImage.first, scale <= 1.05f, siblings.size) {
+                                    if (scale <= 1.05f && siblings.size > 1) {
+                                        detectHorizontalDragGestures(
+                                            onDragStart = { swipeTotalX = 0f },
+                                            onHorizontalDrag = { _, dragAmount -> swipeTotalX += dragAmount },
+                                            onDragEnd = {
+                                                when {
+                                                    swipeTotalX <= -90f -> showImage(imageIndex + 1)
+                                                    swipeTotalX >= 90f -> showImage(imageIndex - 1)
+                                                }
+                                                swipeTotalX = 0f
+                                            },
+                                            onDragCancel = { swipeTotalX = 0f }
+                                        )
+                                    }
+                                },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            key(currentImage.first, retryNonce) {
+                                AsyncImage(
+                                    model = coil.request.ImageRequest.Builder(context)
+                                        .data(currentImage.first).crossfade(true).build(),
+                                    contentDescription = currentImage.second,
+                                    contentScale = ContentScale.Fit,
+                                    onLoading = { imageLoading = true; imageError = false },
+                                    onSuccess = { state ->
+                                        imageLoading = false; imageError = false
+                                        val drawable = state.result.drawable
+                                        if (drawable.intrinsicWidth > 0 && drawable.intrinsicHeight > 0) {
+                                            imageDimensions = drawable.intrinsicWidth to drawable.intrinsicHeight
+                                        }
+                                    },
+                                    onError = { imageLoading = false; imageError = true },
+                                    modifier = Modifier.fillMaxSize().graphicsLayer {
+                                        scaleX = scale; scaleY = scale
+                                        translationX = offsetX; translationY = offsetY
+                                    }
+                                )
+                            }
+                            if (imageLoading && !imageError) {
+                                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                    CircularProgressIndicator(color = Color.White)
+                                    Spacer(Modifier.height(10.dp))
+                                    Text("Loading image…", color = Color.LightGray,
+                                        style = MaterialTheme.typography.labelMedium)
+                                }
+                            }
+                            if (imageError) {
+                                Column(
+                                    Modifier.padding(24.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Icon(Icons.Default.BrokenImage, null,
+                                        tint = Color(0xFF8CB8FF), modifier = Modifier.size(56.dp))
+                                    Text("This image cannot be displayed", color = Color.White,
+                                        style = MaterialTheme.typography.titleMedium)
+                                    Text("The file may be damaged or use a format this device cannot decode.",
+                                        color = Color.LightGray, style = MaterialTheme.typography.bodySmall)
+                                    Button(onClick = {
+                                        imageError = false; imageLoading = true; retryNonce++
+                                    }) { Text("Try again") }
+                                }
+                            }
+                        }
+                        // Details: name, position in folder, size, dimensions.
+                        Text(
+                            buildString {
+                                append(currentImage.second)
+                                if (siblings.size > 1) append("  •  ${imageIndex + 1} of ${siblings.size}")
+                                if (currentImage.third > 0L) append("  •  ${mediaFormatBytes(currentImage.third)}")
+                                imageDimensions?.let { append("  •  ${it.first} × ${it.second}") }
+                                if (scale > 1.05f) append("  •  ${(scale * 100).toInt()}%")
+                            },
+                            color = Color.LightGray, style = MaterialTheme.typography.labelMedium,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp)
+                        )
+                        Row(
+                            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())
+                                .padding(horizontal = 8.dp, vertical = 4.dp),
+                            horizontalArrangement = Arrangement.Center,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            TextButton(onClick = { showImage(imageIndex - 1) },
+                                enabled = imageIndex > 0) {
+                                Icon(Icons.Default.ChevronLeft, null, tint = Color.White)
+                                Text("Previous", color = Color.White)
+                            }
+                            TextButton(onClick = { showImage(imageIndex + 1) },
+                                enabled = imageIndex < siblings.lastIndex) {
+                                Text("Next", color = Color.White)
+                                Icon(Icons.Default.ChevronRight, null, tint = Color.White)
+                            }
+                            TextButton(onClick = { scale = 1f; offsetX = 0f; offsetY = 0f },
+                                enabled = scale > 1.05f) { Text("Reset zoom", color = Color.White) }
+                            TextButton(onClick = {
+                                shareViewerFile(context, currentImage.first, currentImage.second, mime ?: "image/*")
+                            }) {
+                                Icon(Icons.Default.Share, null, tint = Color.White, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(4.dp)); Text("Share", color = Color.White)
+                            }
+                            TextButton(onClick = {
+                                // System wallpaper picker (crop + home/lock choice).
+                                runCatching {
+                                    val attach = Intent(Intent.ACTION_ATTACH_DATA).apply {
+                                        setDataAndType(currentImage.first, mime ?: "image/*")
+                                        addCategory(Intent.CATEGORY_DEFAULT)
+                                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                    }
+                                    context.startActivity(
+                                        Intent.createChooser(attach, "Set as wallpaper")
+                                    )
+                                }.onFailure {
+                                    android.widget.Toast.makeText(
+                                        context,
+                                        "No wallpaper app found on this device.",
+                                        android.widget.Toast.LENGTH_LONG
+                                    ).show()
+                                }
+                            }) {
+                                Icon(Icons.Default.Wallpaper, null, tint = Color.White, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(4.dp)); Text("Wallpaper", color = Color.White)
+                            }
                         }
                     }
                     MediaKind.PDF -> {
@@ -1191,108 +1829,457 @@ internal fun MediaCenter(uri: android.net.Uri, fileName: String, fileSize: Long,
                         var pdfScale by remember(uri) { mutableFloatStateOf(1f) }
                         var pdfOffsetX by remember(uri) { mutableFloatStateOf(0f) }
                         var pdfOffsetY by remember(uri) { mutableFloatStateOf(0f) }
-                        val pdfState by produceState<Pair<Bitmap, Int>?>(initialValue = null, uri, pageIndex) {
+                        var pdfContainerSize by remember(uri) { mutableStateOf(IntSize.Zero) }
+                        var pageJumpOpen by remember(uri) { mutableStateOf(false) }
+                        var pdfRetryNonce by remember(uri) { mutableIntStateOf(0) }
+                        // Loading and failure are distinct states: the first
+                        // render shows a spinner (never the error screen),
+                        // and later page turns keep the previous page visible
+                        // under a small progress indicator.
+                        val pdfState by produceState<PdfViewerState>(
+                            initialValue = PdfViewerState.Loading, uri, pageIndex, pdfRetryNonce
+                        ) {
+                            if (value !is PdfViewerState.Ready) value = PdfViewerState.Loading
                             value = withContext(Dispatchers.IO) {
                                 runCatching {
-                                    context.contentResolver.openFileDescriptor(uri, "r")!!.use { descriptor ->
-                                        PdfRenderer(descriptor).use { renderer ->
-                                            if (renderer.pageCount == 0) null else {
-                                                val index = pageIndex.coerceIn(0, renderer.pageCount - 1)
-                                                renderer.openPage(index).use { page ->
-                                                    val factor = minOf(2f, 2400f / maxOf(page.width, page.height).toFloat()).coerceAtLeast(0.5f)
-                                                    val bitmap = Bitmap.createBitmap((page.width * factor).toInt().coerceAtLeast(1), (page.height * factor).toInt().coerceAtLeast(1), Bitmap.Config.ARGB_8888)
-                                                    page.render(bitmap, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
-                                                    bitmap to renderer.pageCount
-                                                }
+                                    val descriptor = context.contentResolver.openFileDescriptor(uri, "r")
+                                        ?: error("The file could not be opened.")
+                                    descriptor.use {
+                                        PdfRenderer(it).use { renderer ->
+                                            if (renderer.pageCount == 0) {
+                                                error("This PDF has no pages.")
+                                            }
+                                            val index = pageIndex.coerceIn(0, renderer.pageCount - 1)
+                                            renderer.openPage(index).use { page ->
+                                                val factor = minOf(2f, 2400f / maxOf(page.width, page.height).toFloat()).coerceAtLeast(0.5f)
+                                                val bitmap = Bitmap.createBitmap(
+                                                    (page.width * factor).toInt().coerceAtLeast(1),
+                                                    (page.height * factor).toInt().coerceAtLeast(1),
+                                                    Bitmap.Config.ARGB_8888
+                                                )
+                                                page.render(bitmap, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                                                PdfViewerState.Ready(bitmap, renderer.pageCount, index)
                                             }
                                         }
                                     }
-                                }.getOrNull()
+                                }.getOrElse { failure ->
+                                    PdfViewerState.Failed(
+                                        failure.message?.takeIf { it.isNotBlank() }
+                                            ?: "The file may be encrypted, damaged, or unavailable."
+                                    )
+                                }
                             }
                         }
-                        val rendered = pdfState
-                        DisposableEffect(rendered?.first) {
-                            val pageBitmap = rendered?.first
+                        val rendered = pdfState as? PdfViewerState.Ready
+                        DisposableEffect(rendered?.bitmap) {
+                            val pageBitmap = rendered?.bitmap
                             onDispose { pageBitmap?.takeIf { !it.isRecycled }?.recycle() }
                         }
-                        if (rendered != null) {
-                            Box(Modifier.fillMaxWidth().weight(1f).pointerInput(uri, pageIndex) {
-                                detectTransformGestures { _, pan, zoomChange, _ ->
-                                    pdfScale = (pdfScale * zoomChange).coerceIn(1f, 5f)
-                                    pdfOffsetX += pan.x
-                                    pdfOffsetY += pan.y
+                        fun goToPage(index: Int, pageCount: Int) {
+                            pageIndex = index.coerceIn(0, (pageCount - 1).coerceAtLeast(0))
+                            pdfScale = 1f; pdfOffsetX = 0f; pdfOffsetY = 0f
+                        }
+                        when (val state = pdfState) {
+                            is PdfViewerState.Loading -> {
+                                Column(
+                                    Modifier.fillMaxWidth().weight(1f).padding(24.dp),
+                                    verticalArrangement = Arrangement.Center,
+                                    horizontalAlignment = Alignment.CenterHorizontally
+                                ) {
+                                    CircularProgressIndicator(color = Color.White)
+                                    Spacer(Modifier.height(12.dp))
+                                    Text("Loading PDF…", color = Color.LightGray,
+                                        style = MaterialTheme.typography.labelMedium)
                                 }
-                            }, contentAlignment = Alignment.Center) {
-                                Image(rendered.first.asImageBitmap(), contentDescription = "PDF page ${pageIndex + 1}",
-                                    contentScale = ContentScale.Fit,
-                                    modifier = Modifier.fillMaxSize().graphicsLayer {
-                                        scaleX = pdfScale; scaleY = pdfScale
-                                        translationX = pdfOffsetX; translationY = pdfOffsetY
-                                    })
                             }
-                            Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                                TextButton(onClick = { pageIndex = (pageIndex - 1).coerceAtLeast(0); pdfScale = 1f; pdfOffsetX = 0f; pdfOffsetY = 0f }, enabled = pageIndex > 0) { Text("Previous", color = Color.White) }
-                                Text("${pageIndex + 1} / ${rendered.second}", color = Color.White)
-                                TextButton(onClick = { pageIndex = (pageIndex + 1).coerceAtMost(rendered.second - 1); pdfScale = 1f; pdfOffsetX = 0f; pdfOffsetY = 0f }, enabled = pageIndex < rendered.second - 1) { Text("Next", color = Color.White) }
-                                TextButton(onClick = { pdfScale = 1f; pdfOffsetX = 0f; pdfOffsetY = 0f }) { Text("Fit", color = Color.White) }
+                            is PdfViewerState.Failed -> {
+                                Column(
+                                    Modifier.fillMaxWidth().weight(1f).padding(24.dp),
+                                    verticalArrangement = Arrangement.Center,
+                                    horizontalAlignment = Alignment.CenterHorizontally
+                                ) {
+                                    Icon(Icons.Default.PictureAsPdf, null,
+                                        tint = Color(0xFF8CB8FF), modifier = Modifier.size(56.dp))
+                                    Spacer(Modifier.height(12.dp))
+                                    Text("PDF cannot be rendered", color = Color.White,
+                                        style = MaterialTheme.typography.titleMedium)
+                                    Text(state.message, color = Color.LightGray,
+                                        style = MaterialTheme.typography.bodySmall)
+                                    Spacer(Modifier.height(12.dp))
+                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        Button(onClick = { pdfRetryNonce++ }) { Text("Try again") }
+                                        OutlinedButton(onClick = {
+                                            shareViewerFile(context, uri, fileName, mime ?: "application/pdf")
+                                        }) {
+                                            Icon(Icons.Default.Share, null, modifier = Modifier.size(18.dp))
+                                            Spacer(Modifier.width(6.dp)); Text("Share PDF")
+                                        }
+                                    }
+                                }
                             }
-                        } else {
-                            Column(Modifier.fillMaxSize().padding(24.dp), verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
-                                Icon(Icons.Default.PictureAsPdf, null, tint = Color(0xFF8CB8FF), modifier = Modifier.size(56.dp))
-                                Spacer(Modifier.height(12.dp))
-                                Text("PDF cannot be rendered", color = Color.White, style = MaterialTheme.typography.titleMedium)
-                                Text("The file may be encrypted, damaged, or unavailable.", color = Color.LightGray)
+                            is PdfViewerState.Ready -> {
+                                val pageTurnLoading = state.page != pageIndex
+                                Box(
+                                    Modifier.fillMaxWidth().weight(1f)
+                                        .onSizeChanged { pdfContainerSize = it }
+                                        .pointerInput(uri, pageIndex) {
+                                            detectTransformGestures { _, pan, zoomChange, _ ->
+                                                pdfScale = (pdfScale * zoomChange).coerceIn(1f, 5f)
+                                                pdfOffsetX = clampViewerOffset(
+                                                    pdfOffsetX + pan.x, pdfScale, pdfContainerSize.width)
+                                                pdfOffsetY = clampViewerOffset(
+                                                    pdfOffsetY + pan.y, pdfScale, pdfContainerSize.height)
+                                            }
+                                        },
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Image(
+                                        state.bitmap.asImageBitmap(),
+                                        contentDescription = "PDF page ${state.page + 1}",
+                                        contentScale = ContentScale.Fit,
+                                        modifier = Modifier.fillMaxSize().graphicsLayer {
+                                            scaleX = pdfScale; scaleY = pdfScale
+                                            translationX = pdfOffsetX; translationY = pdfOffsetY
+                                        }
+                                    )
+                                    if (pageTurnLoading) {
+                                        CircularProgressIndicator(color = Color.White)
+                                    }
+                                }
+                                Row(
+                                    Modifier.fillMaxWidth().padding(horizontal = 8.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    TextButton(
+                                        onClick = { goToPage(pageIndex - 1, state.pageCount) },
+                                        enabled = pageIndex > 0
+                                    ) { Text("Previous", color = Color.White) }
+                                    // Tap the indicator to jump to a page.
+                                    TextButton(onClick = { pageJumpOpen = true }) {
+                                        Text("${pageIndex + 1} / ${state.pageCount}", color = Color.White)
+                                    }
+                                    TextButton(
+                                        onClick = { goToPage(pageIndex + 1, state.pageCount) },
+                                        enabled = pageIndex < state.pageCount - 1
+                                    ) { Text("Next", color = Color.White) }
+                                    TextButton(onClick = {
+                                        pdfScale = 1f; pdfOffsetX = 0f; pdfOffsetY = 0f
+                                    }) { Text("Fit", color = Color.White) }
+                                    IconButton(onClick = {
+                                        shareViewerFile(context, uri, fileName, mime ?: "application/pdf")
+                                    }) {
+                                        Icon(Icons.Default.Share, "Share PDF", tint = Color.White)
+                                    }
+                                }
+                                if (pageJumpOpen) {
+                                    var jumpText by remember(uri, pageIndex) {
+                                        mutableStateOf((pageIndex + 1).toString())
+                                    }
+                                    val jumpTarget = jumpText.toIntOrNull()
+                                    val jumpValid = jumpTarget != null &&
+                                        jumpTarget in 1..state.pageCount
+                                    AlertDialog(
+                                        onDismissRequest = { pageJumpOpen = false },
+                                        title = { Text("Go to page") },
+                                        text = {
+                                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                                OutlinedTextField(
+                                                    value = jumpText,
+                                                    onValueChange = { input ->
+                                                        jumpText = input.filter { it.isDigit() }.take(6)
+                                                    },
+                                                    label = { Text("Page number") },
+                                                    singleLine = true,
+                                                    isError = jumpText.isNotEmpty() && !jumpValid,
+                                                    supportingText = {
+                                                        Text(
+                                                            if (jumpText.isNotEmpty() && !jumpValid)
+                                                                "Enter a page between 1 and ${state.pageCount}."
+                                                            else "This PDF has ${state.pageCount} pages."
+                                                        )
+                                                    },
+                                                    keyboardOptions = KeyboardOptions(
+                                                        keyboardType = KeyboardType.Number
+                                                    ),
+                                                    modifier = Modifier.fillMaxWidth()
+                                                )
+                                            }
+                                        },
+                                        confirmButton = {
+                                            TextButton(
+                                                enabled = jumpValid,
+                                                onClick = {
+                                                    pageJumpOpen = false
+                                                    jumpTarget?.let { goToPage(it - 1, state.pageCount) }
+                                                }
+                                            ) { Text("Go") }
+                                        },
+                                        dismissButton = {
+                                            TextButton(onClick = { pageJumpOpen = false }) {
+                                                Text("Cancel")
+                                            }
+                                        }
+                                    )
+                                }
                             }
                         }
                     }
                     MediaKind.TEXT -> {
-                        val textContent by produceState(initialValue = "Loading document…", uri) {
-                            value = withContext(Dispatchers.IO) {
-                                runCatching {
-                                    context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { reader ->
-                                        val buffer = CharArray(8192)
-                                        val output = StringBuilder()
-                                        var count = reader.read(buffer)
-                                        while (output.length < 1_000_000 && count > 0) {
-                                            output.append(buffer, 0, minOf(count, 1_000_000 - output.length))
-                                            if (output.length < 1_000_000) count = reader.read(buffer)
-                                        }
-                                        output.toString()
-                                    } ?: "Cannot read this document."
-                                }.getOrElse { "Cannot read document: ${it.message}" }
-                            }
-                        }
-                        val lineCount = remember(textContent) { textContent.count { it == '\n' } + 1 }
-                        Column(Modifier.fillMaxSize()) {
-                            Row(Modifier.fillMaxWidth().background(Color(0xFF111827)).padding(horizontal = 14.dp, vertical = 8.dp), horizontalArrangement = Arrangement.SpaceBetween) {
-                                Text("$lineCount lines", color = Color.LightGray, style = MaterialTheme.typography.labelSmall)
-                                Text(if (textContent.length >= 1_000_000) "Preview limited to 1 MB" else "${textContent.length} characters", color = Color.LightGray, style = MaterialTheme.typography.labelSmall)
-                            }
-                            androidx.compose.foundation.text.selection.SelectionContainer {
-                                Text(textContent, color = Color(0xFFE5E7EB), fontFamily = FontFamily.Monospace,
-                                    modifier = Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(16.dp))
-                            }
-                        }
+                        // Fallback only: MainActivity routes editable text to
+                        // the editor before MediaCenter, so this branch is
+                        // reached only by a direct MediaCenter call. It opens
+                        // the same editor (closing it closes the viewer), so
+                        // there is never a second, read-only text view.
+                        TextEditorScreen(
+                            uri = uri,
+                            displayName = fileName,
+                            onClose = onClose,
+                            fileSize = fileSize,
+                            mimeType = mime
+                        )
+                        // Keep the viewer column layout valid behind the
+                        // editor's own full-screen dialog.
+                        Box(Modifier.fillMaxWidth().weight(1f))
                     }
                     MediaKind.ARCHIVE -> {
-                        val entries by produceState(initialValue = "Reading archive…", uri) {
+                        val archiveState by produceState<ArchiveViewerState>(
+                            initialValue = ArchiveViewerState.Loading, uri
+                        ) {
                             value = withContext(Dispatchers.IO) {
                                 runCatching {
-                                    context.contentResolver.openInputStream(uri)?.use { input ->
-                                        ZipInputStream(input).use { zip ->
-                                            buildString {
-                                                var entry = zip.nextEntry; var count = 0
-                                                while (entry != null && count < 5000) {
-                                                    append(if (entry.isDirectory) "FOLDER " else "FILE   "); append(entry.name); append('\n')
-                                                    entry = zip.nextEntry; count++
+                                    val input = context.contentResolver.openInputStream(uri)
+                                        ?: error("Cannot open archive.")
+                                    input.use { stream ->
+                                        ZipInputStream(stream).use { zip ->
+                                            val entries = mutableListOf<ArchiveEntryInfo>()
+                                            var truncated = false
+                                            var totalBytes = 0L
+                                            var knownSizes = 0
+                                            var entry = zip.nextEntry
+                                            while (entry != null) {
+                                                if (entries.size >= 5000) {
+                                                    truncated = true
+                                                    break
                                                 }
+                                                // ZipInputStream size is -1 when the
+                                                // writer used data descriptors; only
+                                                // show/count sizes that are known.
+                                                if (!entry.isDirectory && entry.size >= 0L) {
+                                                    totalBytes += entry.size
+                                                    knownSizes++
+                                                }
+                                                entries.add(
+                                                    ArchiveEntryInfo(
+                                                        entry.name,
+                                                        entry.isDirectory,
+                                                        entry.size
+                                                    )
+                                                )
+                                                entry = zip.nextEntry
                                             }
+                                            ArchiveViewerState.Ready(
+                                                entries, truncated, totalBytes, knownSizes
+                                            )
                                         }
-                                    } ?: "Cannot open archive."
-                                }.getOrElse { "Archive error: ${it.message}" }
+                                    }
+                                }.getOrElse { failure ->
+                                    ArchiveViewerState.Failed(
+                                        failure.message?.takeIf { it.isNotBlank() }
+                                            ?: "The archive may be damaged or use an unsupported format."
+                                    )
+                                }
                             }
                         }
-                        Text(entries, color = Color.White, modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp))
+                        var extracting by remember(uri) { mutableStateOf(false) }
+                        val extractScope = rememberCoroutineScope()
+                        // The viewer has no current-folder context, so the
+                        // user picks the destination; extraction itself is
+                        // the same zip-slip-safe path as "Extract ZIP here".
+                        val extractPicker = rememberLauncherForActivityResult(
+                            ActivityResultContracts.OpenDocumentTree()
+                        ) { treeUri ->
+                            if (treeUri != null && !extracting) {
+                                extracting = true
+                                extractScope.launch {
+                                    val result = withContext(Dispatchers.IO) {
+                                        runCatching {
+                                            val destination = DocumentFile.fromTreeUri(context, treeUri)
+                                                ?: error("Choose a destination folder.")
+                                            val document = DocumentFile.fromSingleUri(context, uri)
+                                                ?: error("Cannot open archive.")
+                                            ZipArchiveOperations.extract(
+                                                context,
+                                                BrowserItem(document, false, fileSize, 0L, mime),
+                                                destination,
+                                                displayName = fileName
+                                            )
+                                        }
+                                    }
+                                    extracting = false
+                                    android.widget.Toast.makeText(
+                                        context,
+                                        result.fold(
+                                            { count ->
+                                                "Extracted $count entries into a new folder in the place you chose."
+                                            },
+                                            { failure ->
+                                                "ZIP extraction failed: ${failure.message ?: "unknown error"}"
+                                            }
+                                        ),
+                                        android.widget.Toast.LENGTH_LONG
+                                    ).show()
+                                }
+                            }
+                        }
+                        when (val state = archiveState) {
+                            is ArchiveViewerState.Loading -> {
+                                Column(
+                                    Modifier.fillMaxWidth().weight(1f).padding(24.dp),
+                                    verticalArrangement = Arrangement.Center,
+                                    horizontalAlignment = Alignment.CenterHorizontally
+                                ) {
+                                    CircularProgressIndicator(color = Color.White)
+                                    Spacer(Modifier.height(12.dp))
+                                    Text("Reading archive…", color = Color.LightGray,
+                                        style = MaterialTheme.typography.labelMedium)
+                                }
+                            }
+                            is ArchiveViewerState.Failed -> {
+                                Column(
+                                    Modifier.fillMaxWidth().weight(1f).padding(24.dp),
+                                    verticalArrangement = Arrangement.Center,
+                                    horizontalAlignment = Alignment.CenterHorizontally
+                                ) {
+                                    Icon(Icons.Default.FolderZip, null,
+                                        tint = Color(0xFF8CB8FF), modifier = Modifier.size(56.dp))
+                                    Spacer(Modifier.height(12.dp))
+                                    Text("Archive cannot be read", color = Color.White,
+                                        style = MaterialTheme.typography.titleMedium)
+                                    Text(state.message, color = Color.LightGray,
+                                        style = MaterialTheme.typography.bodySmall)
+                                }
+                            }
+                            is ArchiveViewerState.Ready -> {
+                                Row(
+                                    Modifier.fillMaxWidth()
+                                        .background(Color(0xFF111827))
+                                        .padding(horizontal = 14.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(Modifier.weight(1f)) {
+                                        Text(
+                                            "${state.entries.size} entries" +
+                                                if (state.truncated) " (first 5,000 shown)" else "",
+                                            color = Color.White,
+                                            style = MaterialTheme.typography.labelLarge,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                        Text(
+                                            if (state.knownSizes > 0)
+                                                "${mediaFormatBytes(state.totalBytes)} uncompressed" +
+                                                    if (state.knownSizes < state.entries.count { !it.isDirectory })
+                                                        " (known sizes only)" else ""
+                                            else "Entry sizes are not stored in this archive",
+                                            color = Color.LightGray,
+                                            style = MaterialTheme.typography.labelSmall
+                                        )
+                                    }
+                                    Button(
+                                        onClick = { extractPicker.launch(null) },
+                                        enabled = !extracting && state.entries.isNotEmpty()
+                                    ) {
+                                        if (extracting) {
+                                            CircularProgressIndicator(
+                                                Modifier.size(16.dp), strokeWidth = 2.dp,
+                                                color = Color.White
+                                            )
+                                            Spacer(Modifier.width(6.dp))
+                                            Text("Extracting…")
+                                        } else {
+                                            Icon(Icons.Default.Unarchive, null,
+                                                modifier = Modifier.size(18.dp))
+                                            Spacer(Modifier.width(6.dp))
+                                            Text("Extract")
+                                        }
+                                    }
+                                }
+                                if (state.truncated) {
+                                    Text(
+                                        "This archive has more than 5,000 entries. " +
+                                            "Only the first 5,000 are listed here; " +
+                                            "Extract still processes the whole archive.",
+                                        color = Color(0xFFFFD28C),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        modifier = Modifier.fillMaxWidth()
+                                            .background(Color(0xFF2A2113))
+                                            .padding(horizontal = 14.dp, vertical = 8.dp)
+                                    )
+                                }
+                                if (state.entries.isEmpty()) {
+                                    Column(
+                                        Modifier.fillMaxWidth().weight(1f).padding(24.dp),
+                                        verticalArrangement = Arrangement.Center,
+                                        horizontalAlignment = Alignment.CenterHorizontally
+                                    ) {
+                                        Icon(Icons.Default.FolderZip, null,
+                                            tint = Color(0xFF8CB8FF), modifier = Modifier.size(48.dp))
+                                        Spacer(Modifier.height(10.dp))
+                                        Text("This archive is empty", color = Color.White,
+                                            style = MaterialTheme.typography.titleMedium)
+                                    }
+                                } else {
+                                    LazyColumn(
+                                        Modifier.fillMaxWidth().weight(1f)
+                                            .padding(horizontal = 8.dp)
+                                    ) {
+                                        itemsIndexed(
+                                            state.entries,
+                                            key = { index, entry -> "$index:${entry.name}" }
+                                        ) { _, entry ->
+                                            Row(
+                                                Modifier.fillMaxWidth()
+                                                    .padding(horizontal = 8.dp, vertical = 7.dp),
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                if (entry.isDirectory) {
+                                                    Icon(Icons.Default.Folder, null,
+                                                        tint = Color(0xFF6FB1F5),
+                                                        modifier = Modifier.size(30.dp))
+                                                } else {
+                                                    ProFileIcon(
+                                                        fileName = entry.name.substringAfterLast('/'),
+                                                        size = 30.dp
+                                                    )
+                                                }
+                                                Spacer(Modifier.width(10.dp))
+                                                Column(Modifier.weight(1f)) {
+                                                    Text(
+                                                        entry.name,
+                                                        color = Color.White,
+                                                        style = MaterialTheme.typography.bodySmall,
+                                                        maxLines = 2,
+                                                        overflow = TextOverflow.Ellipsis
+                                                    )
+                                                    Text(
+                                                        when {
+                                                            entry.isDirectory -> "Folder"
+                                                            entry.size >= 0L -> mediaFormatBytes(entry.size)
+                                                            else -> "Size not stored in archive"
+                                                        },
+                                                        color = Color.LightGray,
+                                                        style = MaterialTheme.typography.labelSmall
+                                                    )
+                                                }
+                                            }
+                                            HorizontalDivider(
+                                                color = Color.White.copy(alpha = 0.08f)
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     }
                     MediaKind.OTHER -> {
                         Column(Modifier.fillMaxSize().padding(24.dp), verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {

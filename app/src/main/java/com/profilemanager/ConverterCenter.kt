@@ -96,7 +96,6 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -119,7 +118,7 @@ import java.util.zip.ZipOutputStream
 
 private val CcTextPrimary = Color(0xFFF1F5F9)
 private val CcTextSecondary = Color(0xFF94A3B8)
-private val CcTextMuted = Color(0xFF64748B)
+private val CcTextMuted = Color(0xFF8296B1)
 private val CcGlass = Color(0xFF1E293B)
 private val CcBorder = Color.White.copy(alpha = 0.08f)
 
@@ -543,6 +542,7 @@ internal fun ConverterCenter(modifier: Modifier = Modifier, initialCategory: Str
     var showQueue by remember { mutableStateOf(false) }
     var showSettings by remember { mutableStateOf(false) }
     var showExports by remember { mutableStateOf(false) }
+    var exportDeleteTarget by remember { mutableStateOf<ConverterExport?>(null) }
 
     // Selections per input kind. The drop zone always collects a batch
     // (multi-select); single-file states keep the first pick for reference.
@@ -557,9 +557,9 @@ internal fun ConverterCenter(modifier: Modifier = Modifier, initialCategory: Str
 
     // Image / PDF options (edited in the settings dialog).
     var maxImageDimension by remember { mutableIntStateOf(converterSettings.getInt("max_image_dimension", 3000).let { if (it in setOf(1200, 1600, 2048, 3000)) it else 3000 }) }
-    var rotationDegrees by remember { mutableIntStateOf(0) }
-    var flipHorizontal by remember { mutableStateOf(false) }
-    var pdfPageRange by remember { mutableStateOf("1-3") }
+    var rotationDegrees by remember { mutableIntStateOf(converterSettings.getInt("rotation_degrees", 0).let { if (it in setOf(0, 90, 180, 270)) it else 0 }) }
+    var flipHorizontal by remember { mutableStateOf(converterSettings.getBoolean("flip_horizontal", false)) }
+    var pdfPageRange by remember { mutableStateOf(converterSettings.getString("pdf_page_range", "1-3") ?: "1-3") }
 
     val style = converterCategories.first { it.name == selectedCategory }
     val tiles = converterTilesFor(selectedCategory)
@@ -620,6 +620,26 @@ internal fun ConverterCenter(modifier: Modifier = Modifier, initialCategory: Str
             .putString("quality_tier", tier)
             .putFloat("jpeg_quality", imageQualityFor(tier, small = false).toFloat())
             .apply()
+        val tile = selectedTile
+        status = if (!tile.qualityApplies) {
+            "${tile.title} • Quality pill မသက်ရောက်ပါ (lossless/fixed output)"
+        } else when (tile.id) {
+            "a_m4a", "a_m4a_high", "a_m4a_small" -> {
+                val baseKbps = when (tile.id) { "a_m4a_high" -> 192; "a_m4a_small" -> 64; else -> 128 }
+                "${tile.title} • Quality $tier = ${audioBitrateFor(baseKbps, tier) / 1000} kbps"
+            }
+            "vextract", "a_extract", "t_extract" ->
+                "${tile.title} • Quality $tier = ${audioBitrateFor(128, tier) / 1000} kbps"
+            "v1080", "v720", "v480", "vorig", "vsmall", "t_compress" -> {
+                val cap = when (tile.id) { "v1080" -> 1080; "v720" -> 720; "vorig" -> 100_000; else -> 480 }
+                val small = tile.id == "vsmall" || tile.id == "t_compress"
+                "${tile.title} • Quality $tier = video ${videoBitrateFor(cap, small, tier) / 1000} kbps"
+            }
+            "i_jpg", "i_webp", "i_jpg_small", "t_rotate" ->
+                "${tile.title} • Quality $tier = ${imageQualityFor(tier, tile.id == "i_jpg_small")}% encoder quality"
+            "t_resize" -> "${tile.title} • Quality $tier = ${when (tier) { "Low" -> 1200; "High" -> 2048; else -> 1600 }}px"
+            else -> "${tile.title} • Quality $tier (PDF render scale ${docsRenderScale(tier, 2f)}x)"
+        }
     }
 
     fun friendlyError(error: Throwable): String {
@@ -711,7 +731,7 @@ internal fun ConverterCenter(modifier: Modifier = Modifier, initialCategory: Str
     fun cancelQueue() {
         queueCancelled = true
         activeMediaCancel?.invoke() ?: activeTransformer?.cancel()
-        status = "Cancelling… လက်ရှိဖိုင် ရပ်ပြီး ကျန်ဖိုင်များ ကျော်သွားမည်"
+        status = "Cancelling… current file may finish, remaining files will be skipped • ရပ်နေသည်"
     }
 
     // --- In-app file picker (storage tree already granted to the app) ---
@@ -743,7 +763,16 @@ internal fun ConverterCenter(modifier: Modifier = Modifier, initialCategory: Str
         converterPickerOpen = true
     }
 
-    fun applyConverterPickerSelection(uris: List<Uri>) {
+    fun applyConverterPickerSelection(picked: List<Uri>) {
+        // Merge with files already chosen so reopening the picker adds to
+        // the batch instead of silently discarding the earlier selection.
+        val existing = when (converterPickerCategory) {
+            "videos" -> batchVideo
+            "audios" -> batchAudio
+            "images" -> batchImages
+            else -> batchPdfUris
+        }
+        val uris = (existing + picked).distinct()
         val names = uris.map { converterDisplayName(context, it) }
         when (converterPickerCategory) {
             "videos" -> { batchVideo = uris; batchVideoNames = names }
@@ -828,8 +857,7 @@ internal fun ConverterCenter(modifier: Modifier = Modifier, initialCategory: Str
                         audioBitrate = audioBitrate)
                 }
             }
-            "a_wav", "a_wav_extract" -> runConvertQueue(items, "WAV") { uri, onProgress ->
-                onProgress(0.5f)
+            "a_wav", "a_wav_extract" -> runConvertQueue(items, "WAV") { uri, _ ->
                 withContext(Dispatchers.IO) { convertAudioToWav(context, uri) }
             }
             "i_jpg", "i_png", "i_webp", "i_jpg_small" -> {
@@ -837,8 +865,7 @@ internal fun ConverterCenter(modifier: Modifier = Modifier, initialCategory: Str
                 val small = tile.id == "i_jpg_small"
                 val quality = imageQualityFor(tier, small)
                 val dim = if (small) minOf(maxDim, 1200) else maxDim
-                runConvertQueue(items, tile.title) { uri, onProgress ->
-                    onProgress(0.5f)
+                runConvertQueue(items, tile.title) { uri, _ ->
                     withContext(Dispatchers.IO) {
                         convertImageFile(context, uri, format, quality, dim, rotation, flip)
                     }
@@ -847,8 +874,7 @@ internal fun ConverterCenter(modifier: Modifier = Modifier, initialCategory: Str
             "t_resize" -> {
                 val dim = when (tier) { "Low" -> 1200; "High" -> 2048; else -> 1600 }
                 val quality = imageQualityFor(tier, small = false)
-                runConvertQueue(items, "JPG ${dim}px") { uri, onProgress ->
-                    onProgress(0.5f)
+                runConvertQueue(items, "JPG ${dim}px") { uri, _ ->
                     withContext(Dispatchers.IO) {
                         convertImageFile(context, uri, "JPEG", quality, dim, 0, false)
                     }
@@ -857,15 +883,13 @@ internal fun ConverterCenter(modifier: Modifier = Modifier, initialCategory: Str
             "t_rotate" -> {
                 val angle = if (rotation != 0) rotation else 90
                 val quality = imageQualityFor(tier, small = false)
-                runConvertQueue(items, "JPG ${angle}°") { uri, onProgress ->
-                    onProgress(0.5f)
+                runConvertQueue(items, "JPG ${angle}°") { uri, _ ->
                     withContext(Dispatchers.IO) {
                         convertImageFile(context, uri, "JPEG", quality, maxDim, angle, flip)
                     }
                 }
             }
-            "i_pdf", "d_image_pdf" -> runConvertQueue(items, "PDF") { uri, onProgress ->
-                onProgress(0.5f)
+            "i_pdf", "d_image_pdf" -> runConvertQueue(items, "PDF") { uri, _ ->
                 withContext(Dispatchers.IO) { convertImageToPdfFile(context, uri, maxDim) }
             }
             "i_images_pdf", "d_images_pdf" -> runConversion("Images to PDF") {
@@ -877,15 +901,13 @@ internal fun ConverterCenter(modifier: Modifier = Modifier, initialCategory: Str
             }
             "d_zip", "t_split" -> {
                 val scale = docsRenderScale(tier, 2f)
-                runConvertQueue(items, "Pages ZIP") { uri, onProgress ->
-                    onProgress(0.5f)
+                runConvertQueue(items, "Pages ZIP") { uri, _ ->
                     withContext(Dispatchers.IO) { exportPdfPagesZipFile(context, uri, scale) }
                 }
             }
             "d_first" -> {
                 val scale = docsRenderScale(tier, 2f)
-                runConvertQueue(items, "First Page PNG") { uri, onProgress ->
-                    onProgress(0.5f)
+                runConvertQueue(items, "First Page PNG") { uri, _ ->
                     withContext(Dispatchers.IO) { exportPdfFirstPageFile(context, uri, scale) }
                 }
             }
@@ -896,8 +918,7 @@ internal fun ConverterCenter(modifier: Modifier = Modifier, initialCategory: Str
                 } else {
                     val range = pdfPageRange
                     val scale = docsRenderScale(tier, 2f)
-                    runConvertQueue(items, "PDF pages $range") { uri, onProgress ->
-                        onProgress(0.5f)
+                    runConvertQueue(items, "PDF pages $range") { uri, _ ->
                         withContext(Dispatchers.IO) { exportPdfPageRange(context, uri, range, scale) }
                     }
                 }
@@ -933,19 +954,25 @@ internal fun ConverterCenter(modifier: Modifier = Modifier, initialCategory: Str
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         TextButton(enabled = converterPickerFolder?.uri != converterPickerRoot?.uri,
                             onClick = { converterPickerFolder = converterPickerFolder?.parentFile }) {
-                            Text("↑ Up", color = style.accentLight)
+                            Text("↑ Up", color = if (converterPickerFolder?.uri != converterPickerRoot?.uri) style.accentLight else CcTextMuted)
                         }
                         Spacer(Modifier.weight(1f))
                         Text("${converterPickerSelected.size} selected", fontSize = 11.sp, color = CcTextSecondary)
                     }
                     HorizontalDivider(color = CcBorder)
                     if (converterPickerLoading) {
-                        Box(Modifier.fillMaxWidth().height(180.dp), contentAlignment = Alignment.Center) {
+                        Column(
+                            Modifier.fillMaxWidth().height(180.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.Center
+                        ) {
                             CircularProgressIndicator(color = style.accent)
+                            Spacer(Modifier.height(10.dp))
+                            Text("Loading files…", color = CcTextSecondary, fontSize = 12.sp)
                         }
                     } else if (converterPickerItems.isEmpty()) {
                         Box(Modifier.fillMaxWidth().height(150.dp), contentAlignment = Alignment.Center) {
-                            Text("No matching files or folders here.", color = CcTextSecondary, fontSize = 13.sp)
+                            Text("No matching files or folders here.\nဤနေရာတွင် ကိုက်ညီသောဖိုင် မရှိပါ။", color = CcTextSecondary, fontSize = 13.sp, textAlign = TextAlign.Center)
                         }
                     } else {
                         LazyColumn(Modifier.fillMaxWidth().heightIn(max = 330.dp)) {
@@ -996,7 +1023,7 @@ internal fun ConverterCenter(modifier: Modifier = Modifier, initialCategory: Str
                 TextButton(
                     enabled = converterPickerSelected.isNotEmpty(),
                     onClick = { applyConverterPickerSelection(converterPickerSelected.values.toList()) }
-                ) { Text("Use selected (${converterPickerSelected.size})", color = style.accentLight) }
+                ) { Text("Use selected (${converterPickerSelected.size})", color = if (converterPickerSelected.isNotEmpty()) style.accentLight else CcTextMuted) }
             },
             dismissButton = {
                 TextButton(onClick = { converterPickerOpen = false }) {
@@ -1109,9 +1136,9 @@ internal fun ConverterCenter(modifier: Modifier = Modifier, initialCategory: Str
                     Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    Text("Image maximum dimension", fontSize = 12.sp, color = CcTextSecondary)
+                    Text("Image max dimension — longer-side cap for Image tiles and image→PDF (not Resize / JPG Small)", fontSize = 12.sp, color = CcTextSecondary)
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        listOf(3000 to "Original", 2048 to "2K", 1600 to "1600", 1200 to "1200").forEach { (value, label) ->
+                        listOf(3000 to "3000", 2048 to "2048", 1600 to "1600", 1200 to "1200").forEach { (value, label) ->
                             val selected = maxImageDimension == value
                             Box(
                                 Modifier.weight(1f).clip(RoundedCornerShape(10.dp))
@@ -1130,7 +1157,7 @@ internal fun ConverterCenter(modifier: Modifier = Modifier, initialCategory: Str
                             }
                         }
                     }
-                    Text("Rotate image (Image tiles + Rotate tool)", fontSize = 12.sp, color = CcTextSecondary)
+                    Text("Rotate image — JPG/PNG/WebP tiles; Rotate tool uses 90° when this is 0°", fontSize = 12.sp, color = CcTextSecondary)
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         listOf(0, 90, 180, 270).forEach { angle ->
                             val selected = rotationDegrees == angle
@@ -1138,7 +1165,7 @@ internal fun ConverterCenter(modifier: Modifier = Modifier, initialCategory: Str
                                 Modifier.weight(1f).clip(RoundedCornerShape(10.dp))
                                     .background(if (selected) style.accent.copy(alpha = 0.22f) else CcGlass.copy(alpha = 0.6f))
                                     .border(1.dp, if (selected) style.accent.copy(alpha = 0.7f) else CcBorder, RoundedCornerShape(10.dp))
-                                    .clickable(enabled = !working) { rotationDegrees = angle }
+                                    .clickable(enabled = !working) { rotationDegrees = angle; converterSettings.edit().putInt("rotation_degrees", angle).apply() }
                                     .padding(vertical = 8.dp),
                                 contentAlignment = Alignment.Center
                             ) {
@@ -1151,7 +1178,7 @@ internal fun ConverterCenter(modifier: Modifier = Modifier, initialCategory: Str
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Checkbox(
                             checked = flipHorizontal,
-                            onCheckedChange = { flipHorizontal = it },
+                            onCheckedChange = { flipHorizontal = it; converterSettings.edit().putBoolean("flip_horizontal", it).apply() },
                             enabled = !working,
                             colors = CheckboxDefaults.colors(
                                 checkedColor = style.accent,
@@ -1159,13 +1186,13 @@ internal fun ConverterCenter(modifier: Modifier = Modifier, initialCategory: Str
                                 checkmarkColor = Color.White
                             )
                         )
-                        Text("Flip horizontally • ဘယ်ညာလှန်", fontSize = 13.sp, color = CcTextPrimary)
+                        Text("Flip horizontally • ဘယ်ညာလှန် (same tiles as Rotate)", fontSize = 13.sp, color = CcTextPrimary)
                     }
                     HorizontalDivider(color = CcBorder)
                     Text("PDF page range (Docs → Page Range)", fontSize = 12.sp, color = CcTextSecondary)
                     OutlinedTextField(
                         value = pdfPageRange,
-                        onValueChange = { pdfPageRange = it },
+                        onValueChange = { pdfPageRange = it; converterSettings.edit().putString("pdf_page_range", it).apply() },
                         modifier = Modifier.fillMaxWidth(),
                         singleLine = true,
                         enabled = !working,
@@ -1182,6 +1209,10 @@ internal fun ConverterCenter(modifier: Modifier = Modifier, initialCategory: Str
                         )
                     )
                     HorizontalDivider(color = CcBorder)
+                    Text(
+                        "Quality pills scale the tile preset (e.g. M4A High is 192 kbps at Medium, 96 at Low, 256 at High). Lossless/fixed tiles ignore the pills.",
+                        fontSize = 11.sp, color = CcTextSecondary
+                    )
                     Text(
                         "MP3/OGG/FLAC/MKV/WebM encoding is not built into Android, so those targets are not offered — M4A plays everywhere MP3 does, and MP4 plays everywhere.",
                         fontSize = 11.sp, color = CcTextSecondary
@@ -1233,12 +1264,7 @@ internal fun ConverterCenter(modifier: Modifier = Modifier, initialCategory: Str
                                     IconButton(onClick = { shareExport(context, item) }) {
                                         Icon(Icons.Default.Share, "Share export", tint = CcTextSecondary)
                                     }
-                                    IconButton(onClick = {
-                                        val deleted = deleteConverterExport(context, item)
-                                        exports = loadConverterExports(context)
-                                        status = if (deleted) "Deleted ${item.name}."
-                                            else "Could not delete ${item.name}; check file permissions."
-                                    }) {
+                                    IconButton(onClick = { exportDeleteTarget = item }) {
                                         Icon(Icons.Default.DeleteOutline, "Delete converted file",
                                             tint = Color(0xFFF87171))
                                     }
@@ -1246,8 +1272,15 @@ internal fun ConverterCenter(modifier: Modifier = Modifier, initialCategory: Str
                                 HorizontalDivider(color = CcBorder)
                             }
                         }
+                        if (exports.size > 20) {
+                            Text("Showing the 20 most recent of ${exports.size}. Older files remain in the Exports hub.",
+                                fontSize = 11.sp, color = CcTextSecondary)
+                        }
                         TextButton(
-                            onClick = { clearConverterExports(context); exports = emptyList() },
+                            onClick = {
+                                clearConverterExports(context); exports = emptyList()
+                                status = "Export history cleared. The files themselves are kept in the Exports hub."
+                            },
                             modifier = Modifier.align(Alignment.End)
                         ) {
                             Icon(Icons.Default.DeleteOutline, null, tint = CcTextSecondary)
@@ -1265,8 +1298,34 @@ internal fun ConverterCenter(modifier: Modifier = Modifier, initialCategory: Str
         )
     }
 
+    exportDeleteTarget?.let { item ->
+        AlertDialog(
+            onDismissRequest = { exportDeleteTarget = null },
+            containerColor = Color(0xFF0F172A),
+            titleContentColor = CcTextPrimary,
+            textContentColor = CcTextPrimary,
+            title = { Text("Delete exported file?", fontSize = 16.sp, fontWeight = FontWeight.Bold) },
+            text = {
+                Text("\"${item.name}\" will be deleted from storage. This cannot be undone.",
+                    fontSize = 13.sp, color = CcTextSecondary, maxLines = 3, overflow = TextOverflow.Ellipsis)
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    exportDeleteTarget = null
+                    val deleted = deleteConverterExport(context, item)
+                    exports = loadConverterExports(context)
+                    status = if (deleted) "Deleted ${item.name}."
+                        else "Could not delete ${item.name}; check file permissions."
+                }) { Text("Delete", color = Color(0xFFF87171)) }
+            },
+            dismissButton = {
+                TextButton(onClick = { exportDeleteTarget = null }) { Text("Cancel", color = CcTextSecondary) }
+            }
+        )
+    }
+
     // --- Main no-scroll screen ---
-    val freeStorageLabel = remember(context) {
+    val freeStorageLabel = remember(context, exports.size, working) {
         runCatching {
             val available = StatFs(Environment.getDataDirectory().path).availableBytes
             String.format(java.util.Locale.US, "%.1f GB", available / 1_000_000_000.0)
@@ -1325,7 +1384,7 @@ internal fun ConverterCenter(modifier: Modifier = Modifier, initialCategory: Str
                 ) {
                     Box(Modifier.size(6.dp).clip(CircleShape).background(Color(0xFF34D399)))
                     Spacer(Modifier.width(5.dp))
-                    Text(freeStorageLabel, color = CcTextPrimary, fontSize = 10.sp, fontWeight = FontWeight.Medium)
+                    Text("$freeStorageLabel free", color = CcTextPrimary, fontSize = 10.sp, fontWeight = FontWeight.Medium, maxLines = 1)
                 }
                 Spacer(Modifier.width(8.dp))
                 Box(
@@ -1538,7 +1597,7 @@ internal fun ConverterCenter(modifier: Modifier = Modifier, initialCategory: Str
                 }
                 Spacer(Modifier.width(8.dp))
                 Text(
-                    if (selectedTile.qualityApplies) "Quality" else "Lossless",
+                    if (selectedTile.qualityApplies) "Quality" else "Fixed",
                     color = CcTextMuted, fontSize = 9.5.sp, maxLines = 1
                 )
                 Spacer(Modifier.weight(1f))
@@ -1581,7 +1640,7 @@ internal fun ConverterCenter(modifier: Modifier = Modifier, initialCategory: Str
                     Text(
                         status, color = if (statusIsError) Color(0xFFFCA5A5) else CcTextPrimary,
                         fontSize = 10.5.sp, fontWeight = FontWeight.Medium,
-                        maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        maxLines = 2, overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f)
                     )
                     if (convertJobs.isNotEmpty()) {
@@ -1597,14 +1656,17 @@ internal fun ConverterCenter(modifier: Modifier = Modifier, initialCategory: Str
                         color = CcTextPrimary, fontSize = 10.5.sp, fontWeight = FontWeight.Bold
                     )
                 }
-                Box(
+                if (working && convertJobs.isEmpty()) {
+                    LinearProgressIndicator(
+                        color = style.accent,
+                        trackColor = Color(0xFF1E293B),
+                        modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(50))
+                    )
+                } else Box(
                     Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(50))
                         .background(Color(0xFF1E293B))
                 ) {
-                    val fillFraction = when {
-                        working && convertJobs.isEmpty() -> 0.35f
-                        else -> overallProgress
-                    }
+                    val fillFraction = overallProgress
                     if (fillFraction > 0f) {
                         Box(
                             Modifier.fillMaxWidth(fillFraction).fillMaxHeight()
@@ -1652,7 +1714,11 @@ internal fun ConverterCenter(modifier: Modifier = Modifier, initialCategory: Str
                             )
                         } else {
                             Icon(
-                                if (working) Icons.Default.Close else Icons.Default.FlashOn,
+                                when {
+                                    working -> Icons.Default.Close
+                                    !enoughFiles -> Icons.Default.Add
+                                    else -> Icons.Default.FlashOn
+                                },
                                 null, tint = Color.White, modifier = Modifier.size(18.dp)
                             )
                         }
@@ -1661,6 +1727,7 @@ internal fun ConverterCenter(modifier: Modifier = Modifier, initialCategory: Str
                             when {
                                 working && cancellableWorking -> "Cancel (ရပ်မည်)"
                                 working -> "Converting… (ပြောင်းလဲနေသည်)"
+                                !enoughFiles -> "ဖိုင်ရွေးပါ • Select Files"
                                 else -> "Convert Now (ပြောင်းလဲမည်)"
                             },
                             color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Bold,
@@ -1747,10 +1814,12 @@ private fun converterExportMime(name: String): String = when (name.substringAfte
     "pdf" -> "application/pdf"
     "zip" -> "application/zip"
     "jpg", "jpeg" -> "image/jpeg"
+    "png" -> "image/png"
     "webp" -> "image/webp"
     "m4a" -> "audio/mp4"
+    "wav" -> "audio/wav"
     "mp4" -> "video/mp4"
-    else -> "image/png"
+    else -> "*/*"
 }
 
 private fun openExport(context: Context, item: ConverterExport) {
@@ -1776,132 +1845,6 @@ private fun shareExport(context: Context, item: ConverterExport) {
     }
 }
 
-
-@OptIn(UnstableApi::class)
-private fun startMediaConversion(
-    context: Context,
-    scope: CoroutineScope,
-    source: Uri,
-    mode: String,
-    resolutionCap: Int,
-    setWorking: (Boolean) -> Unit,
-    setStatus: (String) -> Unit,
-    refreshExports: () -> Unit,
-    setTransformer: (Transformer?) -> Unit,
-    setProgress: (Float) -> Unit,
-    setCancel: ((() -> Unit)?) -> Unit
-) {
-    val audioOnly = mode == "audio"
-    val extension = if (audioOnly) "m4a" else "mp4"
-    val mime = if (audioOnly) "audio/mp4" else "video/mp4"
-    val temp = File(context.cacheDir, "media_convert_" + System.currentTimeMillis() + "." + extension)
-    val conversionFinished = java.util.concurrent.atomic.AtomicBoolean(false)
-    val conversionCancelled = java.util.concurrent.atomic.AtomicBoolean(false)
-    try {
-        val mediaItem = MediaItem.fromUri(source)
-        val editedBuilder = EditedMediaItem.Builder(mediaItem)
-        if (audioOnly) {
-            editedBuilder.setRemoveVideo(true)
-        } else {
-            val retriever = MediaMetadataRetriever()
-            var scale = 1f
-            try {
-                retriever.setDataSource(context, source)
-                val width = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull() ?: 0
-                val height = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull() ?: 0
-                val largest = maxOf(width, height)
-                if (largest > 0 && largest > resolutionCap) scale = resolutionCap.toFloat() / largest.toFloat()
-            } finally { retriever.release() }
-            if (scale < 1f) {
-                val effect = ScaleAndRotateTransformation.Builder().setScale(scale, scale).build()
-                editedBuilder.setEffects(Effects(emptyList(), listOf(effect)))
-            }
-        }
-        val listener = object : Transformer.Listener {
-            override fun onCompleted(composition: Composition, exportResult: ExportResult) {
-                conversionFinished.set(true)
-                setCancel(null)
-                setTransformer(null)
-                if (conversionCancelled.get()) {
-                    temp.delete()
-                    setProgress(0f)
-                    setStatus("Conversion cancelled. Temporary output discarded.")
-                    setWorking(false)
-                    setTransformer(null)
-                    setCancel(null)
-                    return
-                }
-                scope.launch {
-                    val saveResult = runCatching {
-                        withContext(Dispatchers.IO) {
-                            val sourceName = converterDisplayName(context, source)
-                            val outputName = sourceName.substringBeforeLast('.', sourceName) + "_converted_" + System.currentTimeMillis() + "." + extension
-                            saveToConverterFolder(context, outputName, mime) { output -> temp.inputStream().use { it.copyTo(output) } }
-                            outputName
-                        }
-                    }
-                    saveResult.fold(
-                        onSuccess = { setStatus("✓ Exported " + it + " to Exports folder.") },
-                        onFailure = { setStatus("Conversion completed but export failed: " + (it.message ?: "Unable to save output")) }
-                    )
-                    temp.delete()
-                    setProgress(1f)
-                    refreshExports()
-                    setWorking(false)
-                    setTransformer(null)
-                    setCancel(null)
-                }
-            }
-
-            override fun onError(composition: Composition, exportResult: ExportResult, exportException: ExportException) {
-                conversionFinished.set(true)
-                temp.delete()
-                setProgress(0f)
-                setStatus(if (conversionCancelled.get()) "Conversion cancelled. Temporary output discarded." else "Media conversion failed: " + (exportException.message ?: "Unsupported or damaged media"))
-                setWorking(false)
-                setTransformer(null)
-                setCancel(null)
-            }
-        }
-        val builder = Transformer.Builder(context).setAudioMimeType(MimeTypes.AUDIO_AAC).addListener(listener)
-        if (!audioOnly) builder.setVideoMimeType(MimeTypes.VIDEO_H264)
-        val transformer = builder.build()
-        setTransformer(transformer)
-        setCancel {
-            if (conversionCancelled.compareAndSet(false, true)) {
-                conversionFinished.set(true)
-                runCatching { transformer.cancel() }
-                temp.delete()
-                setProgress(0f)
-                setStatus("Conversion cancelled. Temporary output discarded.")
-                setWorking(false)
-                setTransformer(null)
-                setCancel(null)
-            }
-        }
-        setProgress(0f)
-        setWorking(true)
-        setStatus(if (audioOnly) "Converting audio to AAC / M4A…" else "Transcoding video to H.264 MP4…")
-        transformer.start(editedBuilder.build(), temp.absolutePath)
-        scope.launch {
-            val progressHolder = androidx.media3.transformer.ProgressHolder()
-            while (!conversionFinished.get()) {
-                kotlinx.coroutines.delay(400)
-                if (runCatching { transformer.getProgress(progressHolder) }.getOrDefault(Transformer.PROGRESS_STATE_NOT_STARTED) == Transformer.PROGRESS_STATE_AVAILABLE) {
-                    setProgress(progressHolder.progress.coerceIn(0, 100) / 100f)
-                }
-            }
-        }
-    } catch (error: Throwable) {
-        conversionFinished.set(true)
-        temp.delete()
-        setTransformer(null)
-        setCancel(null)
-        setProgress(0f)
-        setWorking(false)
-        setStatus("Cannot start media conversion: " + (error.message ?: error.javaClass.simpleName))
-    }
-}
 
 private fun transformConverterImage(source: Bitmap, rotationDegrees: Int, flipHorizontal: Boolean): Bitmap {
     if (rotationDegrees == 0 && !flipHorizontal) return source

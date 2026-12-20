@@ -13,7 +13,7 @@ import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
 
-data class EqualizerSnapshot(val enabled: Boolean, val bandLevels: List<Int>, val bandFrequenciesHz: List<Int>, val minLevel: Int, val maxLevel: Int, val presets: List<String>)
+data class EqualizerSnapshot(val enabled: Boolean, val bandLevels: List<Int>, val bandFrequenciesHz: List<Int>, val minLevel: Int, val maxLevel: Int, val presets: List<String>, val currentPreset: Int = -1)
 
 @androidx.media3.common.util.UnstableApi
 class PlaybackService : MediaSessionService() {
@@ -44,6 +44,10 @@ class PlaybackService : MediaSessionService() {
             .setAudioAttributes(audioAttributes, true)
             .setHandleAudioBecomingNoisy(true)
             .setWakeMode(C.WAKE_MODE_LOCAL)
+            // Notification / Bluetooth / headset seek steps match the
+            // in-app ±10s buttons.
+            .setSeekBackIncrementMs(10_000L)
+            .setSeekForwardIncrementMs(10_000L)
             .build()
 
         player = exoPlayer
@@ -54,6 +58,8 @@ class PlaybackService : MediaSessionService() {
                 exoPlayer.setAudioSessionId(audioSessionId)
                 audioEqualizer = Equalizer(0, audioSessionId).apply { enabled = false }
                 activeEqualizer = audioEqualizer
+                appContext = applicationContext
+                restoreEqualizer()
             }
         }
 
@@ -75,6 +81,47 @@ class PlaybackService : MediaSessionService() {
 
     companion object {
         @Volatile private var activeEqualizer: Equalizer? = null
+        @Volatile private var appContext: Context? = null
+
+        // Equalizer settings survive process death / service restart.
+        private fun persistEqualizer() {
+            val context = appContext ?: return
+            val effect = activeEqualizer ?: return
+            runCatching {
+                val bands = (0 until effect.numberOfBands.toInt())
+                    .joinToString(",") { effect.getBandLevel(it.toShort()).toString() }
+                context.getSharedPreferences("media_player_settings", Context.MODE_PRIVATE).edit()
+                    .putBoolean("eq_enabled", effect.enabled)
+                    .putInt("eq_preset", effect.currentPreset.toInt())
+                    .putString("eq_bands", bands)
+                    .apply()
+            }
+        }
+
+        private fun restoreEqualizer() {
+            val context = appContext ?: return
+            val effect = activeEqualizer ?: return
+            runCatching {
+                val prefs = context.getSharedPreferences("media_player_settings", Context.MODE_PRIVATE)
+                val preset = prefs.getInt("eq_preset", -1)
+                if (preset in 0 until effect.numberOfPresets.toInt()) {
+                    effect.usePreset(preset.toShort())
+                } else {
+                    val saved = prefs.getString("eq_bands", null)
+                        ?.split(",")?.mapNotNull { it.toIntOrNull() }.orEmpty()
+                    val range = effect.bandLevelRange
+                    saved.forEachIndexed { index, level ->
+                        if (index < effect.numberOfBands.toInt()) {
+                            effect.setBandLevel(
+                                index.toShort(),
+                                level.coerceIn(range[0].toInt(), range[1].toInt()).toShort()
+                            )
+                        }
+                    }
+                }
+                effect.enabled = prefs.getBoolean("eq_enabled", false)
+            }
+        }
 
         fun snapshotEqualizer(): EqualizerSnapshot? = runCatching {
             val effect = activeEqualizer ?: return null
@@ -86,11 +133,12 @@ class PlaybackService : MediaSessionService() {
                 bands.map { (effect.getCenterFreq(it) / 1000).toInt() },
                 range[0].toInt(),
                 range[1].toInt(),
-                (0 until effect.numberOfPresets.toInt()).map { effect.getPresetName(it.toShort()) }
+                (0 until effect.numberOfPresets.toInt()).map { effect.getPresetName(it.toShort()) },
+                effect.currentPreset.toInt()
             )
         }.getOrNull()
 
-        fun setEqualizerEnabled(enabled: Boolean) { runCatching { activeEqualizer?.enabled = enabled } }
+        fun setEqualizerEnabled(enabled: Boolean) { runCatching { activeEqualizer?.enabled = enabled }; persistEqualizer() }
         fun setEqualizerBand(band: Int, level: Int) {
             runCatching {
                 val effect = activeEqualizer ?: return
@@ -99,12 +147,14 @@ class PlaybackService : MediaSessionService() {
                     effect.setBandLevel(band.toShort(), level.coerceIn(range[0].toInt(), range[1].toInt()).toShort())
                 }
             }
+            persistEqualizer()
         }
         fun useEqualizerPreset(preset: Int) {
             runCatching {
                 val effect = activeEqualizer ?: return
                 if (preset in 0 until effect.numberOfPresets.toInt()) effect.usePreset(preset.toShort())
             }
+            persistEqualizer()
         }
     }
 

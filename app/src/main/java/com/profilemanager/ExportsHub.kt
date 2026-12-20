@@ -29,6 +29,7 @@ import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.AudioFile
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.FolderZip
 import androidx.compose.material.icons.filled.Image
@@ -37,6 +38,7 @@ import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PhotoCamera
 import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material.icons.filled.PushPin
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
@@ -70,6 +72,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -101,6 +104,9 @@ internal object ExportFolders {
     const val PDF_EXPORTS = "PDF Exports"
     const val ARCHIVES = "Archives"
     const val RECEIVED_FILES = "Received Files"
+    // Text-editor "Save to Exports" copies land here
+    // (Download/Pro File Manager/Documents).
+    const val DOCUMENTS = "Documents"
 
     /** MediaStore RELATIVE_PATH for a category. */
     fun relativePath(category: String): String =
@@ -108,9 +114,12 @@ internal object ExportFolders {
         else "Download/Pro File Manager/$category"
 
     /** Human-readable location shown to the user. */
-    fun displayPath(category: String): String =
-        if (category == FRAME_CAPTURES) "Pictures / Pro File Manager / $FRAME_CAPTURES"
-        else "Download / Pro File Manager / $category"
+    fun displayPath(category: String): String = when (category) {
+        FRAME_CAPTURES -> "Pictures / Pro File Manager / $FRAME_CAPTURES"
+        // Legacy converter exports really live in the old single folder.
+        "Converted (earlier)" -> "Download / Pro File Manager / Converted"
+        else -> "Download / Pro File Manager / $category"
+    }
 
     fun categoryForMime(mime: String): String = when {
         mime.startsWith("image/") -> CONVERTED_IMAGES
@@ -118,6 +127,7 @@ internal object ExportFolders {
         mime.startsWith("video/") -> CONVERTED_VIDEOS
         mime == "application/pdf" -> PDF_EXPORTS
         mime.contains("zip") || mime.contains("archive") -> ARCHIVES
+        mime.startsWith("text/") || mime == "application/json" || mime == "application/xml" -> DOCUMENTS
         else -> "Converted Files"
     }
 
@@ -128,6 +138,7 @@ internal object ExportFolders {
         CONVERTED_VIDEOS to Icons.Default.Movie,
         PDF_EXPORTS to Icons.Default.PictureAsPdf,
         ARCHIVES to Icons.Default.FolderZip,
+        DOCUMENTS to Icons.Default.Description,
         RECEIVED_FILES to Icons.Default.Download
     )
 
@@ -296,7 +307,7 @@ internal fun Folder3DIcon(modifier: Modifier = Modifier, badge: ImageVector? = n
                 shadowElevation = 2.dp
             ) {
                 Box(contentAlignment = Alignment.Center) {
-                    Icon(badge, contentDescription = null, tint = Color.White, modifier = Modifier.size(size * 0.26f))
+                    Icon(badge, contentDescription = null, tint = MaterialTheme.colorScheme.onPrimary, modifier = Modifier.size(size * 0.26f))
                 }
             }
         }
@@ -314,9 +325,12 @@ internal fun ExportsHubScreen(
     var openCategory by remember { mutableStateOf<String?>(null) }
     var deleteTarget by remember { mutableStateOf<ExportFile?>(null) }
     var refreshToken by remember { mutableStateOf(0) }
+    var loading by remember { mutableStateOf(true) }
 
     LaunchedEffect(refreshToken) {
+        loading = true
         files = loadExportFiles(context)
+        loading = false
     }
 
     val all = files
@@ -339,22 +353,32 @@ internal fun ExportsHubScreen(
                         )
                         if (all != null) {
                             Text(
-                                "${all.size} file(s) exported",
+                                exportCountLabel(all.size) + " exported • " + exportSizeLabel(all.sumOf { it.size }),
                                 style = MaterialTheme.typography.labelMedium,
                                 color = MaterialTheme.colorScheme.primary,
                                 fontWeight = FontWeight.SemiBold
                             )
                         }
                     }
+                    IconButton(onClick = { refreshToken++ }, enabled = !loading) {
+                        if (loading) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+                        else Icon(Icons.Default.Refresh, contentDescription = "Refresh exports")
+                    }
                 }
             }
             Spacer(Modifier.height(12.dp))
             if (all == null) {
-                Box(Modifier.fillMaxWidth().padding(32.dp), contentAlignment = Alignment.Center) {
+                Column(
+                    Modifier.fillMaxWidth().padding(32.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
                     CircularProgressIndicator()
+                    Text("Loading exports…", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             } else {
                 val counts = all.groupingBy { it.category }.eachCount()
+                val sizes = all.groupBy { it.category }.mapValues { entry -> entry.value.sumOf { it.size } }
                 val categories = (ExportFolders.known.map { it.first } +
                     counts.keys.filter { key -> ExportFolders.known.none { it.first == key } }.sorted())
                 LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -371,9 +395,17 @@ internal fun ExportsHubScreen(
                                 Folder3DIcon(badge = ExportFolders.iconFor(category), size = 52.dp)
                                 Spacer(Modifier.width(12.dp))
                                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                    Text(category, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
                                     Text(
-                                        if (count == 0) "No files yet" else "$count file(s)",
+                                        category,
+                                        style = MaterialTheme.typography.titleMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = if (count == 0) MaterialTheme.colorScheme.onSurfaceVariant
+                                        else MaterialTheme.colorScheme.onSurface,
+                                        maxLines = 1, overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        if (count == 0) "No files yet • ဖိုင်မရှိသေးပါ"
+                                        else exportCountLabel(count) + " • " + exportSizeLabel(sizes[category] ?: 0L),
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
@@ -408,15 +440,31 @@ internal fun ExportsHubScreen(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1, overflow = TextOverflow.Ellipsis
                     )
+                    Text(
+                        exportCountLabel(categoryFiles.size) + " • " + exportSizeLabel(categoryFiles.sumOf { it.size }),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.primary,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+                IconButton(onClick = { refreshToken++ }, enabled = !loading) {
+                    if (loading) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+                    else Icon(Icons.Default.Refresh, contentDescription = "Refresh exports")
                 }
             }
             Spacer(Modifier.height(8.dp))
             if (categoryFiles.isEmpty()) {
-                Box(Modifier.fillMaxWidth().padding(32.dp), contentAlignment = Alignment.Center) {
+                Column(
+                    Modifier.fillMaxWidth().padding(32.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Folder3DIcon(badge = ExportFolders.iconFor(category), size = 64.dp)
                     Text(
-                        "No files here yet.\nExports from this feature will appear in this folder.",
+                        "No files here yet • ဖိုင်မရှိသေးပါ\nExports from this feature will appear in this folder.",
                         style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        textAlign = TextAlign.Center
                     )
                 }
             } else {
@@ -429,11 +477,7 @@ internal fun ExportsHubScreen(
                                 .padding(vertical = 10.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Icon(
-                                ExportFolders.iconFor(category), null,
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(30.dp)
-                            )
+                            ProFileIcon(fileName = file.name, mimeType = file.mime, size = 42.dp)
                             Spacer(Modifier.width(12.dp))
                             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                 Text(file.name, maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium)
@@ -490,7 +534,7 @@ internal fun ExportsHubScreen(
         AlertDialog(
             onDismissRequest = { deleteTarget = null },
             title = { Text("Delete exported file?") },
-            text = { Text("\"${file.name}\" will be deleted from ${file.category}.") },
+            text = { Text("\"${file.name}\" will be deleted from ${file.category}.", maxLines = 3, overflow = TextOverflow.Ellipsis) },
             confirmButton = {
                 TextButton(onClick = {
                     deleteTarget = null
@@ -512,12 +556,17 @@ internal fun ExportsHubScreen(
     }
 }
 
+private fun exportCountLabel(count: Int): String = if (count == 1) "1 file" else "$count files"
+
+private fun exportSizeLabel(bytes: Long): String = when {
+    bytes >= 1024L * 1024L * 1024L -> String.format(Locale.US, "%.2f GB", bytes / 1024.0 / 1024.0 / 1024.0)
+    bytes >= 1024L * 1024L -> String.format(Locale.US, "%.1f MB", bytes / 1024.0 / 1024.0)
+    bytes >= 1024L -> String.format(Locale.US, "%.0f KB", bytes / 1024.0)
+    else -> "$bytes B"
+}
+
 private fun exportFileMeta(file: ExportFile): String {
-    val size = when {
-        file.size >= 1024L * 1024L -> String.format(Locale.US, "%.1f MB", file.size / 1024.0 / 1024.0)
-        file.size >= 1024L -> String.format(Locale.US, "%.0f KB", file.size / 1024.0)
-        else -> "${file.size} B"
-    }
+    val size = exportSizeLabel(file.size)
     val date = if (file.modified > 0L) {
         SimpleDateFormat("dd MMM yyyy • HH:mm", Locale.getDefault()).format(Date(file.modified))
     } else ""
@@ -610,6 +659,7 @@ internal fun PinnedFolderRow(
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
                         pin.name,
+                        modifier = Modifier.weight(1f, fill = false),
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.SemiBold,
                         maxLines = 1, overflow = TextOverflow.Ellipsis,
@@ -625,6 +675,7 @@ internal fun PinnedFolderRow(
                 Text(
                     if (exists) "Pinned folder" else "Folder not found — it may have been moved or deleted",
                     style = MaterialTheme.typography.bodySmall,
+                    maxLines = 2, overflow = TextOverflow.Ellipsis,
                     color = if (exists) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.error
                 )
             }

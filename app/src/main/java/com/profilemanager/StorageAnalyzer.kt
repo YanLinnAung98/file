@@ -10,14 +10,19 @@ import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.graphics.Color
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Analytics
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Storage
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.WarningAmber
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -25,7 +30,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -41,10 +49,12 @@ private data class StorageAnalysis(
     val totalBytes: Long,
     val scannedCount: Int,
     val duplicateGroups: List<List<AnalyzedFile>>,
-    val errors: Int
+    val errors: Int,
+    val entryLimitHit: Boolean,
+    val duplicateCheckCapped: Boolean
 )
 
-private fun analyzeStorage(root: File): StorageAnalysis {
+private fun analyzeStorage(root: File, isCancelled: () -> Boolean): StorageAnalysis {
     val canonicalRoot = root.canonicalFile
     val stack = ArrayDeque<File>().apply { add(canonicalRoot) }
     val visitedDirectories = hashSetOf(canonicalRoot.path)
@@ -55,6 +65,7 @@ private fun analyzeStorage(root: File): StorageAnalysis {
     var errors = 0
     val maxEntries = 50_000
     while (stack.isNotEmpty() && scanned < maxEntries) {
+        if (isCancelled()) throw CancellationException("Scan cancelled")
         val current = stack.removeLast()
         val children = runCatching { current.listFiles() }.getOrElse { errors++; null } ?: continue
         for (child in children) {
@@ -75,16 +86,20 @@ private fun analyzeStorage(root: File): StorageAnalysis {
             }
         }
     }
-    val duplicateGroups = sizeCandidates.values
-        .filter { it.size > 1 }
+    val duplicateCandidateGroups = sizeCandidates.values.filter { it.size > 1 }
+    val duplicateGroups = duplicateCandidateGroups
         .take(250)
         .flatMap { sameSize ->
             sameSize.groupBy { file ->
+                if (isCancelled()) throw CancellationException("Scan cancelled")
                 runCatching {
                     val digest = MessageDigest.getInstance("SHA-256")
                     FileInputStream(file).use { input ->
                         val buffer = ByteArray(256 * 1024)
-                        while (true) { val n = input.read(buffer); if (n < 0) break; digest.update(buffer, 0, n) }
+                        while (true) {
+                            if (isCancelled()) throw CancellationException("Scan cancelled")
+                            val n = input.read(buffer); if (n < 0) break; digest.update(buffer, 0, n)
+                        }
                     }
                     digest.digest().joinToString("") { "%02x".format(it) }
                 }.getOrNull()
@@ -92,7 +107,11 @@ private fun analyzeStorage(root: File): StorageAnalysis {
                 group.map { file -> AnalyzedFile(file, file.length()) }
             }
         }
-    return StorageAnalysis(files.sortedByDescending { it.size }, total, scanned, duplicateGroups, errors)
+    return StorageAnalysis(
+        files.sortedByDescending { it.size }, total, scanned, duplicateGroups, errors,
+        entryLimitHit = scanned >= maxEntries && stack.isNotEmpty(),
+        duplicateCheckCapped = duplicateCandidateGroups.size > 250
+    )
 }
 
 private fun hasAnalyzerStorageAccess(context: android.content.Context): Boolean {
@@ -111,7 +130,7 @@ private fun analyzerBytes(value: Long): String {
     var amount = value.toDouble()
     var index = -1
     do { amount /= 1024.0; index++ } while (amount >= 1024.0 && index < units.lastIndex)
-    return String.format(Locale.getDefault(), "%.1f %s", amount, units[index])
+    return String.format(Locale.US, "%.1f %s", amount, units[index])
 }
 
 @Composable
@@ -173,24 +192,49 @@ fun StorageAnalyzerScreen(modifier: Modifier = Modifier) {
     var status by remember { mutableStateOf("Scan shared storage to find large files and exact duplicates.") }
     var selectedSection by remember { mutableStateOf("Large files") }
     var selectedMinimumSize by remember { mutableLongStateOf(100L * 1024L * 1024L) }
+    var scanJob by remember { mutableStateOf<Job?>(null) }
+    // Re-check access so returning from Android Settings updates the UI
+    // without needing to leave and re-enter this screen.
+    var accessGranted by remember { mutableStateOf(hasAnalyzerStorageAccess(context)) }
+    LaunchedEffect(accessGranted) {
+        while (!accessGranted) {
+            delay(1000)
+            accessGranted = hasAnalyzerStorageAccess(context)
+        }
+    }
 
     fun startScan() {
-        if (!hasAnalyzerStorageAccess(context)) {
+        accessGranted = hasAnalyzerStorageAccess(context)
+        if (!accessGranted) {
             status = "Grant All files access in Android Settings before scanning shared storage."
             return
         }
+        if (scanning) return
         scanning = true
         status = "Scanning storage…"
-        scope.launch {
-            val result = withContext(Dispatchers.IO) {
-                runCatching { analyzeStorage(android.os.Environment.getExternalStorageDirectory()) }
+        scanJob = scope.launch {
+            try {
+                val result = withContext(Dispatchers.IO) {
+                    analyzeStorage(android.os.Environment.getExternalStorageDirectory()) {
+                        scanJob?.isCancelled == true
+                    }
+                }
+                analysis = result
+                status = buildString {
+                    append("Scanned ${result.scannedCount} entries")
+                    if (result.errors > 0) append(" • ${result.errors} unreadable")
+                    if (result.entryLimitHit) append(" • stopped at the 50,000-entry safety limit, results are partial")
+                    if (result.duplicateCheckCapped) append(" • duplicate check capped at 250 same-size groups")
+                }
+            } catch (cancelled: CancellationException) {
+                status = "Scan cancelled. ရပ်လိုက်ပါပြီ — partial results were discarded."
+                throw cancelled
+            } catch (error: Throwable) {
+                status = "Scan failed: ${error.message ?: "Unknown error"}"
+            } finally {
+                scanning = false
+                scanJob = null
             }
-            analysis = result.getOrNull()
-            status = result.fold(
-                { "Scanned ${it.scannedCount} entries • ${it.errors} unreadable folders/files" },
-                { "Scan failed: ${it.message ?: "Unknown error"}" }
-            )
-            scanning = false
         }
     }
 
@@ -202,7 +246,23 @@ fun StorageAnalyzerScreen(modifier: Modifier = Modifier) {
                     Spacer(Modifier.width(10.dp))
                     Column(Modifier.weight(1f)) {
                         Text("Storage Analyzer", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-                        Text("Large files • Exact duplicates • Storage usage", style = MaterialTheme.typography.bodySmall)
+                        Text("Large files • Exact duplicates • သိုလှောင်မှု စစ်ဆေးရန်", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
+                val storageStats = remember(analysis, scanning) {
+                    runCatching {
+                        val stat = android.os.StatFs(android.os.Environment.getExternalStorageDirectory().path)
+                        stat.totalBytes to stat.availableBytes
+                    }.getOrNull()
+                }
+                storageStats?.let { (totalBytes, freeBytes) ->
+                    val usedFraction = if (totalBytes > 0) 1f - freeBytes.toFloat() / totalBytes.toFloat() else 0f
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Row(Modifier.fillMaxWidth()) {
+                            Text("Internal storage", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                            Text("${analyzerBytes(freeBytes)} free of ${analyzerBytes(totalBytes)}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        LinearProgressIndicator(progress = { usedFraction.coerceIn(0f, 1f) }, modifier = Modifier.fillMaxWidth())
                     }
                 }
                 if (scanning) {
@@ -220,7 +280,12 @@ fun StorageAnalyzerScreen(modifier: Modifier = Modifier) {
                             Text("Analyzing your storage", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                             Text("Discovering files and calculating storage usage", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             LinearProgressIndicator(Modifier.fillMaxWidth(0.78f))
-                            Text("Scanning folders  •  Checking file sizes  •  Verifying duplicates", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text("Scanning folders  •  Checking file sizes  •  Verifying duplicates (SHA-256)", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center)
+                            OutlinedButton(onClick = { scanJob?.cancel() }) {
+                                Icon(Icons.Default.Close, null, modifier = Modifier.size(17.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Cancel scan • ရပ်မည်")
+                            }
                         }
                     }
                 } else {
@@ -230,8 +295,12 @@ fun StorageAnalyzerScreen(modifier: Modifier = Modifier) {
                         Text(if (analysis == null) "Scan storage" else "Scan again")
                     }
                     Text(status, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(
+                        "Hidden folders, Android/data and Android/obb are skipped. Nothing is deleted here — this screen only reports.",
+                        style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
                 }
-                if (!hasAnalyzerStorageAccess(context)) {
+                if (!accessGranted) {
                     Text("All files access is required to scan shared storage. Android/data and Android/obb are intentionally skipped.", style = MaterialTheme.typography.labelSmall)
                     OutlinedButton(onClick = {
                         if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
@@ -255,20 +324,23 @@ fun StorageAnalyzerScreen(modifier: Modifier = Modifier) {
         }
         analysis?.let { result ->
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Card(Modifier.weight(1f)) { Column(Modifier.padding(12.dp)) {
+                Card(Modifier.weight(1f)) { Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Icon(Icons.Default.Storage, null, tint = MaterialTheme.colorScheme.primary)
-                    Text(analyzerBytes(result.totalBytes), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                    Text("Scanned file size", style = MaterialTheme.typography.labelSmall)
+                    Text(analyzerBytes(result.totalBytes), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text("Scanned file size", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2)
                 } }
-                Card(Modifier.weight(1f)) { Column(Modifier.padding(12.dp)) {
+                Card(Modifier.weight(1f)) { Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Icon(Icons.Default.Folder, null, tint = MaterialTheme.colorScheme.primary)
-                    Text("${result.files.size}", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                    Text("Files found", style = MaterialTheme.typography.labelSmall)
+                    Text("${result.files.size}", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text("Files found", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2)
                 } }
-                Card(Modifier.weight(1f)) { Column(Modifier.padding(12.dp)) {
+                Card(Modifier.weight(1f)) { Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Icon(Icons.Default.WarningAmber, null, tint = MaterialTheme.colorScheme.tertiary)
-                    Text("${result.duplicateGroups.sumOf { it.size - 1 }}", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                    Text("Duplicate copies", style = MaterialTheme.typography.labelSmall)
+                    Text("${result.duplicateGroups.sumOf { it.size - 1 }}", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(
+                        "Duplicate copies • " + analyzerBytes(result.duplicateGroups.sumOf { group -> (group.firstOrNull()?.size ?: 0L) * (group.size - 1).coerceAtLeast(0) }) + " reclaimable",
+                        style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis
+                    )
                 } }
             }
             SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
@@ -289,32 +361,74 @@ fun StorageAnalyzerScreen(modifier: Modifier = Modifier) {
                     }
                 }
             }
-            val rows = if (selectedSection == "Large files") {
-                result.files.filter { meetsMinimumFileSize(it.size, selectedMinimumSize) }.take(100)
-            } else result.duplicateGroups.flatten().take(100)
-            if (rows.isEmpty()) {
-                Text(
-                    if (selectedSection == "Large files") {
-                        if (selectedMinimumSize == 0L) "No files found." else "No files at or above ${analyzerBytes(selectedMinimumSize)}."
-                    } else "No exact duplicate files found.",
-                    style = MaterialTheme.typography.bodyMedium
-                )
-            } else {
-                if (selectedSection == "Large files") {
-                    Text("Showing ${rows.size.coerceAtMost(100)} largest matching files (maximum 100).", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            if (selectedSection == "Large files") {
+                val matching = result.files.filter { meetsMinimumFileSize(it.size, selectedMinimumSize) }
+                val rows = matching.take(100)
+                if (rows.isEmpty()) {
+                    AnalyzerEmptyState(
+                        if (selectedMinimumSize == 0L) "No files found in the scanned folders."
+                        else "No files at or above ${analyzerBytes(selectedMinimumSize)}. Try a smaller minimum size."
+                    )
+                } else {
+                    Text(
+                        "Showing ${rows.size} of ${matching.size} matching files, largest first (maximum 100).",
+                        style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        items(rows, key = { it.file.absolutePath }) { item -> AnalyzedFileRow(item) }
+                    }
                 }
+            } else if (result.duplicateGroups.isEmpty()) {
+                AnalyzerEmptyState("No exact duplicate files found. ထပ်တူဖိုင် မတွေ့ပါ။")
+            } else {
+                val shownGroups = result.duplicateGroups.take(50)
+                Text(
+                    "${result.duplicateGroups.size} duplicate group(s) • " +
+                        analyzerBytes(result.duplicateGroups.sumOf { group -> (group.firstOrNull()?.size ?: 0L) * (group.size - 1).coerceAtLeast(0) }) +
+                        " reclaimable if one copy of each is kept" +
+                        if (result.duplicateGroups.size > shownGroups.size) " • showing first ${shownGroups.size} groups" else "",
+                    style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
                 LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    items(rows, key = { it.file.absolutePath }) { item ->
-                        ListItem(
-                            headlineContent = { Text(item.file.name, maxLines = 1) },
-                            supportingContent = { Text(item.file.parent ?: "", maxLines = 1) },
-                            trailingContent = { Text(analyzerBytes(item.size), style = MaterialTheme.typography.labelMedium) },
-                            leadingContent = { Icon(Icons.Default.Folder, null) }
-                        )
-                        HorizontalDivider()
+                    shownGroups.forEachIndexed { groupIndex, group ->
+                        item(key = "dup-header-" + (group.firstOrNull()?.file?.absolutePath ?: groupIndex.toString())) {
+                            Text(
+                                "Group ${groupIndex + 1} • ${group.size} identical copies • ${analyzerBytes(group.firstOrNull()?.size ?: 0L)} each",
+                                style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.padding(top = 6.dp)
+                            )
+                        }
+                        items(group, key = { it.file.absolutePath }) { item -> AnalyzedFileRow(item) }
                     }
                 }
             }
         } ?: Spacer(Modifier.weight(1f))
     }
+}
+
+@Composable
+private fun AnalyzerEmptyState(message: String) {
+    Column(
+        Modifier.fillMaxWidth().padding(vertical = 28.dp, horizontal = 16.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Icon(Icons.Default.CheckCircle, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(34.dp))
+        Text(message, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center)
+    }
+}
+
+@Composable
+private fun AnalyzedFileRow(item: AnalyzedFile) {
+    ListItem(
+        modifier = Modifier.clip(RoundedCornerShape(12.dp)),
+        colors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.surface),
+        headlineContent = { Text(item.file.name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+        supportingContent = {
+            Text(item.file.parent ?: "", maxLines = 1, overflow = TextOverflow.Ellipsis, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        },
+        trailingContent = { Text(analyzerBytes(item.size), style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold) },
+        leadingContent = { ProFileIcon(fileName = item.file.name, size = 40.dp) }
+    )
 }
