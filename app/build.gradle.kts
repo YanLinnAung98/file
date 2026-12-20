@@ -47,10 +47,9 @@ dependencies {
     debugImplementation("androidx.compose.ui:ui-tooling")
 }
 
-// CI diagnostic minimal.
+// CI diagnostic plain.
 gradle.buildFinished {
     if (failure != null) {
-        val d = java.io.File(System.getProperty("user.home"), ".gradle/daemon")
-        println("::error::DIAGMIN exists=" + d.exists())
+        println("::error::DIAGPLAIN hello")
     }
 }
