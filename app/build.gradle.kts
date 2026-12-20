@@ -47,34 +47,10 @@ dependencies {
     debugImplementation("androidx.compose.ui:ui-tooling")
 }
 
-// CI diagnostic: packed daemon-log compiler errors, one annotation.
+// CI diagnostic minimal.
 gradle.buildFinished {
     if (failure != null) {
-      try {
-        val sb = StringBuilder()
-        val daemonRoot = java.io.File(System.getProperty("user.home"), ".gradle/daemon")
-        val versions = daemonRoot.listFiles()
-        if (versions != null) {
-            for (v in versions) {
-                val files = v.listFiles()
-                if (files != null) {
-                    for (f in files) {
-                        if (f.name.endsWith(".log")) {
-                            sb.append("LOG:").append(f.name).append("%0A")
-                            val lines = java.nio.file.Files.readAllLines(f.toPath())
-                            for (line in lines) {
-                                if (line.contains("e: file:")) {
-                                    sb.append(line.trim().replace("%", "%25").take(300)).append("%0A")
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        println("::error::KERRPACKED " + sb.toString().take(1500))
-      } catch (e: Exception) {
-        println("::error::DIAGEX " + e.javaClass.name + " " + (e.message ?: ""))
-      }
+        val d = java.io.File(System.getProperty("user.home"), ".gradle/daemon")
+        println("::error::DIAGMIN exists=" + d.exists())
     }
 }
