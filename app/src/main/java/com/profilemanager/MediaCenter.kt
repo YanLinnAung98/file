@@ -1350,7 +1350,6 @@ internal fun MediaCenter(uri: android.net.Uri, fileName: String, fileSize: Long,
                                 }
                             }
                             }
-                            }
                         } else {
                             // Now-playing: blurred artwork backdrop (real embedded
                             // art only), large cover, scrollable so landscape /
