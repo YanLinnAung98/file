@@ -47,46 +47,6 @@ dependencies {
     debugImplementation("androidx.compose.ui:ui-tooling")
 }
 
-// CI diagnostic: print failure cause chain as annotations.
-gradle.buildFinished {
-    if (failure != null) {
-        var t: Throwable? = failure
-        var depth = 0
-        while (t != null && depth < 6) {
-            val msg = (t.javaClass.name + ": " + (t.message ?: "")).replace("%", "%25").replace("\n", "%0A")
-            println("::error::CAUSE" + depth + " " + msg.take(900))
-            t = t.cause
-            depth++
-        }
-    }
-}
-
-// CI diagnostic: daemon log scan with plain java.io.
-gradle.buildFinished {
-    if (failure != null) {
-        val daemonRoot = java.io.File(System.getProperty("user.home"), ".gradle/daemon")
-        val versions = daemonRoot.listFiles()
-        if (versions != null) {
-            for (v in versions) {
-                val files = v.listFiles()
-                if (files != null) {
-                    for (f in files) {
-                        if (f.name.endsWith(".log")) {
-                            println("::error::LOGFILE " + f.absolutePath)
-                            val lines = f.readLines()
-                            for (line in lines) {
-                                if (line.contains("e: file:")) {
-                                    println("::error::KERR " + line.trim().replace("%", "%25").take(320))
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
 // CI diagnostic: packed daemon-log compiler errors, one annotation.
 gradle.buildFinished {
     if (failure != null) {
