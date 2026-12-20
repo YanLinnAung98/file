@@ -69,3 +69,16 @@ gradle.buildFinished {
         println("::error::BUILD_FAILURE " + (failure?.message ?: "unknown").replace("%", "%25"))
     }
 }
+
+// CI diagnostic 2: capture compiler output for annotations.
+System.setProperty("kotlin.compiler.execution.strategy", "in-process")
+val capturedLog = java.util.Collections.synchronizedList(mutableListOf<String>())
+logging.addStandardOutputListener { capturedLog.add(it.toString()) }
+logging.addStandardErrorListener { capturedLog.add(it.toString()) }
+gradle.buildFinished {
+    if (failure != null) {
+        val errs = capturedLog.filter { it.contains("e: ") || it.contains("error:") || it.contains("Unresolved") }
+        if (errs.isEmpty()) println("::error::NO_CAPTURED_COMPILER_OUTPUT lines=" + capturedLog.size)
+        errs.take(40).forEach { println("::error::KOTLIN " + it.trim().replace("%", "%25").take(400)) }
+    }
+}
