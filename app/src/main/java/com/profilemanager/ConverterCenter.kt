@@ -488,6 +488,7 @@ private fun exportPdfFirstPageFile(context: Context, source: Uri, renderScale: F
 private data class ConverterExport(val name: String, val uri: String)
 
 @OptIn(ExperimentalMaterial3Api::class, UnstableApi::class)
+@androidx.annotation.OptIn(UnstableApi::class)
 @Composable
 internal fun ConverterCenter(modifier: Modifier = Modifier, initialCategory: String = "All") {
     val context = LocalContext.current
@@ -1932,6 +1933,7 @@ private data class ConvertJob(
  * Exports hub subfolder for its type. Throws with a friendly message.
  */
 @OptIn(UnstableApi::class)
+@androidx.annotation.OptIn(UnstableApi::class)
 private suspend fun convertMediaSuspend(
     context: Context,
     source: Uri,

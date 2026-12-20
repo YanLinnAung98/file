@@ -15,7 +15,7 @@ import androidx.media3.session.MediaSessionService
 
 data class EqualizerSnapshot(val enabled: Boolean, val bandLevels: List<Int>, val bandFrequenciesHz: List<Int>, val minLevel: Int, val maxLevel: Int, val presets: List<String>, val currentPreset: Int = -1)
 
-@androidx.media3.common.util.UnstableApi
+@androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 class PlaybackService : MediaSessionService() {
     private var player: ExoPlayer? = null
     private var mediaSession: MediaSession? = null

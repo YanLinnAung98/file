@@ -1853,7 +1853,7 @@ private fun TextEditorBody(
     val lineCount = remember(text) { text.count { it == '\n' } + 1 }
     val gutterText = remember(layoutResult, text, lineCount) {
         val layout = layoutResult
-        if (layout != null && layout.layoutInput.text == text && layout.lineCount > 0) {
+        if (layout != null && layout.layoutInput.text.text == text && layout.lineCount > 0) {
             val builder = StringBuilder()
             var logicalLine = 0
             for (visualLine in 0 until layout.lineCount) {

@@ -195,7 +195,7 @@ private fun queryDisplayName(context: Context, uri: android.net.Uri): String? = 
     }
 }.getOrNull() ?: DocumentFile.fromSingleUri(context, uri)?.name?.takeIf { it.isNotBlank() }
 
-@androidx.media3.common.util.UnstableApi
+@androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 @SuppressLint("ProduceStateDoesNotAssignValue")
 @Composable
 internal fun MediaCenter(uri: android.net.Uri, fileName: String, fileSize: Long, onClose: () -> Unit, queue: List<Pair<android.net.Uri, String>> = emptyList()) {
