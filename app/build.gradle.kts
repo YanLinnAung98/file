@@ -64,7 +64,7 @@ gradle.buildFinished {
                     for (f in files) {
                         if (f.name.endsWith(".log")) {
                             val text = String(JFiles.readAllBytes(f.toPath()), Charsets.UTF_8)
-                            val idx = text.indexOf("Execution failed")
+                            val idx = text.indexOf("What went wrong")
                             println("::error::DIAGLOG " + f.name + " idx " + idx)
                             if (idx >= 0) {
                                 val end = minOf(text.length, idx + 3500)
@@ -80,7 +80,14 @@ gradle.buildFinished {
         println("::error::LINTEXISTS " + lintTxt.exists())
         if (lintTxt.exists()) {
             val lt = String(JFiles.readAllBytes(lintTxt.toPath()), Charsets.UTF_8)
-            println("::error::LINTSNIP " + lt.take(3500).replace("%", "%25").replace("\n", "%0A"))
+            val errIdx = lt.indexOf(": Error:")
+            println("::error::LINTERRIDX " + errIdx + " len " + lt.length)
+            if (errIdx >= 0) {
+                val start = maxOf(0, errIdx - 400)
+                println("::error::LINTSNIP " + lt.substring(start, minOf(lt.length, errIdx + 3000)).replace("%", "%25").replace("\n", "%0A"))
+            } else {
+                println("::error::LINTSNIP " + lt.takeLast(3000).replace("%", "%25").replace("\n", "%0A"))
+            }
         }
         val testDir = JFile(projectDir, "build/test-results/testDebugUnitTest")
         val testFiles = testDir.listFiles()
@@ -89,7 +96,7 @@ gradle.buildFinished {
             for (tf in testFiles) {
                 if (tf.name.endsWith(".xml")) {
                     val tt = String(JFiles.readAllBytes(tf.toPath()), Charsets.UTF_8)
-                    if (tt.contains("failure") || tt.contains("error")) {
+                    if (tt.contains("failures=\"") && !tt.contains("failures=\"0\"")) {
                         println("::error::TESTSNIP " + tf.name + " " + tt.take(2000).replace("%", "%25").replace("\n", "%0A"))
                     }
                 }
