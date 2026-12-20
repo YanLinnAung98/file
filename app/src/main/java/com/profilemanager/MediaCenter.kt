@@ -2309,6 +2309,7 @@ internal fun MediaCenter(uri: android.net.Uri, fileName: String, fileSize: Long,
       }
     }
 }
+}
 
 private fun mediaClock(ms: Long): String {
     val totalSeconds = (ms / 1000L).coerceAtLeast(0L)
