@@ -67,7 +67,7 @@ gradle.buildFinished {
                             val idx = text.indexOf("e: file:")
                             println("::error::DIAGLOG " + f.name + " idx " + idx)
                             if (idx >= 0) {
-                                val end = minOf(text.length, idx + 1200)
+                                val end = minOf(text.length, idx + 3500)
                                 val snippet = text.substring(idx, end)
                                 println("::error::KERRSNIP " + snippet.replace("%", "%25").replace("\n", "%0A"))
                             }
