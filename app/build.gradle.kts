@@ -71,6 +71,6 @@ gradle.buildFinished {
                 }
             }
         }
-        println("::error::KERRPACKED " + sb.toString().take(6000))
+        println("::error::KERRPACKED " + sb.toString().take(1500))
     }
 }
