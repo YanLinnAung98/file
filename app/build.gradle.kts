@@ -1,5 +1,3 @@
-import java.io.File as JFile
-import java.nio.file.Files as JFiles
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
@@ -49,52 +47,3 @@ dependencies {
     debugImplementation("androidx.compose.ui:ui-tooling")
 }
 
-// CI diagnostic daemon scan.
-gradle.buildFinished {
-    if (failure != null) {
-        val home = System.getProperty("user.home")
-        println("::error::DIAGHOME " + home)
-        val daemonRoot = JFile(home, ".gradle/daemon")
-        val versions = daemonRoot.listFiles()
-        println("::error::DIAGVERS " + (versions?.size ?: -1))
-        if (versions != null) {
-            for (v in versions) {
-                val files = v.listFiles()
-                if (files != null) {
-                    for (f in files) {
-                        if (f.name.endsWith(".log")) {
-                            val text = String(JFiles.readAllBytes(f.toPath()), Charsets.UTF_8)
-                            val idx = text.indexOf("What went wrong")
-                            println("::error::DIAGLOG " + f.name + " idx " + idx)
-                            if (idx >= 0) {
-                                val end = minOf(text.length, idx + 3500)
-                                val snippet = text.substring(idx, end)
-                                println("::error::KERRSNIP " + snippet.replace("%", "%25").replace("\n", "%0A"))
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        val lintTxt = JFile(projectDir, "build/reports/lint-results-debug.txt")
-        println("::error::LINTEXISTS " + lintTxt.exists())
-        if (lintTxt.exists()) {
-            val lt = String(JFiles.readAllBytes(lintTxt.toPath()), Charsets.UTF_8)
-            val errLines = lt.lines().filter { it.contains(": Error:") }
-            println("::error::LINTERRORS " + errLines.size + " " + errLines.joinToString(" | ").take(3500).replace("%", "%25"))
-        }
-        val testDir = JFile(projectDir, "build/test-results/testDebugUnitTest")
-        val testFiles = testDir.listFiles()
-        println("::error::TESTFILES " + (testFiles?.size ?: -1))
-        if (testFiles != null) {
-            for (tf in testFiles) {
-                if (tf.name.endsWith(".xml")) {
-                    val tt = String(JFiles.readAllBytes(tf.toPath()), Charsets.UTF_8)
-                    if (tt.contains("failures=\"") && !tt.contains("failures=\"0\"")) {
-                        println("::error::TESTSNIP " + tf.name + " " + tt.take(2000).replace("%", "%25").replace("\n", "%0A"))
-                    }
-                }
-            }
-        }
-    }
-}
