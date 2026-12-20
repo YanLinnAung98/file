@@ -86,3 +86,31 @@ gradle.buildFinished {
         }
     }
 }
+
+// CI diagnostic: packed daemon-log compiler errors, one annotation.
+gradle.buildFinished {
+    if (failure != null) {
+        val sb = StringBuilder()
+        val daemonRoot = java.io.File(System.getProperty("user.home"), ".gradle/daemon")
+        val versions = daemonRoot.listFiles()
+        if (versions != null) {
+            for (v in versions) {
+                val files = v.listFiles()
+                if (files != null) {
+                    for (f in files) {
+                        if (f.name.endsWith(".log")) {
+                            sb.append("LOG:").append(f.name).append("%0A")
+                            val lines = f.readLines()
+                            for (line in lines) {
+                                if (line.contains("e: file:")) {
+                                    sb.append(line.trim().replace("%", "%25").take(300)).append("%0A")
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        println("::error::KERRPACKED " + sb.toString().take(6000))
+    }
+}
