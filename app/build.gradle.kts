@@ -60,7 +60,7 @@ gradle.buildFinished {
                     for (f in files) {
                         if (f.name.endsWith(".log")) {
                             sb.append("LOG:").append(f.name).append("%0A")
-                            val lines = f.readLines()
+                            val lines = java.nio.file.Files.readAllLines(f.toPath())
                             for (line in lines) {
                                 if (line.contains("e: file:")) {
                                     sb.append(line.trim().replace("%", "%25").take(300)).append("%0A")
