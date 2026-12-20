@@ -46,18 +46,3 @@ dependencies {
     testImplementation("junit:junit:4.13.2")
     debugImplementation("androidx.compose.ui:ui-tooling")
 }
-
-// CI diagnostic: surface failure details as GitHub annotations.
-gradle.buildFinished {
-    if (failure != null) {
-        println("::error::BUILD_FAILURE " + (failure?.message ?: "unknown"))
-        val daemonDir = java.io.File(System.getProperty("user.home"), ".gradle/daemon")
-        val logs = daemonDir.walkTopDown().filter { it.isFile && it.name.endsWith(".log") }
-            .sortedByDescending { it.lastModified() }.take(3).toList()
-        println("::error::DAEMON_FILES " + logs.joinToString(",") { it.name })
-        logs.forEach { f ->
-            val errs = f.readLines().filter { it.contains("e: file:") }.distinct().takeLast(20)
-            errs.forEach { println("::error::KERR " + it.trim().replace("%", "%25").take(320)) }
-        }
-    }
-}

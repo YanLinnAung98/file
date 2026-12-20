@@ -358,7 +358,7 @@ internal fun MediaLibraryScreen(
                 .sortedByDescending { history[it.uri.toString()] ?: 0L }
             libraryTab == "Favorites" -> searched.filter { it.uri.toString() in favoriteUris }
             libraryTab == "Playlists" && selectedPlaylist != null -> {
-                val order = playlists[selectedPlaylist].orEmpty()
+                val order = playlists[selectedPlaylist ?: ""].orEmpty()
                 searched.filter { it.uri.toString() in order }
                     .sortedBy { order.indexOf(it.uri.toString()) }
             }
