@@ -108,9 +108,10 @@ internal fun MiniPlayerBar(
 
     // Real artwork: embedded cover from the session metadata first, then a
     // video frame / MediaStore album art. Falls back to the kind icon.
-    val artworkBitmap by produceState<Bitmap?>(null, uri, artworkData) {
-        value = null
-        if (uri != null) value = withContext(Dispatchers.IO) {
+    var artworkBitmap by remember(uri, artworkData) { mutableStateOf<Bitmap?>(null) }
+    LaunchedEffect(uri, artworkData) {
+        artworkBitmap = null
+        if (uri != null) artworkBitmap = withContext(Dispatchers.IO) {
             runCatching {
                 val bytes = artworkData
                 when {
@@ -132,9 +133,10 @@ internal fun MiniPlayerBar(
             }.getOrNull()
         }
     }
-    val albumArtUri by produceState<android.net.Uri?>(null, uri, isVideo) {
-        value = null
-        if (!isVideo && uri != null) value = withContext(Dispatchers.IO) {
+    var albumArtUri by remember(uri, isVideo) { mutableStateOf<android.net.Uri?>(null) }
+    LaunchedEffect(uri, isVideo) {
+        albumArtUri = null
+        if (!isVideo && uri != null) albumArtUri = withContext(Dispatchers.IO) {
             runCatching {
                 context.contentResolver.query(
                     uri, arrayOf(MediaStore.Audio.Media.ALBUM_ID), null, null, null
