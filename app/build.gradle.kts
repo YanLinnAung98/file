@@ -1,3 +1,5 @@
+import java.io.File as JFile
+import java.nio.file.Files as JFiles
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
@@ -50,9 +52,9 @@ dependencies {
 // CI diagnostic daemon scan.
 gradle.buildFinished {
     if (failure != null) {
-        val home = java.lang.System.getProperty("user.home")
+        val home = System.getProperty("user.home")
         println("::error::DIAGHOME " + home)
-        val daemonRoot = java.io.File(home, ".gradle/daemon")
+        val daemonRoot = JFile(home, ".gradle/daemon")
         val versions = daemonRoot.listFiles()
         println("::error::DIAGVERS " + (versions?.size ?: -1))
         if (versions != null) {
@@ -61,11 +63,12 @@ gradle.buildFinished {
                 if (files != null) {
                     for (f in files) {
                         if (f.name.endsWith(".log")) {
-                            val text = java.lang.String(java.nio.file.Files.readAllBytes(f.toPath()), "UTF-8")
+                            val text = String(JFiles.readAllBytes(f.toPath()), Charsets.UTF_8)
                             val idx = text.indexOf("e: file:")
                             println("::error::DIAGLOG " + f.name + " idx " + idx)
                             if (idx >= 0) {
-                                val snippet = text.substring(idx, java.lang.Math.min(text.length, idx + 1200))
+                                val end = minOf(text.length, idx + 1200)
+                                val snippet = text.substring(idx, end)
                                 println("::error::KERRSNIP " + snippet.replace("%", "%25").replace("\n", "%0A"))
                             }
                         }
