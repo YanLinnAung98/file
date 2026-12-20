@@ -70,3 +70,15 @@ gradle.buildFinished {
     }
 }
 
+
+// CI diagnostic 5: public logging listeners, packed annotation.
+val capturedOut = java.util.Collections.synchronizedList(mutableListOf<String>())
+logging.addStandardOutputListener { capturedOut.add(it.toString()) }
+logging.addStandardErrorListener { capturedOut.add(it.toString()) }
+gradle.buildFinished {
+    if (failure != null) {
+        val errs = capturedOut.filter { it.contains("e: ") || it.contains("error:") || it.contains("Unresolved") }
+        val packed = errs.distinct().take(30).joinToString("%0A") { it.trim().replace("%", "%25").replace("\n", "%0A").take(300) }
+        println("::error::CAPTURED lines=" + capturedOut.size + " " + if (packed.isEmpty()) "EMPTY" else packed)
+    }
+}
