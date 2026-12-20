@@ -63,19 +63,30 @@ private fun analyzeStorage(root: File, isCancelled: () -> Boolean): StorageAnaly
     var total = 0L
     var scanned = 0
     var errors = 0
+    var entryLimitHit = false
     val maxEntries = 50_000
     while (stack.isNotEmpty() && scanned < maxEntries) {
         if (isCancelled()) throw CancellationException("Scan cancelled")
         val current = stack.removeLast()
         val children = runCatching { current.listFiles() }.getOrElse { errors++; null } ?: continue
         for (child in children) {
-            if (scanned >= maxEntries) break
+            if (scanned >= maxEntries) {
+                // Unprocessed children remain in this folder, even when the
+                // directory stack happens to be empty at the stop point.
+                entryLimitHit = true
+                break
+            }
             scanned++
             val path = try { child.canonicalFile } catch (_: Exception) { errors++; continue }
             if (!path.toPath().startsWith(canonicalRoot.toPath())) continue
             val relative = runCatching { canonicalRoot.toPath().relativize(path.toPath()).toString() }.getOrDefault("")
-            if (relative.split(File.separatorChar).any { it.equals("Android", true) } &&
-                (relative.contains("Android/data") || relative.contains("Android/obb"))) continue
+            // Segment compare: "Android/database" or "MyAndroid/data" must
+            // not be treated as the protected Android/data folder.
+            val segments = relative.split(File.separatorChar).filter { it.isNotEmpty() }
+            if (segments.zipWithNext().any { (parent, name) ->
+                    parent.equals("Android", true) &&
+                        (name.equals("data", true) || name.equals("obb", true))
+                }) continue
             if (child.isDirectory) {
                 if (!child.name.startsWith(".") && visitedDirectories.add(path.path)) stack.add(path)
             } else if (child.isFile && child.canRead()) {
@@ -109,7 +120,8 @@ private fun analyzeStorage(root: File, isCancelled: () -> Boolean): StorageAnaly
         }
     return StorageAnalysis(
         files.sortedByDescending { it.size }, total, scanned, duplicateGroups, errors,
-        entryLimitHit = scanned >= maxEntries && stack.isNotEmpty(),
+        // Also hit when the cap was reached exactly with folders still queued.
+        entryLimitHit = entryLimitHit || (scanned >= maxEntries && stack.isNotEmpty()),
         duplicateCheckCapped = duplicateCandidateGroups.size > 250
     )
 }

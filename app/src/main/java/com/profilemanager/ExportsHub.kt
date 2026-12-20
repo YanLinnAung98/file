@@ -7,7 +7,9 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
+import android.provider.DocumentsContract
 import android.provider.MediaStore
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -118,6 +120,7 @@ internal object ExportFolders {
         FRAME_CAPTURES -> "Pictures / Pro File Manager / $FRAME_CAPTURES"
         // Legacy converter exports really live in the old single folder.
         "Converted (earlier)" -> "Download / Pro File Manager / Converted"
+        "Other exports" -> "Pro File Manager (top folder)"
         else -> "Download / Pro File Manager / $category"
     }
 
@@ -193,7 +196,7 @@ internal suspend fun loadExportFiles(context: Context): List<ExportFile> = withC
             while (cursor.moveToNext() && found.size < 3000) {
                 val name = cursor.getString(nameCol) ?: continue
                 val rawPath = if (pathCol >= 0) cursor.getString(pathCol).orEmpty() else ""
-                val category = exportCategoryFromPath(rawPath) ?: continue
+                val category = exportCategoryFromPath(rawPath, isDirectoryPath = hasRelativePath) ?: continue
                 found.add(
                     ExportFile(
                         uri = ContentUris.withAppendedId(collection, cursor.getLong(idCol)),
@@ -211,14 +214,22 @@ internal suspend fun loadExportFiles(context: Context): List<ExportFile> = withC
 }
 
 /** "Download/Pro File Manager/Converted Images/" -> "Converted Images". */
-internal fun exportCategoryFromPath(rawPath: String): String? {
-    val segments = rawPath.trim('/').split('/').filter { it.isNotBlank() }
+internal fun exportCategoryFromPath(rawPath: String, isDirectoryPath: Boolean = true): String? {
+    val allSegments = rawPath.trim('/').split('/').filter { it.isNotBlank() }
+    // Pre-Q DATA paths include the file name; RELATIVE_PATH is the folder only.
+    val segments = if (isDirectoryPath) allSegments else allSegments.dropLast(1)
     val marker = segments.indexOf("Pro File Manager")
     if (marker < 0) return null
     val next = segments.getOrNull(marker + 1)
     return when {
         // Older frame captures were saved straight into Pictures/Pro File Manager.
-        next == null -> ExportFolders.FRAME_CAPTURES
+        // A file directly in Download/Pro File Manager is NOT a frame capture.
+        next == null ->
+            if (segments.getOrNull(marker - 1).equals("Pictures", ignoreCase = true)) {
+                ExportFolders.FRAME_CAPTURES
+            } else {
+                "Other exports"
+            }
         // Older converter exports all went into one "Converted" folder.
         next == "Converted" -> "Converted (earlier)"
         else -> next
@@ -333,6 +344,9 @@ internal fun ExportsHubScreen(
         loading = false
     }
 
+    // Back from a category returns to the Exports list, not out of the tab.
+    BackHandler(enabled = openCategory != null) { openCategory = null }
+
     val all = files
     Column(modifier.fillMaxSize().padding(horizontal = 16.dp)) {
         if (openCategory == null) {
@@ -353,7 +367,8 @@ internal fun ExportsHubScreen(
                         )
                         if (all != null) {
                             Text(
-                                exportCountLabel(all.size) + " exported • " + exportSizeLabel(all.sumOf { it.size }),
+                                exportCountLabel(all.size) + " exported • " + exportSizeLabel(all.sumOf { it.size }) +
+                                    if (all.size >= 3000) "\nShowing the newest 3,000 exports; older exports may not be listed." else "",
                                 style = MaterialTheme.typography.labelMedium,
                                 color = MaterialTheme.colorScheme.primary,
                                 fontWeight = FontWeight.SemiBold
@@ -441,7 +456,8 @@ internal fun ExportsHubScreen(
                         maxLines = 1, overflow = TextOverflow.Ellipsis
                     )
                     Text(
-                        exportCountLabel(categoryFiles.size) + " • " + exportSizeLabel(categoryFiles.sumOf { it.size }),
+                        exportCountLabel(categoryFiles.size) + " • " + exportSizeLabel(categoryFiles.sumOf { it.size }) +
+                            if ((all?.size ?: 0) >= 3000) " • newest 3,000 exports only" else "",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.primary,
                         fontWeight = FontWeight.SemiBold
@@ -604,8 +620,19 @@ internal object PinnedFolderStore {
         val uri = Uri.parse(pin.uri)
         val doc = when (uri.scheme) {
             "file" -> uri.path?.let { DocumentFile.fromFile(File(it)) }
-            "content" -> runCatching { DocumentFile.fromTreeUri(context, uri) }.getOrNull()
-                ?: DocumentFile.fromSingleUri(context, uri)
+            "content" -> runCatching {
+                // A pinned SAF subfolder URI is .../tree/<root>/document/<child>.
+                // fromTreeUri alone would open the tree root, so rebuild a tree
+                // URI whose document is the pinned child itself.
+                val authority = uri.authority ?: return@runCatching null
+                val documentId = runCatching { DocumentsContract.getDocumentId(uri) }.getOrNull()
+                    ?: runCatching { DocumentsContract.getTreeDocumentId(uri) }.getOrNull()
+                    ?: return@runCatching null
+                DocumentFile.fromTreeUri(
+                    context,
+                    DocumentsContract.buildTreeDocumentUri(authority, documentId)
+                )
+            }.getOrNull() ?: DocumentFile.fromSingleUri(context, uri)
             else -> null
         }
         doc?.takeIf { it.exists() && it.isDirectory }

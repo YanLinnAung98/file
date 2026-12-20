@@ -31,6 +31,9 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
@@ -146,33 +149,59 @@ fun isEditableTextFile(name: String, mime: String?): Boolean {
 }
 
 /**
- * Heuristic binary check on a leading sample of a file.
- * UTF-16 text (with BOM) is text, not binary, even though it contains NULs.
+ * Heuristic binary check over the whole loaded buffer (not just a sample,
+ * so binary data after a long text/BOM prefix is still caught).
+ * UTF-16 text (with BOM) is text, not binary, even though it contains NULs;
+ * its code units are scanned instead of raw bytes. UTF-32 (either BOM) is
+ * unsupported and reported as binary so it opens read-only info, never as
+ * garbled editable text. A BOM alone never whitelists the rest of the file.
  */
 fun isBinarySample(bytes: ByteArray): Boolean {
     if (bytes.isEmpty()) return false
-    // UTF-16 LE/BE and UTF-8 BOMs are text encodings.
-    if (bytes.size >= 2) {
-        val b0 = bytes[0].toInt() and 0xFF
-        val b1 = bytes[1].toInt() and 0xFF
-        if ((b0 == 0xFF && b1 == 0xFE) || (b0 == 0xFE && b1 == 0xFF)) return false
-    }
-    if (bytes.size >= 3 &&
-        (bytes[0].toInt() and 0xFF) == 0xEF &&
-        (bytes[1].toInt() and 0xFF) == 0xBB &&
-        (bytes[2].toInt() and 0xFF) == 0xBF
-    ) return false
-    val sampleSize = minOf(bytes.size, 8192)
-    var controlCount = 0
-    for (i in 0 until sampleSize) {
-        val b = bytes[i].toInt() and 0xFF
-        if (b == 0) return true
-        // Allow tab, LF, FF, CR and ESC (ANSI coloured logs).
-        if (b < 0x20 && b != 0x09 && b != 0x0A && b != 0x0C && b != 0x0D && b != 0x1B) {
-            controlCount++
+    fun byteAt(i: Int) = bytes[i].toInt() and 0xFF
+    // UTF-32 BOMs first: UTF-32LE (FF FE 00 00) also starts with the
+    // UTF-16LE BOM, so it must be checked before UTF-16.
+    if (bytes.size >= 4 &&
+        ((byteAt(0) == 0xFF && byteAt(1) == 0xFE && byteAt(2) == 0x00 && byteAt(3) == 0x00) ||
+            (byteAt(0) == 0x00 && byteAt(1) == 0x00 && byteAt(2) == 0xFE && byteAt(3) == 0xFF))
+    ) return true
+    // UTF-16 with BOM: scan code units; NUL/control density in decoded
+    // units decides, accounting for the expected NUL byte pattern.
+    if (bytes.size >= 2 &&
+        ((byteAt(0) == 0xFF && byteAt(1) == 0xFE) || (byteAt(0) == 0xFE && byteAt(1) == 0xFF))
+    ) {
+        val littleEndian = byteAt(0) == 0xFF
+        var units = 0
+        var controlCount = 0
+        var i = 2
+        while (i + 1 < bytes.size) {
+            val unit = if (littleEndian) byteAt(i) or (byteAt(i + 1) shl 8)
+                else (byteAt(i) shl 8) or byteAt(i + 1)
+            if (unit == 0) return true
+            // Allow tab, LF, FF, CR and ESC (ANSI coloured logs).
+            if ((unit < 0x20 && unit != 0x09 && unit != 0x0A && unit != 0x0C &&
+                    unit != 0x0D && unit != 0x1B) || unit == 0x7F
+            ) controlCount++
+            units++
+            i += 2
         }
+        return units > 0 && controlCount * 100 / units > 30
     }
-    return controlCount * 100 / sampleSize > 30
+    // UTF-8 BOM: skip it, but still scan everything after it.
+    var start = 0
+    if (bytes.size >= 3 && byteAt(0) == 0xEF && byteAt(1) == 0xBB && byteAt(2) == 0xBF) {
+        start = 3
+    }
+    var controlCount = 0
+    for (i in start until bytes.size) {
+        val b = byteAt(i)
+        if (b == 0) return true
+        if ((b < 0x20 && b != 0x09 && b != 0x0A && b != 0x0C && b != 0x0D &&
+                b != 0x1B) || b == 0x7F
+        ) controlCount++
+    }
+    val scanned = bytes.size - start
+    return scanned > 0 && controlCount * 100 / scanned > 30
 }
 
 /** MIME type used when saving a copy of [name]; text/plain is the safe default. */
@@ -255,9 +284,14 @@ private fun queryTextFileInfo(context: Context, uri: Uri): Pair<Long, String?> {
     return size to mime
 }
 
-private suspend fun loadTextFile(context: Context, uri: Uri): TextLoadOutcome =
+private suspend fun loadTextFile(
+    context: Context,
+    uri: Uri,
+    knownSizeHint: Long = -1L
+): TextLoadOutcome =
     withContext(Dispatchers.IO) {
-        val (knownSize, mime) = queryTextFileInfo(context, uri)
+        val (queriedSize, mime) = queryTextFileInfo(context, uri)
+        val knownSize = maxOf(queriedSize, knownSizeHint)
         try {
             val input = context.contentResolver.openInputStream(uri)
                 ?: return@withContext TextLoadOutcome.Failure(
@@ -272,11 +306,13 @@ private suspend fun loadTextFile(context: Context, uri: Uri): TextLoadOutcome =
             input.use { stream ->
                 while (total < cap) {
                     val read = stream.read(buffer, total, cap - total)
-                    if (read < 0) break
+                    // read == 0 would spin forever on some providers.
+                    if (read <= 0) break
                     total += read
                 }
             }
-            val bytesTruncated = total > TEXT_EDITOR_MAX_EDIT_BYTES
+            val bytesTruncated = total > TEXT_EDITOR_MAX_EDIT_BYTES ||
+                knownSize > TEXT_EDITOR_MAX_EDIT_BYTES
             val bytes = buffer.copyOf(minOf(total, TEXT_EDITOR_MAX_EDIT_BYTES))
             val sizeBytes = if (knownSize >= 0) knownSize else total.toLong()
 
@@ -313,7 +349,22 @@ private suspend fun loadTextFile(context: Context, uri: Uri): TextLoadOutcome =
             if (bytesTruncated) decoded = decoded.trimEnd('\uFFFD')
             val decodeWarning = decoded.contains('\uFFFD')
 
-            val hadCrlf = decoded.contains("\r\n")
+            // Restore CRLF on save only when the file is uniformly CRLF:
+            // at least one CRLF, every LF preceded by CR, every CR
+            // followed by LF. Mixed endings are preserved as LF instead
+            // of being silently normalised to CRLF.
+            var crlfCount = 0
+            var uniformCrlf = true
+            for (i in decoded.indices) {
+                when (decoded[i]) {
+                    '\n' -> if (i > 0 && decoded[i - 1] == '\r') crlfCount++
+                        else uniformCrlf = false
+                    '\r' -> if (i + 1 >= decoded.length || decoded[i + 1] != '\n') {
+                        uniformCrlf = false
+                    }
+                }
+            }
+            val hadCrlf = uniformCrlf && crlfCount > 0
             // The editor works with LF; CRLF is restored on save.
             var text = decoded.replace("\r\n", "\n").replace('\r', '\n')
             var truncated = bytesTruncated
@@ -365,8 +416,46 @@ private fun encodeEditorText(
 }
 
 /**
+ * Verifies the stored size at [uri] equals [expectedBytes]: provider SIZE
+ * column first, otherwise count bytes by re-reading. Throws on mismatch or
+ * when the size cannot be verified, so a non-truncating "w" fallback (or a
+ * short write) is never reported as a successful save.
+ */
+private fun verifyWrittenSize(context: Context, uri: Uri, expectedBytes: Int) {
+    val (reportedSize, _) = queryTextFileInfo(context, uri)
+    val actualSize: Long = if (reportedSize >= 0) {
+        reportedSize
+    } else {
+        val input = try {
+            context.contentResolver.openInputStream(uri)
+        } catch (failure: Exception) {
+            throw IllegalStateException(
+                "Save could not be verified: ${failure.message ?: "cannot re-read file"}"
+            )
+        } ?: throw IllegalStateException("Save could not be verified: cannot re-read file.")
+        var total = 0L
+        input.use { stream ->
+            val chunk = ByteArray(8192)
+            while (total <= expectedBytes) {
+                val read = stream.read(chunk)
+                if (read <= 0) break
+                total += read
+            }
+        }
+        total
+    }
+    if (actualSize != expectedBytes.toLong()) {
+        throw IllegalStateException(
+            "Save verification failed: wrote $expectedBytes bytes but the " +
+                "file now holds $actualSize bytes. Your edits are kept as a draft."
+        )
+    }
+}
+
+/**
  * Writes [bytes] to [uri], truncating first ("wt"). Some providers reject the
- * "t" flag with IllegalArgumentException; only then fall back to "w".
+ * "t" flag with IllegalArgumentException; only then fall back to "w" — and
+ * the size verification afterwards catches a "w" that did not truncate.
  */
 private fun writeBytesToUri(context: Context, uri: Uri, bytes: ByteArray) {
     val resolver = context.contentResolver
@@ -379,6 +468,7 @@ private fun writeBytesToUri(context: Context, uri: Uri, bytes: ByteArray) {
         output.write(bytes)
         output.flush()
     }
+    verifyWrittenSize(context, uri, bytes.size)
 }
 
 /**
@@ -407,16 +497,29 @@ private fun saveCopyToExports(
         ) ?: throw IllegalStateException("Could not create the copy. Check storage space.")
         try {
             writeBytesToUri(context, target, bytes)
-            context.contentResolver.update(
+            val updated = context.contentResolver.update(
                 target,
                 ContentValues().apply { put(MediaStore.Downloads.IS_PENDING, 0) },
                 null, null
             )
+            if (updated <= 0) {
+                throw IllegalStateException(
+                    "Copy was written but could not be published (still pending)."
+                )
+            }
         } catch (failure: Throwable) {
             runCatching { context.contentResolver.delete(target, null, null) }
             throw failure
         }
-        return "Download / Pro File Manager / $TEXT_EDITOR_EXPORT_CATEGORY"
+        // MediaStore may rename on collision; report the actual name.
+        val actualName = runCatching {
+            context.contentResolver.query(
+                target, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null
+            )?.use { cursor ->
+                if (cursor.moveToFirst() && !cursor.isNull(0)) cursor.getString(0) else null
+            }
+        }.getOrNull()?.takeIf { it.isNotBlank() } ?: safeName
+        return "Download / Pro File Manager / $TEXT_EDITOR_EXPORT_CATEGORY / $actualName"
     }
     val folder = File(
         context.getExternalFilesDir(Environment.DIRECTORY_DOCUMENTS),
@@ -436,6 +539,12 @@ private fun saveCopyToExports(
         }
     }
     target.writeBytes(bytes)
+    if (target.length() != bytes.size.toLong()) {
+        throw IllegalStateException(
+            "Save verification failed: wrote ${bytes.size} bytes but the " +
+                "copy holds ${target.length()} bytes."
+        )
+    }
     return target.absolutePath
 }
 
@@ -680,35 +789,57 @@ private fun TextEditorMarkdownCodeBlock(content: String) {
     }
 }
 
+private sealed interface TextEditorMarkdownBlock {
+    data class Code(val content: String) : TextEditorMarkdownBlock
+    data class Line(val text: String) : TextEditorMarkdownBlock
+}
+
 @Composable
 private fun TextEditorMarkdownPreview(text: String, modifier: Modifier = Modifier) {
     val linkColor = MaterialTheme.colorScheme.primary
-    val lines = remember(text) { text.split('\n') }
+    // Parse into blocks once; LazyColumn only composes visible lines, so a
+    // large markdown file does not compose every line up front.
+    val blocks = remember(text) {
+        val parsed = mutableListOf<TextEditorMarkdownBlock>()
+        var inCodeBlock = false
+        val codeBuffer = StringBuilder()
+        for (rawLine in text.split('\n')) {
+            val line = rawLine.trimEnd()
+            if (line.trimStart().startsWith("```")) {
+                if (inCodeBlock) {
+                    parsed.add(
+                        TextEditorMarkdownBlock.Code(codeBuffer.toString().trimEnd('\n'))
+                    )
+                    codeBuffer.clear()
+                    inCodeBlock = false
+                } else {
+                    inCodeBlock = true
+                }
+                continue
+            }
+            if (inCodeBlock) {
+                codeBuffer.append(line).append('\n')
+            } else {
+                parsed.add(TextEditorMarkdownBlock.Line(line))
+            }
+        }
+        if (inCodeBlock && codeBuffer.isNotEmpty()) {
+            parsed.add(TextEditorMarkdownBlock.Code(codeBuffer.toString().trimEnd('\n')))
+        }
+        parsed
+    }
     SelectionContainer {
-        Column(
-            modifier
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 18.dp, vertical = 14.dp),
+        LazyColumn(
+            modifier,
+            contentPadding = PaddingValues(horizontal = 18.dp, vertical = 14.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            var inCodeBlock = false
-            val codeBuffer = StringBuilder()
-            for (rawLine in lines) {
-                val line = rawLine.trimEnd()
-                if (line.trimStart().startsWith("```")) {
-                    if (inCodeBlock) {
-                        TextEditorMarkdownCodeBlock(codeBuffer.toString().trimEnd('\n'))
-                        codeBuffer.clear()
-                        inCodeBlock = false
-                    } else {
-                        inCodeBlock = true
-                    }
-                    continue
-                }
-                if (inCodeBlock) {
-                    codeBuffer.append(line).append('\n')
-                    continue
-                }
+            items(blocks) { block ->
+                when (block) {
+                    is TextEditorMarkdownBlock.Code ->
+                        TextEditorMarkdownCodeBlock(block.content)
+                    is TextEditorMarkdownBlock.Line -> {
+                        val line = block.text
                 val trimmed = line.trim()
                 when {
                     trimmed.isEmpty() -> Spacer(Modifier.height(4.dp))
@@ -781,9 +912,8 @@ private fun TextEditorMarkdownPreview(text: String, modifier: Modifier = Modifie
                         style = MaterialTheme.typography.bodyMedium
                     )
                 }
-            }
-            if (inCodeBlock && codeBuffer.isNotEmpty()) {
-                TextEditorMarkdownCodeBlock(codeBuffer.toString().trimEnd('\n'))
+                    }
+                }
             }
         }
     }
@@ -860,7 +990,9 @@ fun TextEditorScreen(
     var lastHistoryPushMs by remember(uri) { mutableLongStateOf(0L) }
 
     val ready = (loadState as? TextEditorLoadState.Ready)?.result
-    val readOnly = ready?.truncated == true
+    // decodeWarning files are read-only too: saving would re-encode the
+    // replacement characters and destroy the original non-UTF-8 bytes.
+    val readOnly = ready?.truncated == true || ready?.decodeWarning == true
     val text = value.text
     val dirty = ready != null && !readOnly && text != savedText
     val extension = remember(displayName) {
@@ -872,13 +1004,19 @@ fun TextEditorScreen(
         scope.launch { snackbarHostState.showSnackbar(message) }
     }
 
-    fun applyChange(newValue: TextFieldValue, recordHistory: Boolean = true) {
+    fun applyChange(
+        newValue: TextFieldValue,
+        recordHistory: Boolean = true,
+        forceHistory: Boolean = false
+    ) {
         if (recordHistory && newValue.text != value.text) {
             val now = System.currentTimeMillis()
             val bigChange = kotlin.math.abs(newValue.text.length - value.text.length) > 20 ||
                 newValue.text.contains('\n') != value.text.contains('\n')
             // Debounce: one undo step per typing burst, not per keystroke.
-            if (bigChange || now - lastHistoryPushMs > 700L || undoStack.isEmpty()) {
+            if (forceHistory || bigChange || now - lastHistoryPushMs > 700L ||
+                undoStack.isEmpty()
+            ) {
                 undoStack.add(value)
                 val cap = if (value.text.length > 50_000) 25 else 100
                 while (undoStack.size > cap) undoStack.removeAt(0)
@@ -919,13 +1057,25 @@ fun TextEditorScreen(
             saving = false
             result.onSuccess {
                 savedText = textAtSave
-                clearTextDraft(context, uri)
-                showMessage("Saved • သိမ်းပြီးပါပြီ")
-                if (closeAfter) onClose()
+                if (value.text == textAtSave) {
+                    clearTextDraft(context, uri)
+                    showMessage("Saved • သိမ်းပြီးပါပြီ")
+                    if (closeAfter) onClose()
+                } else {
+                    // Typed during the save: those newer edits are not in
+                    // the file. Keep them dirty, rewrite the draft, and
+                    // never close over them.
+                    writeTextDraft(context, uri, value.text)
+                    showMessage(
+                        "Saved, but newer edits are unsaved • " +
+                            "သိမ်းပြီးသော်လည်း နောက်ထပ်ပြင်ဆင်ချက်များ မသိမ်းရသေးပါ"
+                    )
+                }
             }.onFailure { failure ->
-                // Never lose edits silently: keep the buffer + draft and
-                // offer copy destinations.
-                writeTextDraft(context, uri, textAtSave)
+                // Never lose edits silently: keep the current buffer as
+                // the draft (not just the text at save start) and offer
+                // copy destinations.
+                writeTextDraft(context, uri, value.text)
                 saveError = failure.message ?: "Unknown error"
             }
         }
@@ -935,6 +1085,7 @@ fun TextEditorScreen(
         if (saving) return
         saving = true
         val bytes = currentBytes()
+        val textAtCopy = text
         scope.launch {
             val result = withContext(Dispatchers.IO) {
                 runCatching { saveCopyToExports(context, displayName, bytes) }
@@ -943,10 +1094,17 @@ fun TextEditorScreen(
             result.onSuccess { destination ->
                 showMessage(
                     "Copy saved to $destination" +
-                        if (readOnly) " (shown preview part only)" else "" +
+                        if (readOnly) " (shown text only)" else "" +
                         " • မိတ္တူ သိမ်းပြီးပါပြီ"
                 )
-                if (closeAfter) showCloseAfterCopy = true
+                if (closeAfter) {
+                    if (value.text == textAtCopy) {
+                        showCloseAfterCopy = true
+                    } else {
+                        writeTextDraft(context, uri, value.text)
+                        showMessage("Newer edits are not in the copy and remain unsaved.")
+                    }
+                }
             }.onFailure { failure ->
                 showMessage("Could not save copy: ${failure.message ?: "unknown error"}")
             }
@@ -957,11 +1115,15 @@ fun TextEditorScreen(
         ActivityResultContracts.CreateDocument(textMimeTypeForName(displayName))
     ) { target ->
         if (target == null) {
+            // Picker cancelled: release the in-flight flag taken at launch.
+            saving = false
             closeAfterCopy = false
             return@rememberLauncherForActivityResult
         }
-        saving = true
+        // saving was set in launchSaveCopy and stays set through the write,
+        // so no second save/copy can start concurrently.
         val bytes = currentBytes()
+        val textAtCopy = text
         val shouldClose = closeAfterCopy
         closeAfterCopy = false
         scope.launch {
@@ -972,10 +1134,17 @@ fun TextEditorScreen(
             result.onSuccess {
                 showMessage(
                     "Copy saved" +
-                        if (readOnly) " (shown preview part only)" else "" +
+                        if (readOnly) " (shown text only)" else "" +
                         " • မိတ္တူ သိမ်းပြီးပါပြီ"
                 )
-                if (shouldClose) showCloseAfterCopy = true
+                if (shouldClose) {
+                    if (value.text == textAtCopy) {
+                        showCloseAfterCopy = true
+                    } else {
+                        writeTextDraft(context, uri, value.text)
+                        showMessage("Newer edits are not in the copy and remain unsaved.")
+                    }
+                }
             }.onFailure { failure ->
                 showMessage("Could not save copy: ${failure.message ?: "unknown error"}")
             }
@@ -983,22 +1152,29 @@ fun TextEditorScreen(
     }
 
     fun launchSaveCopy(closeAfter: Boolean) {
+        if (saving) return
+        saving = true
         closeAfterCopy = closeAfter
         runCatching { createDocumentLauncher.launch(displayName) }
             .onFailure {
+                saving = false
                 closeAfterCopy = false
                 showMessage("No file picker available. Use Save to Exports instead.")
             }
     }
 
     fun requestClose() {
+        if (saving) {
+            showMessage("Saving… please wait • သိမ်းနေသည်၊ ခဏစောင့်ပါ")
+            return
+        }
         if (dirty) showExitConfirm = true else onClose()
     }
 
     // Load (and reload on retry).
     LaunchedEffect(uri, loadNonce) {
         loadState = TextEditorLoadState.Loading
-        when (val outcome = loadTextFile(context, uri)) {
+        when (val outcome = loadTextFile(context, uri, fileSize)) {
             is TextLoadOutcome.Success -> {
                 val result = outcome.result
                 value = TextFieldValue(result.text)
@@ -1008,7 +1184,7 @@ fun TextEditorScreen(
                 hadCrlf = result.hadCrlf
                 undoStack.clear()
                 redoStack.clear()
-                val draft = if (result.truncated) null
+                val draft = if (result.truncated || result.decodeWarning) null
                     else withContext(Dispatchers.IO) { readTextDraft(context, uri) }
                 pendingDraft = draft?.takeIf { it != result.text }
                 draftChecked = true
@@ -1034,14 +1210,14 @@ fun TextEditorScreen(
         if (dirty) {
             delay(900)
             withContext(Dispatchers.IO) { writeTextDraft(context, uri, text) }
-        } else if (ready != null && !readOnly) {
+        } else if (ready != null && !readOnly && !saving) {
             withContext(Dispatchers.IO) { clearTextDraft(context, uri) }
         }
     }
 
     // Back press: confirm first when there are unsaved changes. When clean,
     // the Dialog's own dismiss handling closes the editor.
-    BackHandler(enabled = dirty) { showExitConfirm = true }
+    BackHandler(enabled = dirty || saving) { requestClose() }
 
     // Find matches.
     val findMatches = remember(text, findQuery, matchCase, showFind) {
@@ -1096,7 +1272,7 @@ fun TextEditorScreen(
     }
 
     fun replaceCurrent() {
-        if (readOnly || findQuery.isEmpty()) return
+        if (readOnly || saving || findQuery.isEmpty()) return
         val selection = value.selection
         val selected = if (selection.start in 0..text.length &&
             selection.end in selection.start..text.length
@@ -1104,7 +1280,10 @@ fun TextEditorScreen(
         if (selected.equals(findQuery, ignoreCase = !matchCase)) {
             val newText = text.replaceRange(selection.start, selection.end, replaceText)
             val cursor = selection.start + replaceText.length
-            applyChange(TextFieldValue(newText, TextRange(cursor)), recordHistory = true)
+            applyChange(
+                TextFieldValue(newText, TextRange(cursor)),
+                recordHistory = true, forceHistory = true
+            )
             lastHistoryPushMs = 0L
             // Move to the following match in the updated text.
             val index = newText.indexOf(findQuery, cursor, ignoreCase = !matchCase)
@@ -1118,7 +1297,7 @@ fun TextEditorScreen(
     }
 
     fun replaceAll() {
-        if (readOnly || findQuery.isEmpty()) return
+        if (readOnly || saving || findQuery.isEmpty()) return
         val builder = StringBuilder()
         var from = 0
         var count = 0
@@ -1136,7 +1315,7 @@ fun TextEditorScreen(
         builder.append(text, from, text.length)
         applyChange(
             TextFieldValue(builder.toString(), TextRange(0)),
-            recordHistory = true
+            recordHistory = true, forceHistory = true
         )
         lastHistoryPushMs = 0L
         showMessage("Replaced $count occurrence(s) • အစားထိုးပြီးပါပြီ")
@@ -1205,11 +1384,11 @@ fun TextEditorScreen(
                             if (ready != null && !previewMode) {
                                 IconButton(
                                     onClick = { undo() },
-                                    enabled = undoStack.isNotEmpty() && !readOnly
+                                    enabled = undoStack.isNotEmpty() && !readOnly && !saving
                                 ) { Icon(Icons.Default.Undo, "Undo") }
                                 IconButton(
                                     onClick = { redo() },
-                                    enabled = redoStack.isNotEmpty() && !readOnly
+                                    enabled = redoStack.isNotEmpty() && !readOnly && !saving
                                 ) { Icon(Icons.Default.Redo, "Redo") }
                                 IconButton(
                                     onClick = {
@@ -1315,6 +1494,7 @@ fun TextEditorScreen(
                                         DropdownMenuItem(
                                             text = { Text("Save a copy… • မိတ္တူသိမ်းရန်") },
                                             leadingIcon = { Icon(Icons.Default.SaveAs, null) },
+                                            enabled = !saving,
                                             onClick = {
                                                 menuOpen = false
                                                 launchSaveCopy(closeAfter = false)
@@ -1325,6 +1505,7 @@ fun TextEditorScreen(
                                                 Text("Save copy to Exports • Exports သို့ သိမ်းရန်")
                                             },
                                             leadingIcon = { Icon(Icons.Default.Download, null) },
+                                            enabled = !saving,
                                             onClick = {
                                                 menuOpen = false
                                                 performSaveToExports(closeAfter = false)
@@ -1525,15 +1706,17 @@ fun TextEditorScreen(
                                         )
                                     }
                                 }
-                            } else if (state.result.decodeWarning) {
+                            }
+                            if (state.result.decodeWarning) {
                                 Surface(
                                     color = MaterialTheme.colorScheme.tertiaryContainer,
                                     modifier = Modifier.fillMaxWidth()
                                 ) {
                                     Text(
                                         "Some characters are not valid ${state.result.encodingLabel} " +
-                                            "and are shown as �. Saving may change them. • " +
-                                            "အချို့စာလုံးများ ပျက်နေနိုင်သည်။",
+                                            "and are shown as �. Read-only: saving is disabled " +
+                                            "so the original bytes cannot be destroyed. • " +
+                                            "အချို့စာလုံးများ ပျက်နေသောကြောင့် ဖတ်ရန်သာ ပြထားသည်။",
                                         style = MaterialTheme.typography.labelSmall,
                                         color = MaterialTheme.colorScheme.onTertiaryContainer,
                                         modifier = Modifier.padding(
@@ -1644,11 +1827,11 @@ fun TextEditorScreen(
                                             }
                                             TextButton(
                                                 onClick = { replaceCurrent() },
-                                                enabled = !readOnly && findQuery.isNotEmpty()
+                                                enabled = !readOnly && !saving && findQuery.isNotEmpty()
                                             ) { Text("Replace") }
                                             TextButton(
                                                 onClick = { replaceAll() },
-                                                enabled = !readOnly && findQuery.isNotEmpty()
+                                                enabled = !readOnly && !saving && findQuery.isNotEmpty()
                                             ) { Text("All") }
                                         }
                                     }
@@ -1664,7 +1847,7 @@ fun TextEditorScreen(
                                 TextEditorBody(
                                     value = value,
                                     onValueChange = { applyChange(it) },
-                                    readOnly = readOnly,
+                                    readOnly = readOnly || saving,
                                     wrapText = wrapText,
                                     fontSize = fontSize,
                                     extension = extension,
@@ -1696,7 +1879,12 @@ fun TextEditorScreen(
             },
             confirmButton = {
                 TextButton(onClick = {
-                    value = TextFieldValue(draft, TextRange(0))
+                    // Force an undo step so restore itself can be undone.
+                    applyChange(
+                        TextFieldValue(draft, TextRange(0)),
+                        recordHistory = true, forceHistory = true
+                    )
+                    lastHistoryPushMs = 0L
                     pendingDraft = null
                     showMessage("Draft restored • မူကြမ်း ပြန်ယူပြီးပါပြီ")
                 }) { Text("Restore • ပြန်ယူရန်") }

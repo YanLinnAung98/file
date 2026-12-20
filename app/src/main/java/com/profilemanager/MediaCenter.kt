@@ -84,7 +84,7 @@ import java.util.zip.ZipInputStream
 
 private enum class MediaKind { VIDEO, AUDIO, IMAGE, PDF, TEXT, ARCHIVE, OTHER }
 
-private data class AudioTrackMetadata(val title: String?, val artist: String?, val album: String?, val artwork: Bitmap?, val artworkBytes: ByteArray?)
+private data class AudioTrackMetadata(val uri: android.net.Uri, val title: String?, val artist: String?, val album: String?, val artwork: Bitmap?, val artworkBytes: ByteArray?)
 
 private fun decodeAlbumArtwork(bytes: ByteArray): Bitmap? {
     val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
@@ -250,7 +250,6 @@ internal fun MediaCenter(uri: android.net.Uri, fileName: String, fileSize: Long,
     var inPip by remember(uri) { mutableStateOf(false) }
     var showEqualizer by remember(uri) { mutableStateOf(false) }
     var equalizerData by remember(uri) { mutableStateOf<EqualizerSnapshot?>(null) }
-    var equalizerPresetMenu by remember(uri) { mutableStateOf(false) }
     var externalSubtitleName by remember(uri) { mutableStateOf<String?>(null) }
     var playbackError by remember(uri) { mutableStateOf<String?>(null) }
     var shuffleEnabled by remember(uri) { mutableStateOf(mediaSettings.getBoolean("shuffle_enabled", false)) }
@@ -290,7 +289,6 @@ internal fun MediaCenter(uri: android.net.Uri, fileName: String, fileSize: Long,
         }
     }
     val prefs = remember(context) { context.getSharedPreferences("media_resume", android.content.Context.MODE_PRIVATE) }
-    val resumeKey = remember(uri) { "position:" + uri.toString() }
     val playlist = remember(uri, kind, queue) {
         val fromLibrary = queue.map { it.first }
         if (uri in fromLibrary && (kind == MediaKind.VIDEO || kind == MediaKind.AUDIO)) fromLibrary
@@ -307,7 +305,7 @@ internal fun MediaCenter(uri: android.net.Uri, fileName: String, fileSize: Long,
             put(uri, fileName)
         }
     }
-    val queueUris = remember(uri, kind) { mutableStateListOf<android.net.Uri>().apply { addAll(playlist) } }
+    val queueUris = remember(uri, kind, playlist) { mutableStateListOf<android.net.Uri>().apply { addAll(playlist) } }
     val startIndex = queueUris.indexOf(uri).coerceAtLeast(0)
 
     val sessionToken = remember(context) {
@@ -327,6 +325,32 @@ internal fun MediaCenter(uri: android.net.Uri, fileName: String, fileSize: Long,
         shuffleEnabled = !shuffleEnabled
         mediaSettings.edit().putBoolean("shuffle_enabled", shuffleEnabled).apply()
         player?.shuffleModeEnabled = shuffleEnabled
+    }
+    // After a PlaybackException the player sits in STATE_IDLE; a bare
+    // seek+play never recovers. Seek first, then prepare() the new item.
+    fun skipToNextTrack() {
+        val controller = player ?: return
+        val needsPrepare = controller.playbackState == androidx.media3.common.Player.STATE_IDLE ||
+            controller.playerError != null
+        controller.seekToNextMediaItem()
+        if (needsPrepare) { playbackError = null; controller.prepare() }
+        controller.play()
+    }
+    fun skipToPreviousTrack() {
+        val controller = player ?: return
+        val needsPrepare = controller.playbackState == androidx.media3.common.Player.STATE_IDLE ||
+            controller.playerError != null
+        controller.seekToPreviousMediaItem()
+        if (needsPrepare) { playbackError = null; controller.prepare() }
+        controller.play()
+    }
+    fun selectQueueItem(index: Int) {
+        val controller = player ?: return
+        val needsPrepare = controller.playbackState == androidx.media3.common.Player.STATE_IDLE ||
+            controller.playerError != null
+        controller.seekTo(index, 0L)
+        if (needsPrepare) { playbackError = null; controller.prepare() }
+        controller.play()
     }
     val externalSubtitlePicker = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocument()
@@ -402,7 +426,14 @@ internal fun MediaCenter(uri: android.net.Uri, fileName: String, fileSize: Long,
     fun savePlaybackState(controller: MediaController?) {
         if (controller == null || controller.currentMediaItem == null) return
         val currentUri = controller.currentMediaItem?.localConfiguration?.uri ?: return
-        val position = controller.currentPosition.coerceAtLeast(0L)
+        val rawPosition = controller.currentPosition.coerceAtLeast(0L)
+        val duration = controller.duration
+        // Finished (or effectively finished) items restart from 0 next
+        // time instead of resuming at the end.
+        val position = if (
+            controller.playbackState == androidx.media3.common.Player.STATE_ENDED ||
+            (duration > 0L && rawPosition >= duration - 2_000L)
+        ) 0L else rawPosition
         prefs.edit()
             .putString(currentItemKey, currentUri.toString())
             .putLong("position:" + currentUri.toString(), position)
@@ -412,20 +443,52 @@ internal fun MediaCenter(uri: android.net.Uri, fileName: String, fileSize: Long,
             .apply()
     }
 
-    LaunchedEffect(player, uri, kind) {
+    LaunchedEffect(player, uri, kind, playlist) {
         val controller = player ?: return@LaunchedEffect
         if (kind == MediaKind.VIDEO || kind == MediaKind.AUDIO) {
             // Reopening the item that is already loaded (e.g. from the
-            // mini-player bar) must not restart it or lose the queue.
-            if (controller.currentMediaItem?.localConfiguration?.uri == uri && controller.mediaItemCount > 0) {
+            // mini-player bar) must not restart it or lose the queue --
+            // but only when the loaded queue still matches the requested
+            // queue. A changed queue, ENDED or IDLE/error state is handled
+            // explicitly instead of blindly reusing the old items.
+            val loadedUris = (0 until controller.mediaItemCount).map {
+                controller.getMediaItemAt(it).localConfiguration?.uri
+            }
+            val queueMatches = loadedUris == queueUris.toList()
+            if (queueMatches &&
+                controller.currentMediaItem?.localConfiguration?.uri == uri &&
+                controller.mediaItemCount > 0
+            ) {
+                when {
+                    controller.playbackState == androidx.media3.common.Player.STATE_ENDED -> {
+                        controller.seekTo(startIndex, prefs.getLong("position:" + uri.toString(), 0L))
+                        controller.prepare()
+                    }
+                    controller.playbackState == androidx.media3.common.Player.STATE_IDLE ||
+                        controller.playerError != null -> {
+                        playbackError = null
+                        controller.prepare()
+                    }
+                }
                 controller.playWhenReady = true
                 return@LaunchedEffect
             }
-            val savedUri = prefs.getString(currentItemKey, null)?.let { android.net.Uri.parse(it) }
-            val resumeIndex = savedUri?.let { saved -> queueUris.indexOf(saved) }
-                ?.takeIf { it >= 0 } ?: startIndex
-            val resumeUri = queueUris.getOrNull(resumeIndex) ?: uri
-            val resumePosition = prefs.getLong("position:" + resumeUri.toString(), 0L)
+            if (queueMatches && controller.mediaItemCount > 0) {
+                controller.seekTo(startIndex, prefs.getLong("position:" + uri.toString(), 0L))
+                if (controller.playbackState == androidx.media3.common.Player.STATE_IDLE ||
+                    controller.playbackState == androidx.media3.common.Player.STATE_ENDED ||
+                    controller.playerError != null
+                ) {
+                    playbackError = null
+                    controller.prepare()
+                }
+                controller.playWhenReady = true
+                return@LaunchedEffect
+            }
+            // Resume the explicitly opened item, not whatever track a
+            // previous session happened to leave in the resume prefs.
+            val resumeIndex = startIndex
+            val resumePosition = prefs.getLong("position:" + uri.toString(), 0L)
             val resolvedNames = withContext(Dispatchers.IO) {
                 queueUris.mapIndexed { index, itemUri ->
                     itemUri to (queueNames[itemUri]
@@ -598,6 +661,9 @@ internal fun MediaCenter(uri: android.net.Uri, fileName: String, fileSize: Long,
 
     // Read each active track's embedded metadata and artwork off the main thread.
     val trackMetadata by produceState<AudioTrackMetadata?>(null, currentAudioUri, kind) {
+        // Drop the previous track's metadata immediately; produceState
+        // otherwise keeps showing it until the new track is read.
+        value = null
         value = if (kind != MediaKind.AUDIO) null else withContext(Dispatchers.IO) {
             runCatching {
                 val retriever = MediaMetadataRetriever()
@@ -617,7 +683,7 @@ internal fun MediaCenter(uri: android.net.Uri, fileName: String, fileSize: Long,
                         }
                     }
                     val artwork = artworkBytes?.let { bytes -> BitmapFactory.decodeByteArray(bytes, 0, bytes.size) }
-                    AudioTrackMetadata(title, artist, album, artwork, artworkBytes)
+                    AudioTrackMetadata(currentAudioUri, title, artist, album, artwork, artworkBytes)
                 } finally {
                     retriever.release()
                 }
@@ -625,10 +691,17 @@ internal fun MediaCenter(uri: android.net.Uri, fileName: String, fileSize: Long,
         }
     }
     LaunchedEffect(trackMetadata, currentAudioUri, player) {
-        val metadata = trackMetadata
+        // Only publish metadata tagged for the track actually playing.
+        val metadata = trackMetadata?.takeIf { it.uri == currentAudioUri }
         audioArtist = metadata?.artist?.takeIf { it.isNotBlank() } ?: ""
         audioAlbum = metadata?.album.orEmpty()
-        metadata?.title?.takeIf { it.isNotBlank() }?.let { audioTitle = it }
+        val embeddedTitle = metadata?.title?.takeIf { it.isNotBlank() }
+        if (embeddedTitle != null) {
+            audioTitle = embeddedTitle
+        } else {
+            audioTitle = queueNames[currentAudioUri]?.substringBeforeLast(".")
+                ?: fileName.substringBeforeLast(".")
+        }
 
         // Publish embedded tags and a reasonably sized cover image to the Android
         // MediaSession so the lock screen, Bluetooth displays and notification agree.
@@ -647,8 +720,13 @@ internal fun MediaCenter(uri: android.net.Uri, fileName: String, fileSize: Long,
                 .setArtist(metadata?.artist?.takeIf { it.isNotBlank() })
                 .setAlbumTitle(metadata?.album?.takeIf { it.isNotBlank() })
                 .apply {
-                    metadata?.artworkBytes?.let {
-                        setArtworkData(it, androidx.media3.common.MediaMetadata.PICTURE_TYPE_FRONT_COVER)
+                    val artworkBytes = metadata?.artworkBytes
+                    if (artworkBytes != null) {
+                        setArtworkData(artworkBytes, androidx.media3.common.MediaMetadata.PICTURE_TYPE_FRONT_COVER)
+                    } else {
+                        // Clear the previous track's cover from the session.
+                        setArtworkData(null, androidx.media3.common.MediaMetadata.PICTURE_TYPE_FRONT_COVER)
+                        setArtworkUri(null)
                     }
                 }
                 .build()
@@ -733,8 +811,9 @@ internal fun MediaCenter(uri: android.net.Uri, fileName: String, fileSize: Long,
             AlertDialog(
                 onDismissRequest = {
                     if (!captureSaving) {
+                        // Drop the reference only: recycling here races the
+                        // still-composed preview Image.
                         capturedFrame = null
-                        frame.recycle()
                         if (captureWasPlaying) player?.play()
                     }
                 },
@@ -802,7 +881,6 @@ internal fun MediaCenter(uri: android.net.Uri, fileName: String, fileSize: Long,
                             }
                             captureSaving = false
                             capturedFrame = null
-                            frame.recycle()
                             if (captureWasPlaying) player?.play()
                             result.onSuccess { savedName ->
                                 android.widget.Toast.makeText(
@@ -823,7 +901,6 @@ internal fun MediaCenter(uri: android.net.Uri, fileName: String, fileSize: Long,
                 dismissButton = {
                     TextButton(enabled = !captureSaving, onClick = {
                         capturedFrame = null
-                        frame.recycle()
                         if (captureWasPlaying) player?.play()
                     }) { Text("Cancel") }
                 }
@@ -882,8 +959,8 @@ internal fun MediaCenter(uri: android.net.Uri, fileName: String, fileSize: Long,
                                             val retriever = MediaMetadataRetriever()
                                             try {
                                                 retriever.setDataSource(context, captureUri)
-                                                retriever.getFrameAtTime(capturePositionMs * 1_000L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
-                                                    ?: retriever.getFrameAtTime(capturePositionMs * 1_000L, MediaMetadataRetriever.OPTION_CLOSEST)
+                                                retriever.getFrameAtTime(capturePositionMs * 1_000L, MediaMetadataRetriever.OPTION_CLOSEST)
+                                                    ?: retriever.getFrameAtTime(capturePositionMs * 1_000L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
                                                     ?: error("This frame could not be captured. Try pausing on a clearer moment.")
                                             } finally {
                                                 retriever.release()
@@ -892,7 +969,6 @@ internal fun MediaCenter(uri: android.net.Uri, fileName: String, fileSize: Long,
                                     }
                                     frameCaptureBusy = false
                                     result.onSuccess { frame ->
-                                        capturedFrame?.recycle()
                                         capturedFrame = frame
                                         capturedPositionMs = capturePositionMs
                                         capturedVideoName = queueNames[captureUri] ?: fileName
@@ -977,13 +1053,13 @@ internal fun MediaCenter(uri: android.net.Uri, fileName: String, fileSize: Long,
                                 },
                                 text = {
                                     LazyColumn(Modifier.heightIn(max = 440.dp)) {
-                                        itemsIndexed(queueUris, key = { _, itemUri -> itemUri.toString() }) { index, itemUri ->
+                                        itemsIndexed(queueUris, key = { index, itemUri -> index.toString() + ":" + itemUri.toString() }) { index, itemUri ->
                                             val isCurrent = index == currentQueueIndex
                                             Row(
                                                 Modifier.fillMaxWidth()
                                                     .clip(RoundedCornerShape(10.dp))
                                                     .background(if (isCurrent) MaterialTheme.colorScheme.surfaceVariant else Color.Transparent)
-                                                    .clickable { player?.seekTo(index, 0L); player?.play(); playlistMenu = false }
+                                                    .clickable { selectQueueItem(index); playlistMenu = false }
                                                     .padding(vertical = 2.dp, horizontal = 4.dp),
                                                 verticalAlignment = Alignment.CenterVertically
                                             ) {
@@ -1002,7 +1078,7 @@ internal fun MediaCenter(uri: android.net.Uri, fileName: String, fileSize: Long,
                                                     fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Normal,
                                                     color = if (isCurrent) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
                                                 )
-                                                IconButton(onClick = { player?.seekTo(index, 0L); player?.play(); playlistMenu = false }) {
+                                                IconButton(onClick = { selectQueueItem(index); playlistMenu = false }) {
                                                     Icon(Icons.Default.PlayCircle, "Play")
                                                 }
                                                 IconButton(
@@ -1149,8 +1225,12 @@ internal fun MediaCenter(uri: android.net.Uri, fileName: String, fileSize: Long,
                                         if (steps != 0) volumeDragAccum -= steps
                                         val next = (current + steps).coerceIn(0, max)
                                         audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, next, 0)
-                                        volume = next.toFloat() / max.coerceAtLeast(1)
-                                        gestureHint = "Volume " + (volume * 100).toInt() + "%"
+                                        // System volume only. Writing this into
+                                        // `volume` would also attenuate the
+                                        // player (double attenuation) and leak
+                                        // into the persisted player volume.
+                                        gestureHint = "Volume " +
+                                            (next * 100 / max.coerceAtLeast(1)) + "%"
                                     }
                                 })
                             }
@@ -1251,7 +1331,7 @@ internal fun MediaCenter(uri: android.net.Uri, fileName: String, fileSize: Long,
                                         IconButton(onClick = { toggleShuffle() }) {
                                             Icon(Icons.Default.Shuffle, "Toggle shuffle", tint = if (shuffleEnabled) Color(0xFF8CB8FF) else Color.LightGray)
                                         }
-                                        IconButton(onClick = { player?.seekToPreviousMediaItem() }, enabled = queueUris.size > 1) {
+                                        IconButton(onClick = { skipToPreviousTrack() }, enabled = queueUris.size > 1) {
                                             Icon(Icons.Default.SkipPrevious, "Previous video", tint = Color.White, modifier = Modifier.size(32.dp))
                                         }
                                         IconButton(onClick = { player?.let { it.seekTo((it.currentPosition - 10_000L).coerceAtLeast(0L)) } }) {
@@ -1273,7 +1353,7 @@ internal fun MediaCenter(uri: android.net.Uri, fileName: String, fileSize: Long,
                                         }) {
                                             Icon(Icons.Default.Forward10, "Forward 10 seconds", tint = Color.White, modifier = Modifier.size(30.dp))
                                         }
-                                        IconButton(onClick = { player?.seekToNextMediaItem() }, enabled = queueUris.size > 1) {
+                                        IconButton(onClick = { skipToNextTrack() }, enabled = queueUris.size > 1) {
                                             Icon(Icons.Default.SkipNext, "Next video", tint = Color.White, modifier = Modifier.size(32.dp))
                                         }
                                         IconButton(onClick = { cycleRepeatMode() }) {
@@ -1355,6 +1435,7 @@ internal fun MediaCenter(uri: android.net.Uri, fileName: String, fileSize: Long,
                             // art only), large cover, scrollable so landscape /
                             // small screens never clip the controls.
                             val albumArtUri by produceState<android.net.Uri?>(null, currentAudioUri) {
+                                value = null
                                 value = withContext(Dispatchers.IO) {
                                     runCatching {
                                         context.contentResolver.query(
@@ -1373,7 +1454,7 @@ internal fun MediaCenter(uri: android.net.Uri, fileName: String, fileSize: Long,
                                     }.getOrNull()
                                 }
                             }
-                            val artworkBitmap = trackMetadata?.artwork?.takeIf { !it.isRecycled }
+                            val artworkBitmap = trackMetadata?.takeIf { it.uri == currentAudioUri }?.artwork?.takeIf { !it.isRecycled }
                             Box(Modifier.fillMaxWidth().weight(1f)) {
                                 if (artworkBitmap != null) {
                                     Image(
@@ -1457,8 +1538,7 @@ internal fun MediaCenter(uri: android.net.Uri, fileName: String, fileSize: Long,
                                                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                                     OutlinedButton(onClick = { playbackError = null; player?.prepare(); player?.play() }) { Text("Retry") }
                                                     TextButton(onClick = {
-                                                        playbackError = null
-                                                        if (queueUris.size > 1) { player?.seekToNextMediaItem(); player?.play() }
+                                                        if (queueUris.size > 1) skipToNextTrack()
                                                     }) { Text("Skip track") }
                                                 }
                                             }
@@ -1513,7 +1593,7 @@ internal fun MediaCenter(uri: android.net.Uri, fileName: String, fileSize: Long,
                                         IconButton(onClick = { toggleShuffle() }) {
                                             Icon(Icons.Default.Shuffle, "Toggle shuffle", tint = if (shuffleEnabled) Color(0xFF8CB8FF) else Color.LightGray)
                                         }
-                                        IconButton(onClick = { player?.seekToPreviousMediaItem() }, enabled = queueUris.size > 1) {
+                                        IconButton(onClick = { skipToPreviousTrack() }, enabled = queueUris.size > 1) {
                                             Icon(Icons.Default.SkipPrevious, "Previous track", tint = Color.White, modifier = Modifier.size(36.dp))
                                         }
                                         IconButton(onClick = { player?.seekTo((player?.currentPosition ?: 0L).minus(10_000L).coerceAtLeast(0L)) }) {
@@ -1535,7 +1615,7 @@ internal fun MediaCenter(uri: android.net.Uri, fileName: String, fileSize: Long,
                                         }) {
                                             Icon(Icons.Default.Forward10, "Forward 10 seconds", tint = Color.White, modifier = Modifier.size(30.dp))
                                         }
-                                        IconButton(onClick = { player?.seekToNextMediaItem() }, enabled = queueUris.size > 1) {
+                                        IconButton(onClick = { skipToNextTrack() }, enabled = queueUris.size > 1) {
                                             Icon(Icons.Default.SkipNext, "Next track", tint = Color.White, modifier = Modifier.size(36.dp))
                                         }
                                         IconButton(onClick = { cycleRepeatMode() }) {
@@ -2377,9 +2457,12 @@ private fun saveCapturedFrame(
             }
         } ?: error("Could not open the photo for writing.")
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            context.contentResolver.update(output, ContentValues().apply {
+            val published = context.contentResolver.update(output, ContentValues().apply {
                 put(MediaStore.Images.Media.IS_PENDING, 0)
             }, null, null)
+            // 0 rows = still pending/invisible; the catch below deletes
+            // the orphan row and rethrows instead of reporting success.
+            if (published <= 0) error("Could not publish the captured frame. Please try again.")
         }
         return displayName
     } catch (failure: Throwable) {

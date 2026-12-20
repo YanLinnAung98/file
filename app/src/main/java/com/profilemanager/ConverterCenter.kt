@@ -97,6 +97,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
@@ -644,25 +646,66 @@ internal fun ConverterCenter(modifier: Modifier = Modifier, initialCategory: Str
     }
 
     fun friendlyError(error: Throwable): String {
+        // Map to short user messages only: raw exception text can carry
+        // codec names, content URIs and file paths, so it is never shown.
         val rootCause = generateSequence(error) { it.cause }.last()
-        return rootCause.message ?: error.message ?: rootCause.javaClass.simpleName
+        val message = rootCause.message.orEmpty()
+        return when {
+            rootCause is kotlinx.coroutines.CancellationException ||
+                message.contains("cancel", ignoreCase = true) -> "Cancelled."
+            rootCause is SecurityException ||
+                message.contains("permission", ignoreCase = true) ->
+                "Permission denied. Please allow storage access and try again."
+            message.contains("no space", ignoreCase = true) ||
+                message.contains("not enough space", ignoreCase = true) ->
+                "Not enough storage space. Free some space and try again."
+            // Known-safe messages authored above (no paths/codec detail).
+            message.startsWith("Select at least") ||
+                message.startsWith("For reliability") ||
+                message.contains("safety limit") ||
+                message == "No audio track found in this file." ||
+                message == "PDF page does not exist" ||
+                message == "Conversion produced no output." -> message
+            message.contains("encoder failed", ignoreCase = true) ->
+                "This device could not encode that format. Please try another format."
+            message.contains("unsupported", ignoreCase = true) ||
+                message.contains("could not be converted", ignoreCase = true) ||
+                message.contains("could not be decoded", ignoreCase = true) ->
+                "This file could not be converted on this device. It may use an unsupported format."
+            message.contains("cannot open", ignoreCase = true) ||
+                message.contains("invalid image", ignoreCase = true) ||
+                message.contains("cannot render", ignoreCase = true) ||
+                message.contains("cannot create", ignoreCase = true) ||
+                message.contains("cannot publish", ignoreCase = true) ->
+                "This file could not be opened. It may be damaged or unsupported."
+            message.contains("too large", ignoreCase = true) ->
+                "This file is too large to convert on this device."
+            else -> "Conversion failed. Please try another file."
+        }
     }
 
     /** One-shot conversion (merge / combine) that produces a single output. */
     fun runConversion(label: String, block: suspend () -> String) {
         if (working) return
+        // Set synchronously (before launch) so a rapid second tap cannot
+        // start a duplicate conversion; clear stale queue progress too.
+        working = true
+        cancellableWorking = false
+        convertJobs = emptyList()
+        mediaProgress = 0f
+        status = "$label in progress… လုပ်ဆောင်နေသည်"
         scope.launch {
-            working = true
-            cancellableWorking = false
-            mediaProgress = 0f
-            status = "$label in progress… လုပ်ဆောင်နေသည်"
-            val result = runCatching { withContext(Dispatchers.IO) { block() } }
-            status = result.fold(
-                onSuccess = { "✓ $it" },
-                onFailure = { "Conversion failed: ${friendlyError(it)}" }
-            )
-            exports = loadConverterExports(context)
-            working = false
+            try {
+                val result = runCatching { withContext(Dispatchers.IO) { block() } }
+                status = result.fold(
+                    onSuccess = { "✓ $it" },
+                    onFailure = { "Conversion failed: ${friendlyError(it)}" }
+                )
+                exports = loadConverterExports(context)
+            } finally {
+                working = false
+                cancellableWorking = false
+            }
         }
     }
 
@@ -676,9 +719,11 @@ internal fun ConverterCenter(modifier: Modifier = Modifier, initialCategory: Str
         val jobs = items.map { (_, name) -> ConvertJob(nextJobId++, name, targetLabel, "Waiting", 0f, "") }
         convertJobs = jobs
         queueCancelled = false
+        // Synchronous, before launch, to block double-start on rapid taps.
+        working = true
+        cancellableWorking = true
         scope.launch {
-            working = true
-            cancellableWorking = true
+          try {
             var done = 0
             var failed = 0
             var cancelled = 0
@@ -724,8 +769,10 @@ internal fun ConverterCenter(modifier: Modifier = Modifier, initialCategory: Str
             }
             exports = loadConverterExports(context)
             mediaProgress = 0f
+          } finally {
             working = false
             cancellableWorking = false
+          }
         }
     }
 
@@ -859,7 +906,7 @@ internal fun ConverterCenter(modifier: Modifier = Modifier, initialCategory: Str
                 }
             }
             "a_wav", "a_wav_extract" -> runConvertQueue(items, "WAV") { uri, _ ->
-                withContext(Dispatchers.IO) { convertAudioToWav(context, uri) }
+                withContext(Dispatchers.IO) { convertAudioToWav(context, uri) { queueCancelled } }
             }
             "i_jpg", "i_png", "i_webp", "i_jpg_small" -> {
                 val format = when (tile.id) { "i_png" -> "PNG"; "i_webp" -> "WEBP"; else -> "JPEG" }
@@ -1892,8 +1939,36 @@ private fun decodeScaledBitmap(context: Context, uri: Uri, maxDimension: Int = 3
     var sample = 1
     while (bounds.outWidth / sample > maxDimension || bounds.outHeight / sample > maxDimension) sample *= 2
     val options = BitmapFactory.Options().apply { inSampleSize = sample; inPreferredConfig = Bitmap.Config.ARGB_8888 }
-    return context.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, options) }
+    val decoded = context.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, options) }
         ?: throw IOException("Unsupported image format")
+    // Bake EXIF orientation into the pixels so converted/PDF output is not
+    // sideways; any user rotation is applied afterwards by the caller.
+    val orientation = runCatching {
+        context.contentResolver.openInputStream(uri)?.use { stream ->
+            android.media.ExifInterface(stream).getAttributeInt(
+                android.media.ExifInterface.TAG_ORIENTATION,
+                android.media.ExifInterface.ORIENTATION_NORMAL
+            )
+        }
+    }.getOrNull() ?: android.media.ExifInterface.ORIENTATION_NORMAL
+    val matrix = Matrix()
+    when (orientation) {
+        android.media.ExifInterface.ORIENTATION_FLIP_HORIZONTAL -> matrix.postScale(-1f, 1f)
+        android.media.ExifInterface.ORIENTATION_FLIP_VERTICAL -> matrix.postScale(1f, -1f)
+        android.media.ExifInterface.ORIENTATION_ROTATE_90 -> matrix.postRotate(90f)
+        android.media.ExifInterface.ORIENTATION_ROTATE_180 -> matrix.postRotate(180f)
+        android.media.ExifInterface.ORIENTATION_ROTATE_270 -> matrix.postRotate(270f)
+        android.media.ExifInterface.ORIENTATION_TRANSPOSE -> {
+            matrix.postRotate(90f); matrix.postScale(-1f, 1f)
+        }
+        android.media.ExifInterface.ORIENTATION_TRANSVERSE -> {
+            matrix.postRotate(270f); matrix.postScale(-1f, 1f)
+        }
+        else -> return decoded
+    }
+    val oriented = Bitmap.createBitmap(decoded, 0, 0, decoded.width, decoded.height, matrix, true)
+    if (oriented !== decoded) decoded.recycle()
+    return oriented
 }
 
 private fun withOpenPdf(context: Context, uri: Uri, block: (PdfRenderer) -> Unit) {
@@ -1960,8 +2035,10 @@ private suspend fun convertMediaSuspend(
                 retriever.setDataSource(context, source)
                 val width = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull() ?: 0
                 val height = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull() ?: 0
-                val largest = maxOf(width, height)
-                if (largest > 0 && largest > resolutionCap) scale = resolutionCap.toFloat() / largest.toFloat()
+                // Cap the SHORT side: 1920x1080 is "1080p" and stays as-is
+                // at a 1080 cap; at 720 it scales to 1280x720.
+                val shortSide = minOf(width, height)
+                if (shortSide > 0 && shortSide > resolutionCap) scale = resolutionCap.toFloat() / shortSide.toFloat()
             } finally { retriever.release() }
             if (scale < 1f) {
                 val effect = ScaleAndRotateTransformation.Builder().setScale(scale, scale).build()
@@ -1970,68 +2047,97 @@ private suspend fun convertMediaSuspend(
         }
         val cancelled = java.util.concurrent.atomic.AtomicBoolean(false)
         val finished = java.util.concurrent.atomic.AtomicBoolean(false)
-        suspendCancellableCoroutine<Unit> { continuation ->
-            val listener = object : Transformer.Listener {
-                override fun onCompleted(composition: Composition, exportResult: ExportResult) {
-                    finished.set(true)
-                    registerCancel(null); registerTransformer(null)
-                    if (continuation.isActive) {
-                        if (cancelled.get()) continuation.resumeWith(Result.failure(IOException("Conversion cancelled.")))
-                        else continuation.resume(Unit)
-                    }
-                }
-                override fun onError(composition: Composition, exportResult: ExportResult, exportException: ExportException) {
-                    finished.set(true)
-                    registerCancel(null); registerTransformer(null)
-                    if (continuation.isActive) {
-                        continuation.resumeWith(Result.failure(
-                            IOException(if (cancelled.get()) "Conversion cancelled."
-                            else "This file could not be converted on this device. It may use an unsupported format.")
-                        ))
-                    }
-                }
-            }
-            val builder = Transformer.Builder(context).setAudioMimeType(MimeTypes.AUDIO_AAC).addListener(listener)
-            if (!audioOnly) builder.setVideoMimeType(MimeTypes.VIDEO_H264)
-            if (videoBitrate > 0 || audioBitrate > 0) {
-                // Requested bitrates from the quality pills / tile preset.
-                // DefaultEncoderFactory falls back if a device encoder
-                // cannot honour them, so this never blocks a conversion.
-                builder.setEncoderFactory(
-                    DefaultEncoderFactory.Builder(context).apply {
-                        if (videoBitrate > 0) setRequestedVideoEncoderSettings(
-                            VideoEncoderSettings.Builder().setBitrate(videoBitrate).build()
-                        )
-                        if (audioBitrate > 0) setRequestedAudioEncoderSettings(
-                            AudioEncoderSettings.Builder().setBitrate(audioBitrate).build()
-                        )
-                    }.build()
-                )
-            }
-            val transformer = builder.build()
-            registerTransformer(transformer)
-            registerCancel {
-                if (cancelled.compareAndSet(false, true)) runCatching { transformer.cancel() }
-            }
-            continuation.invokeOnCancellation {
-                cancelled.set(true)
-                runCatching { transformer.cancel() }
-            }
-            transformer.start(editedBuilder.build(), temp.absolutePath)
-            // Progress polling on a background thread; Compose state writes
-            // from here are snapshot-safe.
-            Thread {
+        val transformerRef = java.util.concurrent.atomic.AtomicReference<Transformer?>(null)
+        coroutineScope {
+            // Progress polling confined to the main thread: Transformer
+            // requires main-thread access and onProgress mutates Compose
+            // state. Cancelled as soon as the export finishes.
+            val poller = launch(Dispatchers.Main) {
                 val holder = androidx.media3.transformer.ProgressHolder()
                 while (!finished.get()) {
-                    Thread.sleep(400)
-                    if (runCatching { transformer.getProgress(holder) }
+                    delay(400)
+                    val active = transformerRef.get() ?: continue
+                    if (finished.get()) break
+                    if (runCatching { active.getProgress(holder) }
                             .getOrDefault(Transformer.PROGRESS_STATE_NOT_STARTED) ==
                         Transformer.PROGRESS_STATE_AVAILABLE
                     ) {
                         onProgress(holder.progress.coerceIn(0, 100) / 100f)
                     }
                 }
-            }.start()
+            }
+            try {
+                suspendCancellableCoroutine<Unit> { continuation ->
+                    // Resume exactly once, whoever wins: completion, error,
+                    // or user cancel. Transformer.cancel() does not reliably
+                    // deliver onError, so cancel must resume here itself or
+                    // the queue hangs forever.
+                    fun finishOnce(failure: IOException?) {
+                        if (finished.compareAndSet(false, true)) {
+                            registerCancel(null); registerTransformer(null)
+                            if (continuation.isActive) {
+                                if (failure != null) {
+                                    continuation.resumeWith(Result.failure(failure))
+                                } else {
+                                    continuation.resume(Unit)
+                                }
+                            }
+                        }
+                    }
+                    val listener = object : Transformer.Listener {
+                        override fun onCompleted(composition: Composition, exportResult: ExportResult) {
+                            finishOnce(
+                                if (cancelled.get()) IOException("Conversion cancelled.") else null
+                            )
+                        }
+                        override fun onError(composition: Composition, exportResult: ExportResult, exportException: ExportException) {
+                            finishOnce(
+                                IOException(if (cancelled.get()) "Conversion cancelled."
+                                else "This file could not be converted on this device. It may use an unsupported format.")
+                            )
+                        }
+                    }
+                    val builder = Transformer.Builder(context).setAudioMimeType(MimeTypes.AUDIO_AAC).addListener(listener)
+                    if (!audioOnly) builder.setVideoMimeType(MimeTypes.VIDEO_H264)
+                    if (videoBitrate > 0 || audioBitrate > 0) {
+                        // Requested bitrates from the quality pills / tile preset.
+                        // DefaultEncoderFactory falls back if a device encoder
+                        // cannot honour them, so this never blocks a conversion.
+                        builder.setEncoderFactory(
+                            DefaultEncoderFactory.Builder(context).apply {
+                                if (videoBitrate > 0) setRequestedVideoEncoderSettings(
+                                    VideoEncoderSettings.Builder().setBitrate(videoBitrate).build()
+                                )
+                                if (audioBitrate > 0) setRequestedAudioEncoderSettings(
+                                    AudioEncoderSettings.Builder().setBitrate(audioBitrate).build()
+                                )
+                            }.build()
+                        )
+                    }
+                    val transformer = builder.build()
+                    transformerRef.set(transformer)
+                    registerTransformer(transformer)
+                    registerCancel {
+                        if (cancelled.compareAndSet(false, true)) {
+                            runCatching { transformer.cancel() }
+                            finishOnce(IOException("Conversion cancelled."))
+                        }
+                    }
+                    continuation.invokeOnCancellation {
+                        cancelled.set(true)
+                        runCatching { transformer.cancel() }
+                        // Continuation is already cancelled; just stop the
+                        // poller and unregister (finishOnce would no-op on
+                        // resume, but finished must be set).
+                        finished.set(true)
+                        registerCancel(null); registerTransformer(null)
+                    }
+                    transformer.start(editedBuilder.build(), temp.absolutePath)
+                }
+            } finally {
+                finished.set(true)
+                poller.cancel()
+            }
         }
         if (!temp.isFile || temp.length() == 0L) throw IOException("Conversion produced no output.")
         val sourceName = converterDisplayName(context, source)
@@ -2054,9 +2160,17 @@ private suspend fun convertMediaSuspend(
  * Decode any supported audio file to a PCM WAV using the platform decoder.
  * (Android has no MP3/OGG/FLAC encoder, so those targets are not offered.)
  */
-private fun convertAudioToWav(context: Context, source: Uri): String {
+private fun convertAudioToWav(
+    context: Context,
+    source: Uri,
+    isCancelled: () -> Boolean = { false }
+): String {
     val extractor = MediaExtractor()
     var codec: MediaCodec? = null
+    // Stream decoded PCM to a temp file: holding it in a
+    // ByteArrayOutputStream (plus toByteArray copy) OOMs on long files.
+    val pcmFile = File(context.cacheDir, "wav_pcm_" + System.currentTimeMillis() + ".pcm")
+    var pcmOut: FileOutputStream? = null
     try {
         extractor.setDataSource(context, source, null)
         var trackIndex = -1
@@ -2076,13 +2190,17 @@ private fun convertAudioToWav(context: Context, source: Uri): String {
         codec.configure(inputFormat, null, null, 0)
         codec.start()
 
-        val pcm = java.io.ByteArrayOutputStream()
+        val pcmStream = FileOutputStream(pcmFile)
+        pcmOut = pcmStream
+        val pcmChannel = pcmStream.channel
+        var pcmSize = 0L
         val bufferInfo = MediaCodec.BufferInfo()
         var inputDone = false
         var outputDone = false
         var sampleRate = inputFormat.getInteger(MediaFormat.KEY_SAMPLE_RATE)
         var channels = inputFormat.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
         while (!outputDone) {
+            if (isCancelled()) throw IOException("Conversion cancelled.")
             if (!inputDone) {
                 val inputIndex = codec.dequeueInputBuffer(10_000)
                 if (inputIndex >= 0) {
@@ -2103,32 +2221,48 @@ private fun convertAudioToWav(context: Context, source: Uri): String {
                     val format = codec.outputFormat
                     sampleRate = format.getInteger(MediaFormat.KEY_SAMPLE_RATE)
                     channels = format.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
+                    // WAV header below declares 16-bit PCM; refuse anything
+                    // else instead of writing a corrupt/mislabelled file.
+                    if (format.containsKey(MediaFormat.KEY_PCM_ENCODING) &&
+                        format.getInteger(MediaFormat.KEY_PCM_ENCODING) !=
+                            android.media.AudioFormat.ENCODING_PCM_16BIT
+                    ) {
+                        throw IOException(
+                            "This file could not be converted on this device. " +
+                                "It may use an unsupported format."
+                        )
+                    }
                 }
                 outputIndex >= 0 -> {
                     val outputBuffer = codec.getOutputBuffer(outputIndex)
                     if (outputBuffer != null && bufferInfo.size > 0) {
-                        val chunk = ByteArray(bufferInfo.size)
                         outputBuffer.position(bufferInfo.offset)
                         outputBuffer.limit(bufferInfo.offset + bufferInfo.size)
-                        outputBuffer.get(chunk)
-                        pcm.write(chunk)
+                        while (outputBuffer.hasRemaining()) {
+                            pcmSize += pcmChannel.write(outputBuffer)
+                        }
                     }
                     codec.releaseOutputBuffer(outputIndex, false)
                     if (bufferInfo.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) outputDone = true
                 }
             }
         }
-        val pcmBytes = pcm.toByteArray()
-        if (pcmBytes.isEmpty()) throw IOException("This audio file could not be decoded on this device.")
+        pcmStream.flush()
+        pcmStream.close()
+        pcmOut = null
+        if (pcmSize == 0L) throw IOException("This audio file could not be decoded on this device.")
+        if (pcmSize > Int.MAX_VALUE - 36L) throw IOException("This file is too large to convert to WAV.")
         val sourceName = converterDisplayName(context, source)
         val outputName = sourceName.substringBeforeLast('.', sourceName) +
             "_converted_" + System.currentTimeMillis() + ".wav"
         saveToConverterFolder(context, outputName, "audio/wav") { output ->
-            writeWavHeader(output, pcmBytes.size, sampleRate, channels)
-            output.write(pcmBytes)
+            writeWavHeader(output, pcmSize.toInt(), sampleRate, channels)
+            pcmFile.inputStream().use { it.copyTo(output) }
         }
         return outputName
     } finally {
+        runCatching { pcmOut?.close() }
+        pcmFile.delete()
         runCatching { codec?.stop() }
         runCatching { codec?.release() }
         extractor.release()

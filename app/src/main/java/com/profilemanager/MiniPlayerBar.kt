@@ -89,9 +89,10 @@ internal fun MiniPlayerBar(
             hasNext = active.hasNextMediaItem()
             hasPrevious = active.hasPreviousMediaItem()
             val newArtwork = item?.mediaMetadata?.artworkData
-            // Only swap the byte array when it really changed, so the
-            // artwork decode below does not rerun every poll.
-            if (newArtwork?.size != artworkData?.size) artworkData = newArtwork
+            // Only swap the byte array when its content really changed (a
+            // same-size cover for the next track must not stay stale), so
+            // the artwork decode below does not rerun every poll.
+            if (!java.util.Arrays.equals(newArtwork, artworkData)) artworkData = newArtwork
             durationMs = active.duration.coerceAtLeast(0L)
             positionMs = active.currentPosition.coerceAtLeast(0L)
             progress = if (durationMs > 0L) {
@@ -102,12 +103,14 @@ internal fun MiniPlayerBar(
     }
 
     val uri = currentUri
-    val shownTitle = title
+    // Keep the bar (and its controls) visible even when metadata has no title.
+    val shownTitle = title ?: "Now playing"
 
     // Real artwork: embedded cover from the session metadata first, then a
     // video frame / MediaStore album art. Falls back to the kind icon.
     val artworkBitmap by produceState<Bitmap?>(null, uri, artworkData) {
-        value = if (uri == null) null else withContext(Dispatchers.IO) {
+        value = null
+        if (uri != null) value = withContext(Dispatchers.IO) {
             runCatching {
                 val bytes = artworkData
                 when {
@@ -130,7 +133,8 @@ internal fun MiniPlayerBar(
         }
     }
     val albumArtUri by produceState<android.net.Uri?>(null, uri, isVideo) {
-        value = if (isVideo || uri == null) null else withContext(Dispatchers.IO) {
+        value = null
+        if (!isVideo && uri != null) value = withContext(Dispatchers.IO) {
             runCatching {
                 context.contentResolver.query(
                     uri, arrayOf(MediaStore.Audio.Media.ALBUM_ID), null, null, null
@@ -148,7 +152,7 @@ internal fun MiniPlayerBar(
         }
     }
 
-    if (uri == null || shownTitle == null) return
+    if (uri == null) return
 
     Surface(
         color = MaterialTheme.colorScheme.surfaceVariant,

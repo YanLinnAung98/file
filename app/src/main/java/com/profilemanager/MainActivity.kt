@@ -404,6 +404,7 @@ private fun ProFileManagerApp() {
     var cutMode by remember { mutableStateOf(false) }
     var preview by remember { mutableStateOf<BrowserItem?>(null) }
     var previewQueue by remember { mutableStateOf<List<Pair<android.net.Uri, String>>>(emptyList()) }
+    var mediaLibraryRefreshSignal by remember { mutableIntStateOf(0) }
     var history by remember { mutableStateOf<List<TransferJob>>(emptyList()) }
     var freeBytes by remember { mutableLongStateOf(runCatching { StatFs(Environment.getDataDirectory().absolutePath).availableBytes }.getOrDefault(0L)) }
     var sourceScanToken by remember { mutableIntStateOf(0) }
@@ -455,7 +456,14 @@ private fun ProFileManagerApp() {
             if (pageLabelAtStart.isNotBlank()) {
                 layerShortcuts = layerShortcuts.map { page ->
                     if (page.pane == which && page.label == pageLabelAtStart) {
-                        page.copy(folder = folder, root = root, stack = stack.toList(), isHome = false)
+                        // History stacks belong to the old root; carrying them
+                        // across roots would send Back into another storage.
+                        val sameRoot = page.root.uri == root.uri
+                        page.copy(
+                            folder = folder, root = root, stack = stack.toList(), isHome = false,
+                            backStack = if (sameRoot) page.backStack else emptyList(),
+                            forwardStack = if (sameRoot) page.forwardStack else emptyList()
+                        )
                     } else page
                 }
             }
@@ -590,7 +598,10 @@ private fun ProFileManagerApp() {
     val mediaReadPermissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { granted ->
-        if (granted) scanCategory(categoryFilter)
+        // "All" means browse internal storage, not a flat MediaStore list.
+        if (granted) {
+            if (categoryFilter == "All") openInternalRoot() else scanCategory(categoryFilter)
+        }
         else { message = "Media and file access permission was denied."; homeScreen = true; phone = phone.copy(loading = false) }
     }
 
@@ -734,7 +745,11 @@ private fun ProFileManagerApp() {
         }
     }
     fun openHomeCategory(category: String) {
-        layerShortcuts = layerShortcuts.map { if (it.label == activeLayerLabel) it.copy(pane = Pane.PHONE, isHome = false) else it }
+        layerShortcuts = layerShortcuts.map {
+            if (it.label == activeLayerLabel) {
+                it.copy(pane = Pane.PHONE, isHome = false, backStack = emptyList(), forwardStack = emptyList())
+            } else it
+        }
         homeScreen = false
         categoryFilter = category
         activePane = Pane.PHONE
@@ -772,12 +787,29 @@ private fun ProFileManagerApp() {
             return
         }
         val (root, stack) = PinnedFolderStore.stackFor(folder)
+        // A USB/SD pin belongs in the USB pane so its label is truthful;
+        // internal (primary / file://) pins stay in the Phone pane.
+        val volume = if (folder.uri.scheme == "content") {
+            val documentId = runCatching { DocumentsContract.getDocumentId(folder.uri) }.getOrNull()
+                ?: runCatching { DocumentsContract.getTreeDocumentId(folder.uri) }.getOrNull()
+            documentId?.substringBefore(':')
+        } else null
+        val pane = if (volume != null && !volume.equals("primary", ignoreCase = true)) {
+            Pane.SOURCE
+        } else {
+            Pane.PHONE
+        }
         homeScreen = false
         selectedTab = 0
         categoryFilter = "All"
-        activePane = Pane.PHONE
-        layerShortcuts = layerShortcuts.map { if (it.label == activeLayerLabel) it.copy(pane = Pane.PHONE, isHome = false) else it }
-        scan(Pane.PHONE, folder, root, stack)
+        activePane = pane
+        // The page is repurposed to the pinned root: drop its old history.
+        layerShortcuts = layerShortcuts.map {
+            if (it.label == activeLayerLabel) {
+                it.copy(pane = pane, isHome = false, backStack = emptyList(), forwardStack = emptyList())
+            } else it
+        }
+        scan(pane, folder, root, stack)
     }
 
     LaunchedEffect(Unit) {
@@ -1020,6 +1052,12 @@ private fun ProFileManagerApp() {
                     return@launch
                 }
             }
+            // Selected items that contained no files (empty folders are not
+            // copied: only files are queued, so empty folders do not appear).
+            val emptySources = collectionResults.count { it.getOrDefault(emptyList()).isEmpty() }
+            val emptyNote = if (emptySources > 0) {
+                " $emptySources selected item(s) contained no files; empty folders are not copied."
+            } else ""
             var added = 0
             for (file in files) {
                 runCatching {
@@ -1027,13 +1065,20 @@ private fun ProFileManagerApp() {
                 }.onSuccess { added++ }
             }
             if (added > 0) {
-                message = "$added file(s) queued to ${if (which == Pane.SOURCE) "USB / SD" else "Phone Storage"}. Folder structure is preserved; SHA-256 verification runs before finalizing."
-                clipboard = emptyList()
-                clipboardRootUri = null
-                cutMode = false
+                message = "$added of ${files.size} file(s) queued to ${if (which == Pane.SOURCE) "USB / SD" else "Phone Storage"}. Folder structure is preserved; SHA-256 verification runs before finalizing."
+                if (added < files.size) {
+                    // Never silently drop failures: keep the clipboard so the
+                    // user can retry the items that could not be queued.
+                    message += " ${files.size - added} file(s) could not be queued; clipboard is preserved so you can try again."
+                } else {
+                    clipboard = emptyList()
+                    clipboardRootUri = null
+                    cutMode = false
+                }
                 if (move) message += " Source files will be deleted only after verified copy completes."
+                message += emptyNote
             } else {
-                message = "Could not queue the transfer. Clipboard is preserved; check destination permissions and try again."
+                message = "Could not queue the transfer. Clipboard is preserved; check destination permissions and try again." + emptyNote
             }
             history = TransferQueue.all(context)
         }
@@ -1164,10 +1209,20 @@ private fun ProFileManagerApp() {
                       onClick = { homeScreen = true; selectedTab = 0; categoryFilter = "All"; search = ""; searchExpanded = false; preview = null; closeDrawer() }),
                   DrawerEntry("Phone Storage", Icons.Default.Smartphone,
                       selected = selectedTab == 0 && !homeScreen && activePane == Pane.PHONE,
-                      onClick = { selectedTab = 0; activePane = Pane.PHONE; homeScreen = false; categoryFilter = "All"; closeDrawer() }),
+                      onClick = {
+                          selectedTab = 0; activePane = Pane.PHONE; homeScreen = false; categoryFilter = "All"
+                          // Rescan the current folder so the listing is not stale.
+                          phone.stack.lastOrNull()?.let { scan(Pane.PHONE, it, phone.root ?: it, phone.stack) }
+                          closeDrawer()
+                      }),
                   DrawerEntry("USB / SD", Icons.Default.Usb,
                       selected = selectedTab == 0 && !homeScreen && activePane == Pane.SOURCE,
-                      onClick = { selectedTab = 0; activePane = Pane.SOURCE; homeScreen = false; categoryFilter = "All"; if (source.root == null) sourcePicker.launch(null); closeDrawer() })
+                      onClick = {
+                          selectedTab = 0; activePane = Pane.SOURCE; homeScreen = false; categoryFilter = "All"
+                          if (source.root == null) sourcePicker.launch(null)
+                          else source.stack.lastOrNull()?.let { scan(Pane.SOURCE, it, source.root ?: it, source.stack) }
+                          closeDrawer()
+                      })
                 ))
                 DrawerSection("MEDIA", listOf(
                   DrawerEntry("Video Player", Icons.Default.VideoLibrary,
@@ -1567,6 +1622,7 @@ private fun ProFileManagerApp() {
                     MiniPlayerBar(onOpen = { uri, _, _ ->
                         val document = DocumentFile.fromSingleUri(context, uri)
                         if (document != null) {
+                            previewQueue = emptyList()
                             preview = BrowserItem(
                                 document, false,
                                 runCatching { document.length() }.getOrDefault(0L),
@@ -1605,7 +1661,8 @@ private fun ProFileManagerApp() {
                             preview = BrowserItem(document, false, entry.size, entry.modified, entry.mime)
                         } else message = "Unable to open this media file."
                     },
-                    onRequestAccess = { requestAllFilesAccess() }
+                    onRequestAccess = { requestAllFilesAccess() },
+                    refreshSignal = mediaLibraryRefreshSignal
                 )
             } else if (selectedTab == 4) {
                 StorageAnalyzerScreen(Modifier.fillMaxSize().padding(padding))
@@ -1616,8 +1673,10 @@ private fun ProFileManagerApp() {
                     modifier = Modifier.fillMaxSize().padding(padding),
                     onOpenFile = { uri, name, size, mime ->
                         val document = DocumentFile.fromSingleUri(context, uri)
-                        if (document != null) preview = BrowserItem(document, false, size, 0L, mime)
-                        else message = "Unable to open this exported file."
+                        if (document != null) {
+                            previewQueue = emptyList()
+                            preview = BrowserItem(document, false, size, 0L, mime)
+                        } else message = "Unable to open this exported file."
                     }
                 )
             } else if (selectedTab == 2) {
@@ -1801,7 +1860,13 @@ private fun ProFileManagerApp() {
                     Text("Storage", style = MaterialTheme.typography.titleLarge, modifier = Modifier.padding(top = 4.dp))
                     Card(Modifier.fillMaxWidth().clickable {
                         homeScreen = false; categoryFilter = "All"; activePane = Pane.PHONE
-                        layerShortcuts = layerShortcuts.map { if (it.label == activeLayerLabel) it.copy(pane = Pane.PHONE, isHome = false) else it }
+                        layerShortcuts = layerShortcuts.map {
+                            if (it.label == activeLayerLabel) {
+                                if (it.pane != Pane.PHONE) {
+                                    it.copy(pane = Pane.PHONE, isHome = false, backStack = emptyList(), forwardStack = emptyList())
+                                } else it.copy(pane = Pane.PHONE, isHome = false)
+                            } else it
+                        }
                         if (phone.root == null) requestAllFilesAccess() else phone.root?.let { scan(Pane.PHONE, it, it, listOf(it)) }
                     }, colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)) {
                         Column(Modifier.fillMaxWidth().padding(18.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1822,7 +1887,13 @@ private fun ProFileManagerApp() {
                     }
                     Card(Modifier.fillMaxWidth().clickable {
                         homeScreen = false; categoryFilter = "All"; activePane = Pane.SOURCE
-                        layerShortcuts = layerShortcuts.map { if (it.label == activeLayerLabel) it.copy(pane = Pane.SOURCE, isHome = false) else it }
+                        layerShortcuts = layerShortcuts.map {
+                            if (it.label == activeLayerLabel) {
+                                if (it.pane != Pane.SOURCE) {
+                                    it.copy(pane = Pane.SOURCE, isHome = false, backStack = emptyList(), forwardStack = emptyList())
+                                } else it.copy(pane = Pane.SOURCE, isHome = false)
+                            } else it
+                        }
                         if (source.root == null || !source.root!!.exists()) sourcePicker.launch(null)
                         else source.root?.let { scan(Pane.SOURCE, it, it, listOf(it)) }
                     }) {
@@ -1948,7 +2019,10 @@ private fun ProFileManagerApp() {
                                     onCopy = { clipboard = it; clipboardRootUri = source.root?.uri; cutMode = false; message = "${it.size} item(s) copied" },
                                     onCut = { clipboard = it; clipboardRootUri = source.root?.uri; cutMode = true; message = "Cut selection staged for verified move." },
                                     onPreview = { preview = it }, onPreviewQueue = { previewQueue = it }, onManage = { activePane = Pane.SOURCE; managePane = Pane.SOURCE; manageItem = it; renameText = it.name },
-                                    onDeleteSelection = { requestDelete(it, Pane.SOURCE) }, pageIdentity = "landscape-source", foldersFirst = foldersFirst, pinnedUris = pinnedFolders.map { it.uri }.toSet(), onTogglePin = { togglePinFolder(it) })
+                                    onDeleteSelection = { requestDelete(it, Pane.SOURCE) },
+                                    onRefresh = { source.stack.lastOrNull()?.let { scan(Pane.SOURCE, it, source.root ?: it, source.stack) } },
+                                    onMessage = { message = it },
+                                    pageIdentity = "landscape-source", foldersFirst = foldersFirst, pinnedUris = pinnedFolders.map { it.uri }.toSet(), onTogglePin = { togglePinFolder(it) })
                             }
                             ConsolePaneCard(
                                 title = "PHONE STORAGE",
@@ -1962,7 +2036,10 @@ private fun ProFileManagerApp() {
                                     onActivate = { activePane = Pane.PHONE }, onOpen = { navigatePage(Pane.PHONE, it, phone.root ?: it, phone.stack + it) },
                                     onUp = { if (phone.stack.size > 1) scan(Pane.PHONE, phone.stack[phone.stack.lastIndex - 1], phone.root!!, phone.stack.dropLast(1)) },
                                     onCopy = { clipboard = it; clipboardRootUri = phone.root?.uri; cutMode = false }, onCut = { clipboard = it; clipboardRootUri = phone.root?.uri; cutMode = true },
-                                    onPreview = { preview = it }, onPreviewQueue = { previewQueue = it }, onManage = { activePane = Pane.PHONE; managePane = Pane.PHONE; manageItem = it; renameText = it.name }, onDeleteSelection = { requestDelete(it, Pane.PHONE) }, pageIdentity = "landscape-phone", foldersFirst = foldersFirst, pinnedUris = pinnedFolders.map { it.uri }.toSet(), onTogglePin = { togglePinFolder(it) })
+                                    onPreview = { preview = it }, onPreviewQueue = { previewQueue = it }, onManage = { activePane = Pane.PHONE; managePane = Pane.PHONE; manageItem = it; renameText = it.name }, onDeleteSelection = { requestDelete(it, Pane.PHONE) },
+                                    onRefresh = { phone.stack.lastOrNull()?.let { scan(Pane.PHONE, it, phone.root ?: it, phone.stack) } },
+                                    onMessage = { message = it },
+                                    pageIdentity = "landscape-phone", foldersFirst = foldersFirst, pinnedUris = pinnedFolders.map { it.uri }.toSet(), onTogglePin = { togglePinFolder(it) })
                             }
                         }
                     } else {
@@ -2008,13 +2085,13 @@ private fun ProFileManagerApp() {
                 TextEditorScreen(
                     uri = item.doc.uri,
                     displayName = item.name,
-                    onClose = { preview = null },
+                    onClose = { preview = null; mediaLibraryRefreshSignal++ },
                     fileSize = item.size,
                     mimeType = item.mimeType
                 )
             }
         } else {
-            MediaCenter(uri = item.doc.uri, fileName = item.name, fileSize = item.size, onClose = { preview = null }, queue = previewQueue)
+            MediaCenter(uri = item.doc.uri, fileName = item.name, fileSize = item.size, onClose = { preview = null; mediaLibraryRefreshSignal++ }, queue = previewQueue)
         }
     }
 
@@ -2238,7 +2315,7 @@ private fun ProFileManagerApp() {
         )
     }
 
-    if (globalSearchOpen) GlobalSearchDialog(onDismiss = { globalSearchOpen = false }, onOpenFile = { item -> globalSearchOpen = false; preview = item })
+    if (globalSearchOpen) GlobalSearchDialog(onDismiss = { globalSearchOpen = false }, onOpenFile = { item -> globalSearchOpen = false; previewQueue = emptyList(); preview = item })
 
     details?.let { job ->
         AlertDialog(onDismissRequest = { details = null }, title = { Text("Transfer details") }, text = {
@@ -2393,8 +2470,10 @@ private fun PaneBrowser(
             confirmButton = {
                 TextButton(enabled = !zipCreating && targetFolder != null, onClick = {
                     val cleanName = zipArchiveName.trim().let { if (it.endsWith(".zip", true)) it else "$it.zip" }
-                    val valid = cleanName.isNotBlank() && cleanName.length <= 255 &&
-                        cleanName != "." && cleanName != ".." &&
+                    // Reject a blank stem: ".zip" (or ".ZIP") is not a name.
+                    val stem = cleanName.dropLast(4)
+                    val valid = stem.isNotBlank() && stem != "." && stem != ".." &&
+                        cleanName.length <= 255 &&
                         cleanName.none { it == '/' || it == '\\' || it.isISOControl() }
                     if (!valid) {
                         onMessage("Enter a valid ZIP file name.")
@@ -2949,7 +3028,10 @@ internal object ZipArchiveOperations {
                     if (isDirectory) {
                         parent.createDirectory(leaf) ?: error("Cannot create folder: $normalized")
                     } else {
-                        val target = parent.createFile("application/octet-stream", leaf) ?: error("Cannot create file: $normalized")
+                        val mime = android.webkit.MimeTypeMap.getSingleton()
+                            .getMimeTypeFromExtension(leaf.substringAfterLast('.', "").lowercase())
+                            ?: "*/*"
+                        val target = parent.createFile(mime, leaf) ?: error("Cannot create file: $normalized")
                         context.contentResolver.openOutputStream(target.uri, "w")?.use { output ->
                             var entryBytes = 0L
                             while (true) {
@@ -2997,7 +3079,16 @@ private object ThumbnailMemoryCache {
 @Composable
 private fun MediaFileThumbnail(uri: Uri, modifier: Modifier = Modifier, mimeType: String = "") {
     val context = LocalContext.current
-    val cacheKey = remember(uri) { uri.toString() }
+    // Include file size/modified so a replaced file does not reuse a stale
+    // thumbnail for the same URI.
+    val cacheKey = remember(uri) {
+        if (uri.scheme == "file") {
+            val file = uri.path?.let { File(it) }
+            uri.toString() + "|" + (file?.length() ?: -1L) + "|" + (file?.lastModified() ?: -1L)
+        } else {
+            uri.toString()
+        }
+    }
     var bitmap by remember(cacheKey) { mutableStateOf(ThumbnailMemoryCache.get(cacheKey)) }
     LaunchedEffect(cacheKey, mimeType) {
         if (bitmap == null) {
@@ -3006,8 +3097,20 @@ private fun MediaFileThumbnail(uri: Uri, modifier: Modifier = Modifier, mimeType
                     when {
                         Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && uri.scheme == "content" ->
                             context.contentResolver.loadThumbnail(uri, Size(320, 240), CancellationSignal())
-                        uri.scheme == "file" && mimeType.startsWith("image/") ->
-                            BitmapFactory.decodeFile(uri.path, BitmapFactory.Options().apply { inSampleSize = 4 })
+                        uri.scheme == "file" && mimeType.startsWith("image/") -> {
+                            // Decode bounds first and sample down to ~320px so a
+                            // very large image cannot OOM the thumbnail loader.
+                            val path = uri.path ?: error("Missing path")
+                            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                            BitmapFactory.decodeFile(path, bounds)
+                            var sampleSize = 1
+                            val largestSide = maxOf(bounds.outWidth, bounds.outHeight)
+                            while (largestSide / (sampleSize * 2) > 320) sampleSize *= 2
+                            BitmapFactory.decodeFile(
+                                path,
+                                BitmapFactory.Options().apply { inSampleSize = sampleSize }
+                            )
+                        }
                         uri.scheme == "file" && mimeType.startsWith("video/") && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q ->
                             ThumbnailUtils.createVideoThumbnail(File(uri.path ?: error("Missing path")), Size(320, 240), CancellationSignal())
                         uri.scheme == "file" && mimeType.startsWith("video/") ->
@@ -3138,8 +3241,8 @@ private fun GlobalSearchDialog(
                 context.contentResolver.query(
                     collection,
                     projection.toTypedArray(),
-                    "${MediaStore.MediaColumns.DISPLAY_NAME} LIKE ?",
-                    arrayOf("%${term.replace("%", "\\%").replace("_", "\\_")}%"),
+                    "${MediaStore.MediaColumns.DISPLAY_NAME} LIKE ? ESCAPE '\\'",
+                    arrayOf("%${term.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")}%"),
                     "${MediaStore.MediaColumns.DISPLAY_NAME} COLLATE NOCASE ASC"
                 )?.use { cursor ->
                     val idIndex = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns._ID)

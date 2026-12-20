@@ -7,6 +7,7 @@ import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
 import android.util.Size
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -156,7 +157,9 @@ internal fun MediaLibraryScreen(
     mediaType: MediaLibraryType,
     modifier: Modifier = Modifier,
     onOpen: (MediaLibraryEntry, List<MediaLibraryEntry>) -> Unit,
-    onRequestAccess: () -> Unit
+    onRequestAccess: () -> Unit,
+    // Incremented by the host when the player closes over this screen.
+    refreshSignal: Int = 0
 ) {
     val context = LocalContext.current
     val isVideo = mediaType == MediaLibraryType.VIDEO
@@ -194,6 +197,7 @@ internal fun MediaLibraryScreen(
     }
     var selectedPlaylist by remember(mediaType) { mutableStateOf<String?>(null) }
     var showCreatePlaylist by remember(mediaType) { mutableStateOf(false) }
+    var deletePlaylistTarget by remember(mediaType) { mutableStateOf<String?>(null) }
     var newPlaylistName by remember(mediaType) { mutableStateOf("") }
     var addToPlaylistEntry by remember(mediaType) { mutableStateOf<MediaLibraryEntry?>(null) }
     fun savePlaylists(updated: Map<String, List<String>>) {
@@ -232,6 +236,16 @@ internal fun MediaLibraryScreen(
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+    // The player writes watch history/resume positions while this screen is
+    // covered by its dialog (no ON_RESUME, and this screen stays composed),
+    // so the host signals player close and we refresh Recent / Continue
+    // Watching. ON_RESUME above covers returning to the app.
+    LaunchedEffect(refreshSignal) { if (refreshSignal > 0) refreshKey++ }
+
+    // Back from a group/playlist returns to its list, not out of the tab.
+    BackHandler(enabled = selectedGroup != null || selectedPlaylist != null) {
+        if (selectedPlaylist != null) selectedPlaylist = null else selectedGroup = null
     }
 
     // null = still loading, so the screen never flashes "No media found".
@@ -590,6 +604,28 @@ internal fun MediaLibraryScreen(
                 dismissButton = { TextButton(onClick = { showCreatePlaylist = false }) { Text("Cancel") } }
             )
         }
+        deletePlaylistTarget?.let { name ->
+            AlertDialog(
+                onDismissRequest = { deletePlaylistTarget = null },
+                title = { Text("Delete playlist?") },
+                text = {
+                    Text(
+                        "\"$name\" will be deleted. The songs themselves stay in your library.",
+                        maxLines = 3, overflow = TextOverflow.Ellipsis
+                    )
+                },
+                confirmButton = {
+                    TextButton(onClick = {
+                        savePlaylists(playlists - name)
+                        if (selectedPlaylist == name) selectedPlaylist = null
+                        deletePlaylistTarget = null
+                    }) { Text("Delete", color = MaterialTheme.colorScheme.error) }
+                },
+                dismissButton = {
+                    TextButton(onClick = { deletePlaylistTarget = null }) { Text("Cancel") }
+                }
+            )
+        }
         addToPlaylistEntry?.let { entry ->
             AlertDialog(
                 onDismissRequest = { addToPlaylistEntry = null },
@@ -701,10 +737,7 @@ internal fun MediaLibraryScreen(
                                             color = MaterialTheme.colorScheme.onSurfaceVariant
                                         )
                                     }
-                                    IconButton(onClick = {
-                                        savePlaylists(playlists - name)
-                                        if (selectedPlaylist == name) selectedPlaylist = null
-                                    }) {
+                                    IconButton(onClick = { deletePlaylistTarget = name }) {
                                         Icon(Icons.Default.Delete, "Delete playlist", tint = MaterialTheme.colorScheme.error)
                                     }
                                     Icon(Icons.Default.ChevronRight, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
