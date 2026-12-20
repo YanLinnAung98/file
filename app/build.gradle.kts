@@ -89,3 +89,17 @@ gradle.buildFinished {
         println("::error::KOTLIN_PACKED " + if (packed.isEmpty()) "EMPTY" else packed)
     }
 }
+
+// CI diagnostic 4: print packed errors right after compile task executes.
+gradle.taskGraph.whenReady {
+    gradle.addListener(object : org.gradle.api.execution.TaskExecutionListener {
+        override fun beforeExecute(task: org.gradle.api.Task) {}
+        override fun afterExecute(task: org.gradle.api.Task, state: org.gradle.api.tasks.TaskState) {
+            if (state.failure != null) {
+                val packed = logEvents.distinct().take(30).joinToString("%0A") { it.trim().replace("%", "%25").replace("\n", "%0A").take(300) }
+                println("::error::TASKFAIL " + task.path + " " + if (packed.isEmpty()) "EMPTY" else packed)
+                System.out.flush()
+            }
+        }
+    })
+}
