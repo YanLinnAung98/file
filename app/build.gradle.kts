@@ -71,14 +71,24 @@ gradle.buildFinished {
 }
 
 
-// CI diagnostic 5: public logging listeners, packed annotation.
-val capturedOut = java.util.Collections.synchronizedList(mutableListOf<String>())
-logging.addStandardOutputListener { capturedOut.add(it.toString()) }
-logging.addStandardErrorListener { capturedOut.add(it.toString()) }
+
+// CI diagnostic 6: read Kotlin/Gradle daemon logs for compiler errors.
 gradle.buildFinished {
     if (failure != null) {
-        val errs = capturedOut.filter { it.contains("e: ") || it.contains("error:") || it.contains("Unresolved") }
-        val packed = errs.distinct().take(30).joinToString("%0A") { it.trim().replace("%", "%25").replace("\n", "%0A").take(300) }
-        println("::error::CAPTURED lines=" + capturedOut.size + " " + if (packed.isEmpty()) "EMPTY" else packed)
+        val home = System.getProperty("user.home")
+        val candidates = listOf(
+            java.io.File(home, ".gradle/daemon"),
+            java.io.File(home, ".kotlin/daemon")
+        ).flatMap { dir -> dir.walkTopDown().filter { it.isFile && it.name.endsWith(".log") }.toList() }
+            .sortedByDescending { it.lastModified() }.take(6)
+        val errs = mutableListOf<String>()
+        candidates.forEach { f ->
+            runCatching {
+                f.readLines().filter { it.contains("e: file:") || it.contains("error:") }
+                    .forEach { errs.add(f.name + " " + it.trim()) }
+            }
+        }
+        val packed = errs.distinct().takeLast(30).joinToString("%0A") { it.replace("%", "%25").take(320) }
+        println("::error::DAEMONLOG files=" + candidates.joinToString(",") { it.name } + " " + if (packed.isEmpty()) "EMPTY" else packed)
     }
 }
