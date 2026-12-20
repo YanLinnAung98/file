@@ -80,14 +80,8 @@ gradle.buildFinished {
         println("::error::LINTEXISTS " + lintTxt.exists())
         if (lintTxt.exists()) {
             val lt = String(JFiles.readAllBytes(lintTxt.toPath()), Charsets.UTF_8)
-            val errIdx = lt.indexOf(": Error:")
-            println("::error::LINTERRIDX " + errIdx + " len " + lt.length)
-            if (errIdx >= 0) {
-                val start = maxOf(0, errIdx - 400)
-                println("::error::LINTSNIP " + lt.substring(start, minOf(lt.length, errIdx + 3000)).replace("%", "%25").replace("\n", "%0A"))
-            } else {
-                println("::error::LINTSNIP " + lt.takeLast(3000).replace("%", "%25").replace("\n", "%0A"))
-            }
+            val errLines = lt.lines().filter { it.contains(": Error:") }
+            println("::error::LINTERRORS " + errLines.size + " " + errLines.joinToString(" | ").take(3500).replace("%", "%25"))
         }
         val testDir = JFile(projectDir, "build/test-results/testDebugUnitTest")
         val testFiles = testDir.listFiles()
