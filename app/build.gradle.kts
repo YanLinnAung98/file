@@ -46,3 +46,26 @@ dependencies {
     testImplementation("junit:junit:4.13.2")
     debugImplementation("androidx.compose.ui:ui-tooling")
 }
+
+// CI diagnostic: surface lint/test failure details as GitHub annotations
+// (job logs are not readable through the connector). Harmless locally.
+gradle.buildFinished {
+    if (failure != null) {
+        val lintTxt = layout.projectDirectory.file("build/reports/lint-results-debug.txt").asFile
+        if (lintTxt.exists()) {
+            lintTxt.readLines()
+                .filter { it.contains("Error:") || it.contains("error:") }
+                .take(40)
+                .forEach { println("::error::LINT " + it.replace("%", "%25")) }
+        } else {
+            println("::error::NO_LINT_REPORT")
+        }
+        val testDir = layout.projectDirectory.dir("build/test-results/testDebugUnitTest").asFile
+        testDir.listFiles { f -> f.name.endsWith(".xml") }?.forEach { xml ->
+            xml.readLines().filter { it.contains("<failure") || it.contains("<error") }
+                .take(10)
+                .forEach { println("::error::TEST " + it.trim().replace("%", "%25")) }
+        }
+        println("::error::BUILD_FAILURE " + (failure?.message ?: "unknown").replace("%", "%25"))
+    }
+}
