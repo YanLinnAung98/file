@@ -67,7 +67,7 @@ gradle.buildFinished {
         // Kotlin compiler errors land in the Gradle daemon log, not the
         // exception chain; surface them as annotations.
         val home = file(System.getProperty("user.home"))
-        listOf(file(home, ".gradle/daemon"), file(home, ".kotlin")).forEach { dir ->
+        listOf(java.io.File(home, ".gradle/daemon"), java.io.File(home, ".kotlin")).forEach { dir ->
             if (dir.exists()) {
                 dir.walkTopDown().filter { it.isFile && it.extension == "log" }
                     .sortedByDescending { it.lastModified() }.take(3).forEach { log ->
