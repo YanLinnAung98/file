@@ -423,13 +423,14 @@ private fun DrawerSection(title: String, entries: List<DrawerEntry>) {
     )
     entries.forEach { entry ->
         val badgeText = entry.badge
+        val ejectAction = entry.onEject
         NavigationDrawerItem(
             icon = { Icon(entry.icon, contentDescription = null) },
             label = { Text(entry.label, maxLines = 1, overflow = TextOverflow.Ellipsis) },
             badge = when {
-                entry.onEject != null -> {
+                ejectAction != null -> {
                     {
-                        IconButton(onClick = entry.onEject, modifier = Modifier.size(48.dp)) {
+                        IconButton(onClick = ejectAction, modifier = Modifier.size(48.dp)) {
                             Icon(
                                 Icons.Default.Eject,
                                 contentDescription = "Safe eject / လုံခြုံစွာ ထုတ်ရန်",
