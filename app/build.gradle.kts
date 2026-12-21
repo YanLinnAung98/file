@@ -80,5 +80,5 @@ tasks.register("surfaceBuildErrors") {
         }
     }
 }
-tasks.matching { it.name == "compileDebugKotlin" || it.name == "lintDebug" || it.name == "testDebugUnitTest" }
+tasks.matching { it.name == "compileDebugKotlin" }
     .configureEach { finalizedBy("surfaceBuildErrors") }
