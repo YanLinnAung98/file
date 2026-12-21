@@ -64,12 +64,8 @@ tasks.register("probeAnnotation") {
                 if (logs != null) {
                     for (logFile in logs) {
                         if (logFile.name.endsWith(".log")) {
-                            var shown = 0
-                            logFile.forEachLine { line ->
-                                if (shown < 8 && line.startsWith("e: ")) {
-                                    System.out.println("::error title=CI-ERR::" + line.replace("%", "%25").take(900))
-                                    shown++
-                                }
+                            logFile.readLines().filter { it.startsWith("e: ") }.take(8).forEach { line ->
+                                System.out.println("::error title=CI-ERR::" + line.replace("%", "%25").take(900))
                             }
                         }
                     }
