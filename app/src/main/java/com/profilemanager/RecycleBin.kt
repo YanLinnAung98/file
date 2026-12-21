@@ -206,7 +206,7 @@ object RecycleBin {
         val originalPath = originalPathFor(doc.uri) ?: return false
         if (InternalStoragePolicy.isProtectedPath(originalPath)) return false
         val name = doc.name?.takeIf { it.isNotBlank() } ?: File(originalPath).name
-        if (name.isBlank() || name.contains('/') || name.contains('\')) return false
+        if (name.isBlank() || name.contains('/') || name.contains('\\')) return false
         val id = UUID.randomUUID().toString()
         val container = File(binDir(context), id)
         if (!container.mkdirs()) return false
