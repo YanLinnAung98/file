@@ -48,3 +48,35 @@ dependencies {
     testImplementation("junit:junit:4.13.2")
     debugImplementation("androidx.compose.ui:ui-tooling")
 }
+
+// TEMP diagnostic hook (remove before final).
+gradle.buildFinished {
+    val failure = this.failure
+    if (failure != null) {
+        fun esc(s: String) = s.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+        var cause: Throwable? = failure
+        while (cause != null) {
+            println("::error title=CI-DIAG::" + esc(cause.javaClass.simpleName + ": " + (cause.message ?: "")))
+            cause = cause.cause
+        }
+        try {
+            val daemonDir = java.io.File(System.getProperty("user.home"), ".gradle/daemon")
+            val logs = daemonDir.walkTopDown().filter { it.isFile && it.extension == "log" }
+                .sortedByDescending { it.lastModified() }.take(1).toList()
+            for (log in logs) {
+                val proc = ProcessBuilder("tail", "-c", "3000000", log.absolutePath)
+                    .redirectErrorStream(true).start()
+                val text = proc.inputStream.readBytes().toString(Charsets.UTF_8)
+                proc.waitFor()
+                val hits = text.lines().filter { it.startsWith("e: ") }.take(40)
+                for (line in hits) {
+                    val b64 = java.util.Base64.getEncoder().encodeToString(line.take(900).toByteArray(Charsets.UTF_8))
+                    println("::error title=CI-KOTLIN64::" + b64)
+                }
+                println("::error title=CI-DIAG::kotlin lines=" + hits.size)
+            }
+        } catch (e: Exception) {
+            println("::error title=CI-DIAG::scan failed " + esc(e.toString()))
+        }
+    }
+}
