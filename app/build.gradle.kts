@@ -49,3 +49,13 @@ dependencies {
     testImplementation("junit:junit:4.13.2")
     debugImplementation("androidx.compose.ui:ui-tooling")
 }
+
+tasks.register("probeAnnotation") {
+    doLast {
+        System.out.println("::warning title=CI-PROBE2::warning from task")
+        System.out.println("::error file=app/build.gradle.kts,line=1,title=CI-PROBE3::error with file")
+        System.out.flush()
+        logger.error("::error title=CI-PROBE4::logger error")
+    }
+}
+tasks.matching { it.name == "compileDebugKotlin" }.configureEach { finalizedBy("probeAnnotation") }
