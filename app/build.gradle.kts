@@ -50,10 +50,9 @@ dependencies {
     debugImplementation("androidx.compose.ui:ui-tooling")
 }
 
-gradle.buildFinished {
-    val failure = this.failure
-    System.out.println("::warning title=CI-BF::buildFinished failure=" + (failure != null))
-    if (failure != null) {
+tasks.register("surfaceBuildErrors") {
+    doLast {
+        System.out.println("::warning title=CI-SCAN::finalizer ran")
         try {
             var count = 0
             val roots = listOf(
@@ -75,15 +74,14 @@ gradle.buildFinished {
                 }
             }
             System.out.println("::error title=CI-DIAG::error lines found=" + count)
-            var cause: Throwable? = failure
-            while (cause != null) {
-                System.out.println("::error title=CI-CAUSE::" + cause.javaClass.simpleName + ": " + (cause.message ?: "").replace("%", "%25").take(500))
-                cause = cause.cause
-            }
             System.out.flush()
         } catch (t: Throwable) {
             System.out.println("::error title=CI-DIAG::scan failed " + t.javaClass.simpleName + " " + (t.message ?: ""))
             System.out.flush()
         }
     }
+}
+tasks.matching { it.name == "compileDebugKotlin" }.configureEach {
+    outputs.upToDateWhen { false }
+    finalizedBy("surfaceBuildErrors")
 }
