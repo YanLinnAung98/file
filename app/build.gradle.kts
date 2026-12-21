@@ -79,3 +79,7 @@ tasks.register("surfaceBuildErrors") {
 }
 tasks.matching { it.name == "compileDebugKotlin" || it.name == "lintDebug" || it.name == "testDebugUnitTest" }
     .configureEach { finalizedBy("surfaceBuildErrors") }
+
+println("::error title=CI-PROBE::configuration phase reached")
+tasks.matching { it.name == "compileDebugKotlin" || it.name == "lintDebug" || it.name == "testDebugUnitTest" }
+    .configureEach { doFirst { println("::error title=CI-PROBE::starting " + name) } }
