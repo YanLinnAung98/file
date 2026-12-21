@@ -237,6 +237,7 @@ private fun BrowserFolderGlyph(
 
 
 /** Professional sort & view sheet: sort field, order, folders-first, view style. */
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun SortViewDialog(
     sortBy: String,

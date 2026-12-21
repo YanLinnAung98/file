@@ -638,7 +638,7 @@ internal fun ConverterCenter(modifier: Modifier = Modifier, initialCategory: Str
     val style = converterCategories.first { it.name == selectedCategory }
     // Readable accent for text/icons in the current app theme.
     val accentText = if (MaterialTheme.colorScheme.background.luminance() < 0.5f) {
-        accentText
+        style.accentLight
     } else {
         style.accent
     }
@@ -1588,13 +1588,14 @@ internal fun ConverterCenter(modifier: Modifier = Modifier, initialCategory: Str
 
             // 2. Dashed glass add-file drop zone (multi-select batch)
             val dropShape = RoundedCornerShape(16.dp)
+            val dashedBorderMuted = CcTextMuted.copy(alpha = 0.7f)
             Row(
                 Modifier.fillMaxWidth()
                     .clip(dropShape)
                     .background(CcGlass.copy(alpha = 0.45f))
                     .drawBehind {
                         drawRoundRect(
-                            color = if (currentUris.isEmpty()) CcTextMuted.copy(alpha = 0.7f)
+                            color = if (currentUris.isEmpty()) dashedBorderMuted
                                 else style.accent.copy(alpha = 0.8f),
                             style = Stroke(
                                 width = 1.5.dp.toPx(),

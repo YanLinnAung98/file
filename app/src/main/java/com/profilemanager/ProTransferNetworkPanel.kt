@@ -40,6 +40,7 @@ private fun formatTransferBytes(bytes: Long): String {
     return String.format(java.util.Locale.getDefault(), "%.1f %s", value, units[index])
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ProTransferNetworkPanel() {
     val context = LocalContext.current

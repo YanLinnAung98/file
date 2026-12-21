@@ -42,6 +42,7 @@ private val appAccentOptions = linkedMapOf(
 
 internal fun appAccentColor(name: String): Color = appAccentOptions[name] ?: appAccentOptions.getValue("Ocean Blue")
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun AppSettingsScreen(
     modifier: Modifier = Modifier,
@@ -302,6 +303,7 @@ private fun CopyModeRow(
  * RecycleBin.autoCleanup() checks on app start and bin open. Default OFF —
  * nothing is ever auto-deleted unless the user explicitly picks a period.
  */
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun RecycleBinSettingsSection() {
     val context = LocalContext.current

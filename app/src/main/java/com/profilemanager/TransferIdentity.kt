@@ -88,9 +88,9 @@ object TransferIdentityStore {
         require(json.getString("deviceId")==actual.take(12)){"Device ID does not match fingerprint"}
         // The key must actually decode as an EC public key, not just hash
         // to the claimed fingerprint.
-        val decoded=runCatching{java.security.KeyFactory.getInstance("EC")
+        val decodedKey=runCatching{java.security.KeyFactory.getInstance("EC")
             .generatePublic(java.security.spec.X509EncodedKeySpec(keyBytes))}.getOrNull()
-        require(decoded!=null && decoded.algorithm=="EC"){"Invalid EC public key"}
+        require(decodedKey!=null && decodedKey.algorithm=="EC"){"Invalid EC public key"}
         return TrustedTransferDevice(json.getString("deviceId"),json.getString("name").take(32),key,actual,System.currentTimeMillis())
     }
     fun trusted(context:Context):List<TrustedTransferDevice> {
