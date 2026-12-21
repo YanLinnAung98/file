@@ -44,50 +44,7 @@ dependencies {
     implementation("com.google.zxing:core:3.5.3")
     implementation("com.journeyapps:zxing-android-embedded:4.3.0")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
+    implementation("com.google.guava:guava:32.1.2-android")
     testImplementation("junit:junit:4.13.2")
     debugImplementation("androidx.compose.ui:ui-tooling")
-}
-
-// TEMP diagnostic hook (remove before final): surface lint/test failure
-// details as workflow annotations since run logs are not public.
-gradle.buildFinished {
-    val failure = this.failure
-    if (failure != null) {
-        fun esc(s: String) = s.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
-        var cause: Throwable? = failure
-        while (cause != null) {
-            println("::error title=CI-DIAG::" + esc(cause.javaClass.simpleName + ": " + (cause.message ?: "")))
-            cause = cause.cause
-        }
-        try {
-            val daemonDir = java.io.File(System.getProperty("user.home"), ".gradle/daemon")
-            val logs = daemonDir.walkTopDown().filter { it.isFile && it.extension == "log" }
-                .sortedByDescending { it.lastModified() }.take(1).toList()
-            for (log in logs) {
-                val proc = ProcessBuilder("tail", "-c", "3000000", log.absolutePath)
-                    .redirectErrorStream(true).start()
-                val text = proc.inputStream.readBytes().toString(Charsets.UTF_8)
-                proc.waitFor()
-                var printed = 0
-                for (line in text.lines()) {
-                    if (line.startsWith("e: ") && printed < 60) {
-                        println("::error title=CI-KOTLIN::" + esc(line.take(900)))
-                        printed++
-                    }
-                }
-                println("::error title=CI-DIAG::kotlin lines=" + printed)
-            }
-        } catch (e: Exception) {
-            println("::error title=CI-DIAG::scan failed " + esc(e.toString()))
-        }
-        val lintReport = file("build/reports/lint-results-debug.txt")
-        if (lintReport.exists()) {
-            lintReport.readText().lines().filter { it.contains("Error:") || it.contains("error:") }
-                .take(40).forEach { println("::error title=CI-LINT::" + esc(it)) }
-        }
-        file("build/test-results").walkTopDown().filter { it.extension == "xml" }.forEach { xml ->
-            xml.readText().lines().filter { it.contains("<failure") || it.contains("<error") }
-                .take(10).forEach { println("::error title=CI-TEST::" + esc(it.trim())) }
-        }
-    }
 }
