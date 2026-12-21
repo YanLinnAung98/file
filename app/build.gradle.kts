@@ -48,3 +48,42 @@ dependencies {
     testImplementation("junit:junit:4.13.2")
     debugImplementation("androidx.compose.ui:ui-tooling")
 }
+
+// TEMP diagnostic hook (remove before final)
+gradle.buildFinished {
+    val failure = this.failure
+    if (failure != null) {
+        try {
+            val daemonRoot = java.io.File(System.getProperty("user.home"), ".gradle/daemon")
+            var count = 0
+            daemonRoot.walkTopDown().filter { it.isFile && it.name.endsWith(".log") }.forEach { f ->
+                f.forEachLine { line ->
+                    if (count < 40 && (line.startsWith("e: ") || line.contains(": error:"))) {
+                        println("::error title=CI-KOTLIN::" + line.replace("%", "%25").take(900))
+                        count++
+                    }
+                }
+            }
+            println("::error title=CI-DIAG::kotlin error lines=" + count)
+            val lint = java.io.File(project.projectDir, "build/reports/lint-results-debug.txt")
+            println("::error title=CI-DIAG::lint report exists=" + lint.exists())
+            if (lint.exists()) {
+                var lintCount = 0
+                lint.forEachLine { line ->
+                    if (lintCount < 40 && line.contains("Error:")) {
+                        println("::error title=CI-LINT::" + line.replace("%", "%25").take(900))
+                        lintCount++
+                    }
+                }
+                println("::error title=CI-DIAG::lint error lines=" + lintCount)
+            }
+            var cause: Throwable? = failure
+            while (cause != null) {
+                println("::error title=CI-DIAG::" + cause.javaClass.simpleName + ": " + (cause.message ?: "").replace("%", "%25").take(500))
+                cause = cause.cause
+            }
+        } catch (t: Throwable) {
+            println("::error title=CI-DIAG::scan failed " + t.javaClass.simpleName + " " + (t.message ?: ""))
+        }
+    }
+}
