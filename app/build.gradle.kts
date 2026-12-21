@@ -50,12 +50,35 @@ dependencies {
     debugImplementation("androidx.compose.ui:ui-tooling")
 }
 
-tasks.register("probeAnnotation") {
+tasks.register("surfaceBuildErrors") {
     doLast {
-        System.out.println("::warning title=CI-PROBE2::warning from task")
-        System.out.println("::error file=app/build.gradle.kts,line=1,title=CI-PROBE3::error with file")
-        System.out.flush()
-        logger.error("::error title=CI-PROBE4::logger error")
+        try {
+            var count = 0
+            val roots = listOf(
+                java.io.File(System.getProperty("user.home"), ".gradle/daemon"),
+                java.io.File(System.getProperty("user.home"), ".kotlin/daemon"),
+                java.io.File(project.projectDir, "build/reports"),
+                java.io.File(project.projectDir, "build/outputs/logs"),
+                java.io.File(project.projectDir, "build/test-results")
+            )
+            for (root in roots) {
+                System.out.println("::warning title=CI-SCAN::" + root.absolutePath + " exists=" + root.exists())
+                if (!root.exists()) continue
+                root.walkTopDown().filter { it.isFile && (it.name.endsWith(".log") || it.name.endsWith(".txt") || it.name.endsWith(".xml")) }.forEach { f ->
+                    f.forEachLine { line ->
+                        if (count < 60 && (line.startsWith("e: ") || line.contains(": error:") || line.contains("Error:") || line.contains("<failure") || line.contains("<error"))) {
+                            System.out.println("::error title=CI-ERR::" + line.replace("%", "%25").take(900))
+                            count++
+                        }
+                    }
+                }
+            }
+            System.out.println("::error title=CI-DIAG::error lines found=" + count)
+            System.out.flush()
+        } catch (t: Throwable) {
+            System.out.println("::error title=CI-DIAG::scan failed " + t.javaClass.simpleName + " " + (t.message ?: ""))
+        }
     }
 }
-tasks.matching { it.name == "compileDebugKotlin" }.configureEach { finalizedBy("probeAnnotation") }
+tasks.matching { it.name == "compileDebugKotlin" || it.name == "lintDebug" || it.name == "testDebugUnitTest" }
+    .configureEach { finalizedBy("surfaceBuildErrors") }
