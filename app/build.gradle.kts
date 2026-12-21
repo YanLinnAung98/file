@@ -50,10 +50,42 @@ dependencies {
     debugImplementation("androidx.compose.ui:ui-tooling")
 }
 
-listOf("preBuild", "mergeDebugResources", "processDebugResources", "compileDebugKotlin", "lintDebug", "testDebugUnitTest", "mergeDebugAssets").forEach { taskName ->
-    val probeName = "probe_" + taskName
-    tasks.register(probeName) {
-        doLast { System.out.println("::warning title=CI-TASK::finalized " + taskName); System.out.flush() }
+val diagProjectDir = project.projectDir.absolutePath
+val diagHome = System.getProperty("user.home")
+tasks.register("surfaceBuildErrors") {
+    doLast {
+        System.out.println("::warning title=CI-SCAN::finalizer ran")
+        System.out.flush()
+        try {
+            var count = 0
+            val roots = listOf(
+                java.io.File(diagHome, ".gradle/daemon"),
+                java.io.File(diagHome, ".kotlin/daemon"),
+                java.io.File(diagProjectDir, "build/reports"),
+                java.io.File(diagProjectDir, "build/test-results")
+            )
+            for (root in roots) {
+                System.out.println("::warning title=CI-SCAN::" + root.absolutePath + " exists=" + root.exists())
+                System.out.flush()
+                if (!root.exists()) continue
+                root.walkTopDown().filter { it.isFile && (it.name.endsWith(".log") || it.name.endsWith(".txt") || it.name.endsWith(".xml")) }.forEach { f ->
+                    try {
+                        f.forEachLine { line ->
+                            if (count < 60 && (line.startsWith("e: ") || line.contains(": error:") || line.contains("Error:") || line.contains("<failure") || line.contains("<error"))) {
+                                System.out.println("::error title=CI-ERR::" + line.replace("%", "%25").take(900))
+                                count++
+                            }
+                        }
+                    } catch (ignored: Throwable) {
+                    }
+                }
+            }
+            System.out.println("::error title=CI-DIAG::error lines found=" + count)
+            System.out.flush()
+        } catch (t: Throwable) {
+            System.out.println("::error title=CI-DIAG::scan failed " + t.javaClass.simpleName + " " + (t.message ?: ""))
+            System.out.flush()
+        }
     }
-    tasks.matching { it.name == taskName }.configureEach { finalizedBy(probeName) }
 }
+tasks.matching { it.name == "compileDebugKotlin" }.configureEach { finalizedBy("surfaceBuildErrors") }
