@@ -49,41 +49,33 @@ dependencies {
     debugImplementation("androidx.compose.ui:ui-tooling")
 }
 
-// TEMP diagnostic hook (remove before final)
-gradle.buildFinished {
-    val failure = this.failure
-    if (failure != null) {
+// TEMP diagnostic task (remove before final)
+tasks.register("surfaceBuildErrors") {
+    doLast {
         try {
-            val daemonRoot = java.io.File(System.getProperty("user.home"), ".gradle/daemon")
             var count = 0
-            daemonRoot.walkTopDown().filter { it.isFile && it.name.endsWith(".log") }.forEach { f ->
-                f.forEachLine { line ->
-                    if (count < 40 && (line.startsWith("e: ") || line.contains(": error:"))) {
-                        println("::error title=CI-KOTLIN::" + line.replace("%", "%25").take(900))
-                        count++
+            val roots = listOf(
+                java.io.File(System.getProperty("user.home"), ".gradle/daemon"),
+                java.io.File(System.getProperty("user.home"), ".kotlin/daemon"),
+                java.io.File(project.projectDir, "build/reports"),
+                java.io.File(project.projectDir, "build/outputs/logs")
+            )
+            for (root in roots) {
+                if (!root.exists()) continue
+                root.walkTopDown().filter { it.isFile && (it.name.endsWith(".log") || it.name.endsWith(".txt")) }.forEach { f ->
+                    f.forEachLine { line ->
+                        if (count < 60 && (line.startsWith("e: ") || line.contains(": error:") || line.contains("Error:"))) {
+                            println("::error title=CI-ERR::" + line.replace("%", "%25").take(900))
+                            count++
+                        }
                     }
                 }
             }
-            println("::error title=CI-DIAG::kotlin error lines=" + count)
-            val lint = java.io.File(project.projectDir, "build/reports/lint-results-debug.txt")
-            println("::error title=CI-DIAG::lint report exists=" + lint.exists())
-            if (lint.exists()) {
-                var lintCount = 0
-                lint.forEachLine { line ->
-                    if (lintCount < 40 && line.contains("Error:")) {
-                        println("::error title=CI-LINT::" + line.replace("%", "%25").take(900))
-                        lintCount++
-                    }
-                }
-                println("::error title=CI-DIAG::lint error lines=" + lintCount)
-            }
-            var cause: Throwable? = failure
-            while (cause != null) {
-                println("::error title=CI-DIAG::" + cause.javaClass.simpleName + ": " + (cause.message ?: "").replace("%", "%25").take(500))
-                cause = cause.cause
-            }
+            println("::error title=CI-DIAG::error lines found=" + count)
         } catch (t: Throwable) {
             println("::error title=CI-DIAG::scan failed " + t.javaClass.simpleName + " " + (t.message ?: ""))
         }
     }
 }
+tasks.matching { it.name == "compileDebugKotlin" || it.name == "lintDebug" || it.name == "testDebugUnitTest" }
+    .configureEach { finalizedBy("surfaceBuildErrors") }
