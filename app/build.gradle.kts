@@ -50,15 +50,16 @@ dependencies {
     debugImplementation("androidx.compose.ui:ui-tooling")
 }
 
-tasks.register("surfaceBuildErrors") {
-    doLast {
+gradle.buildFinished {
+    val failure = this.failure
+    System.out.println("::warning title=CI-BF::buildFinished failure=" + (failure != null))
+    if (failure != null) {
         try {
             var count = 0
             val roots = listOf(
                 java.io.File(System.getProperty("user.home"), ".gradle/daemon"),
                 java.io.File(System.getProperty("user.home"), ".kotlin/daemon"),
                 java.io.File(project.projectDir, "build/reports"),
-                java.io.File(project.projectDir, "build/outputs/logs"),
                 java.io.File(project.projectDir, "build/test-results")
             )
             for (root in roots) {
@@ -74,11 +75,15 @@ tasks.register("surfaceBuildErrors") {
                 }
             }
             System.out.println("::error title=CI-DIAG::error lines found=" + count)
+            var cause: Throwable? = failure
+            while (cause != null) {
+                System.out.println("::error title=CI-CAUSE::" + cause.javaClass.simpleName + ": " + (cause.message ?: "").replace("%", "%25").take(500))
+                cause = cause.cause
+            }
             System.out.flush()
         } catch (t: Throwable) {
             System.out.println("::error title=CI-DIAG::scan failed " + t.javaClass.simpleName + " " + (t.message ?: ""))
+            System.out.flush()
         }
     }
 }
-tasks.matching { it.name == "compileDebugKotlin" }
-    .configureEach { finalizedBy("surfaceBuildErrors") }
