@@ -19,7 +19,6 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
     kotlinOptions { jvmTarget = "17" }
-    lint { abortOnError = false }
 }
 
 dependencies {
@@ -49,38 +48,3 @@ dependencies {
     testImplementation("junit:junit:4.13.2")
     debugImplementation("androidx.compose.ui:ui-tooling")
 }
-
-tasks.register("probeAnnotation") {
-    doLast {
-        System.out.println("::warning title=CI-PROBE2::warning from task")
-        System.out.println("::error file=app/build.gradle.kts,line=1,title=CI-PROBE3::error with file")
-        System.out.flush()
-        logger.error("::error title=CI-PROBE4::logger error")
-        val summaryPath = System.getenv("GITHUB_STEP_SUMMARY")
-        val out = StringBuilder()
-        out.appendLine("## CI diagnostic")
-        val daemonDir = java.io.File(System.getProperty("user.home"), ".gradle/daemon")
-        out.appendLine("daemon exists=" + daemonDir.exists())
-        val versions = daemonDir.listFiles()
-        if (versions != null) {
-            for (version in versions) {
-                val logs = version.listFiles()
-                if (logs != null) {
-                    for (logFile in logs) {
-                        if (logFile.name.endsWith(".log")) {
-                            out.appendLine("log " + logFile.absolutePath + " size=" + logFile.length())
-                            logFile.readLines().filter { it.startsWith("e: ") }.take(20).forEach { line ->
-                                out.appendLine("ERROR: " + line.take(900))
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        out.appendLine("scan done")
-        if (summaryPath != null) {
-            java.io.File(summaryPath).appendText(out.toString())
-        }
-    }
-}
-tasks.matching { it.name == "compileDebugKotlin" }.configureEach { finalizedBy("probeAnnotation") }

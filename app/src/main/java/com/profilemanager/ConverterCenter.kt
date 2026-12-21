@@ -48,7 +48,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AudioFile
-import androidx.compose.material.icons.filled.Build
+import androidx.compose.material.icons.filled.Build as BuildIcon
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Compress
 import androidx.compose.material.icons.filled.Crop
@@ -151,7 +151,7 @@ private val converterCategories = listOf(
         Color(0xFF047857), Color(0xFF0F766E), Color(0xFF6EE7B7)),
     ConverterCategoryStyle("Docs", "စာရွက်", Icons.Default.Description,
         Color(0xFFB45309), Color(0xFFC2410C), Color(0xFFFCD34D)),
-    ConverterCategoryStyle("Tools", "ကိရိယာ", Icons.Default.Build,
+    ConverterCategoryStyle("Tools", "ကိရိယာ", Icons.Default.BuildIcon,
         Color(0xFFE11D48), Color(0xFFDB2777), Color(0xFFFDA4AF))
 )
 
