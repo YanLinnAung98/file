@@ -50,12 +50,11 @@ dependencies {
     debugImplementation("androidx.compose.ui:ui-tooling")
 }
 
-val diagHome = System.getProperty("user.home")
-tasks.register("probe_scan") {
+tasks.register("probeAnnotation") {
     doLast {
-        System.out.println("::warning title=CI-SCAN::finalizer ran home=" + diagHome)
+        System.out.println("::warning title=CI-SCAN::finalizer ran")
         System.out.flush()
-        val daemonDir = java.io.File(diagHome, ".gradle/daemon")
+        val daemonDir = java.io.File(System.getProperty("user.home"), ".gradle/daemon")
         System.out.println("::warning title=CI-SCAN::daemon exists=" + daemonDir.exists())
         System.out.flush()
         val versions = daemonDir.listFiles()
@@ -81,4 +80,4 @@ tasks.register("probe_scan") {
         System.out.flush()
     }
 }
-tasks.matching { it.name == "compileDebugKotlin" }.configureEach { finalizedBy("probe_scan") }
+tasks.matching { it.name == "compileDebugKotlin" }.configureEach { finalizedBy("probeAnnotation") }
