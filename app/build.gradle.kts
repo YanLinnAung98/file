@@ -57,16 +57,10 @@ dependencies {
     debugImplementation("androidx.compose.ui:ui-tooling")
 }
 
-// TEMP diagnostic hook (remove before final).
-gradle.buildFinished {
-    val failure = this.failure
-    if (failure != null) {
+// TEMP diagnostic task (remove before final).
+tasks.register("ciDiag") {
+    doLast {
         fun esc(s: String) = s.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
-        var cause: Throwable? = failure
-        while (cause != null) {
-            println("::error title=CI-DIAG::" + esc(cause.javaClass.simpleName + ": " + (cause.message ?: "")))
-            cause = cause.cause
-        }
         try {
             val daemonDir = java.io.File(System.getProperty("user.home"), ".gradle/daemon")
             val logs = daemonDir.walkTopDown().filter { it.isFile && it.extension == "log" }
@@ -91,4 +85,7 @@ gradle.buildFinished {
             println("::error title=CI-DIAG::scan failed " + esc(e.toString()))
         }
     }
+}
+tasks.configureEach {
+    if (name == "compileDebugKotlin") finalizedBy("ciDiag")
 }
