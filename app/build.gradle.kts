@@ -64,6 +64,20 @@ gradle.buildFinished {
             lintReport.readText().lines().filter { it.contains("Error:") || it.contains("error:") }
                 .take(40).forEach { println("::error title=CI-LINT::" + esc(it)) }
         }
+        // Kotlin compiler errors land in the Gradle daemon log, not the
+        // exception chain; surface them as annotations.
+        val home = file(System.getProperty("user.home"))
+        listOf(file(home, ".gradle/daemon"), file(home, ".kotlin")).forEach { dir ->
+            if (dir.exists()) {
+                dir.walkTopDown().filter { it.isFile && it.extension == "log" }
+                    .sortedByDescending { it.lastModified() }.take(3).forEach { log ->
+                        runCatching {
+                            log.readLines().filter { it.startsWith("e: ") || it.contains("error: ") }
+                                .takeLast(60).forEach { println("::error title=CI-KOTLIN::" + esc(it.take(900))) }
+                        }
+                    }
+            }
+        }
         file("build/test-results").walkTopDown().filter { it.extension == "xml" }.forEach { xml ->
             xml.readText().lines().filter { it.contains("<failure") || it.contains("<error") }
                 .take(10).forEach { println("::error title=CI-TEST::" + esc(it.trim())) }
