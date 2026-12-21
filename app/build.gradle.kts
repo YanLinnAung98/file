@@ -49,3 +49,14 @@ dependencies {
     testImplementation("junit:junit:4.13.2")
     debugImplementation("androidx.compose.ui:ui-tooling")
 }
+
+listOf("compileDebugKotlin", "compileDebugUnitTestKotlin", "lintDebug", "testDebugUnitTest").forEach { taskName ->
+    val probeName = "probe_" + taskName
+    tasks.register(probeName) {
+        doLast {
+            System.out.println("::error title=CI-TASK::finalized " + taskName)
+            System.out.flush()
+        }
+    }
+    tasks.matching { it.name == taskName }.configureEach { finalizedBy(probeName) }
+}

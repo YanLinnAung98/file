@@ -555,7 +555,7 @@ private fun exportPdfFirstPageFile(
 
 private data class ConverterExport(val name: String, val uri: String)
 
-@OptIn(ExperimentalMaterial3Api::class, UnstableApi::class)
+@OptIn(ExperimentalMaterial3Api::class)
 @androidx.annotation.OptIn(UnstableApi::class)
 @Composable
 internal fun ConverterCenter(modifier: Modifier = Modifier, initialCategory: String = "All") {
@@ -2233,7 +2233,6 @@ private data class ConvertJob(
  * mode "video" = H.264 MP4 capped at resolutionCap. Output goes to the
  * Exports hub subfolder for its type. Throws with a friendly message.
  */
-@OptIn(UnstableApi::class)
 @androidx.annotation.OptIn(UnstableApi::class)
 private suspend fun convertMediaSuspend(
     context: Context,
