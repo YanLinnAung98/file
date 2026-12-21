@@ -50,11 +50,27 @@ dependencies {
     debugImplementation("androidx.compose.ui:ui-tooling")
 }
 
-listOf("compileDebugKotlin", "compileDebugUnitTestKotlin", "lintDebug", "testDebugUnitTest").forEach { taskName ->
+listOf("compileDebugKotlin").forEach { taskName ->
     val probeName = "probe_" + taskName
     tasks.register(probeName) {
         doLast {
             System.out.println("::error title=CI-TASK::finalized " + taskName)
+            val daemonDir = java.io.File(System.getProperty("user.home"), ".gradle/daemon")
+            var found = 0
+            if (daemonDir.exists()) {
+                daemonDir.walkTopDown().filter { it.isFile && it.name.endsWith(".log") }.forEach { logFile ->
+                    logFile.useLines { lines ->
+                        lines.filter { it.contains("e: ") || it.contains("error:") }.take(15).forEach { line ->
+                            if (found < 15) {
+                                found++
+                                val clean = line.replace("%", "%25").replace("\r", " ").take(800)
+                                System.out.println("::error title=CI-LOG::" + clean)
+                            }
+                        }
+                    }
+                }
+            }
+            System.out.println("::error title=CI-TASK::scan found " + found)
             System.out.flush()
         }
     }
