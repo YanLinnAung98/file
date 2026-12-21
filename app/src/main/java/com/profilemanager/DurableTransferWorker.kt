@@ -136,8 +136,33 @@ class DurableTransferWorker(
                 }
                 if (isProtectedDocumentUri(destination.uri)) throw SecurityException("Android/data and Android/obb are restricted destinations.")
             }
-            if (TransferQueue.get(applicationContext, jobId)?.state == "Cancelled") {
-                return@withContext Result.success()
+            when (TransferQueue.get(applicationContext, jobId)?.state) {
+                "Cancelled" -> return@withContext Result.success()
+                "Paused" -> {
+                    CopyReports.postPausedNotification(applicationContext, job)
+                    return@withContext Result.success()
+                }
+            }
+            // Replace-backup recovery: a previous attempt may have parked
+            // the old file under the backup name and died before/after
+            // moving the new file in. If the final name is missing, the
+            // backup is the only copy — restore its name. If the final
+            // file verifies against the source, the backup is redundant
+            // and is deleted. If neither holds, keep BOTH and refuse to
+            // proceed rather than destroy the only good copy.
+            val backupNameEarly = ".profilemanager-backup-${job.id}.part"
+            destination.findFile(backupNameEarly)?.let { backup ->
+                val finalNow = destination.findFile(job.fileName)
+                when {
+                    finalNow == null -> {
+                        if (!backup.renameTo(job.fileName)) {
+                            throw IllegalStateException("A previous replace was interrupted and the original file could not be restored from its backup name; nothing was deleted")
+                        }
+                    }
+                    filesMatch(applicationContext, source, finalNow.uri, job.size) ->
+                        runCatching { backup.delete() }
+                    else -> throw IllegalStateException("A previous replace was interrupted; both the destination file and its backup were kept safe — check the destination folder")
+                }
             }
             val existingFinal = destination.findFile(job.fileName)
             if (recoveringVerifiedDestination) {
@@ -201,17 +226,23 @@ class DurableTransferWorker(
             // storage". Unknown capacity (some SAF providers) skips the
             // guess; the write itself then fails safely via the .part file.
             val destinationVolumeKey = ExternalVolumes.volumeKeyOfUri(destinationUri)
+            // Unknown destination volume: skip the free-space guess
+            // entirely (never measure internal storage for a stick copy);
+            // the .part write then fails safely if truly full.
             val available: Long? = when {
-                destinationVolumeKey == null || destinationVolumeKey.equals("primary", true) ->
+                destinationVolumeKey == null -> null
+                destinationVolumeKey.equals("primary", true) ->
                     runCatching { StatFs(android.os.Environment.getDataDirectory().absolutePath).availableBytes }.getOrNull()
                 else -> runCatching {
                     val mount = File("/storage/$destinationVolumeKey")
                     if (mount.isDirectory) StatFs(mount.absolutePath).availableBytes else null
                 }.getOrNull()
             }
-            val reserve = 128L * 1024L * 1024L
+            // Reserve scales with file size so a small file is not refused
+            // on a nearly-full stick it would easily fit on.
+            val reserve = scaledReserveBytes(job.size)
             val requiredWithReserve = if (job.size > Long.MAX_VALUE - reserve) Long.MAX_VALUE else job.size + reserve
-            if (available != null && job.size > 0L && (available <= reserve || job.size > available - reserve)) {
+            if (available != null && job.size > 0L && job.size > available - reserve) {
                 if (!TransferQueue.saveUnlessCancelled(applicationContext, job.copy(state = "Failed", message = "Not enough space on the destination drive. Need about ${formatBytes(requiredWithReserve)}; available ${formatBytes(available)}. Source file was not touched."), id.toString())) {
                     throw IllegalStateException("Could not persist insufficient-storage state")
                 }
@@ -227,10 +258,17 @@ class DurableTransferWorker(
             val temp = destination.createFile("application/octet-stream", tempName)
                 ?: throw IllegalStateException("Cannot create temporary destination file")
             val verifiedCopy = effectiveVerifiedCopy(job)
-            // Fast mode skips the source digest entirely (no hashing cost);
-            // verified mode and every move hash while copying (single pass).
-            val sourceDigest = if (verifiedCopy) MessageDigest.getInstance("SHA-256") else null
+            // Digest is always taken while copying (single pass): fast mode
+            // normally skips the read-back, but if the provider cannot
+            // report the destination length, the digest lets us verify by
+            // read-back instead of trusting an unknown size.
+            val sourceDigest = MessageDigest.getInstance("SHA-256")
             var bytesCopied = 0L
+            var fastFallbackVerified = false
+            // Set the moment the temp file is renamed to the final name.
+            // After that, temp points AT the finished file and must never
+            // be deleted by an error/pause/cancel handler.
+            var finalized = false
             val tracker = CopyProgressTracker(job.size)
             try {
                 val input = openSourceStream(applicationContext, source)
@@ -248,7 +286,7 @@ class DurableTransferWorker(
                             val count = src.read(buffer)
                             if (count < 0) break
                             dst.write(buffer, 0, count)
-                            sourceDigest?.update(buffer, 0, count)
+                            sourceDigest.update(buffer, 0, count)
                             bytesCopied += count
                             tracker.poll(bytesCopied)?.let { (percent, speedEta) ->
                                 val label = "Copying ${job.fileName}: $percent%" +
@@ -297,28 +335,62 @@ class DurableTransferWorker(
                             }
                         }
                     }
-                    val expectedDigest = sourceDigest?.digest()
-                    if (verifiedBytes != bytesCopied || expectedDigest == null ||
+                    val expectedDigest = sourceDigest.digest()
+                    if (verifiedBytes != bytesCopied ||
                         !MessageDigest.isEqual(expectedDigest, destinationDigest.digest())) {
                         throw IllegalStateException("SHA-256 verification failed")
                     }
                 } else {
-                    // Fast mode: size check only, no destination re-read.
-                    // bytesCopied was already checked against job.size above
-                    // (when the size is known); a provider length() here can
-                    // legitimately report 0/unknown, so it is not trusted.
+                    // Fast mode: destination length check. If the provider
+                    // reports a length it must match exactly; if it cannot
+                    // (0/unknown for a non-empty copy) we do NOT trust the
+                    // stream count alone — read back and hash-verify.
                     if (job.size > 0L && bytesCopied != job.size) {
                         throw IllegalStateException("Fast copy size check failed")
                     }
-                }
-                if (TransferQueue.get(applicationContext, jobId)?.state == "Cancelled") throw JobCancelledException()
-                if (!TransferQueue.markFinalizing(applicationContext, jobId, id.toString(),
-                        if (verifiedCopy) "Verified; finalizing file" else "Size checked (fast copy); finalizing file")) {
-                    val latest = TransferQueue.get(applicationContext, jobId)
-                    if (latest?.state == "Cancelled" || latest?.workerId != id.toString() || latest?.state != "Running") {
-                        throw JobCancelledException()
+                    val destinationLength = runCatching { temp.length() }.getOrDefault(-1L)
+                    when {
+                        destinationLength == bytesCopied -> Unit
+                        destinationLength > 0L ->
+                            throw IllegalStateException("Fast copy size check failed: destination length mismatch")
+                        bytesCopied == 0L -> Unit
+                        else -> {
+                            val readBack = MessageDigest.getInstance("SHA-256")
+                            var readBytes = 0L
+                            val stream = applicationContext.contentResolver
+                                .openInputStream(temp.uri)
+                                ?: throw IllegalStateException("Cannot verify copied file: destination length unknown and read-back unavailable")
+                            BufferedInputStream(stream, COPY_BUFFER_BYTES).use { input ->
+                                val buffer = ByteArray(COPY_BUFFER_BYTES)
+                                while (true) {
+                                    if (isStopped) throw CancellationException("Worker stopped")
+                                    val count = input.read(buffer)
+                                    if (count < 0) break
+                                    readBack.update(buffer, 0, count)
+                                    readBytes += count
+                                }
+                            }
+                            if (readBytes != bytesCopied ||
+                                !MessageDigest.isEqual(sourceDigest.digest(), readBack.digest())) {
+                                throw IllegalStateException("SHA-256 verification failed")
+                            }
+                            fastFallbackVerified = true
+                        }
                     }
-                    throw IllegalStateException("Could not persist finalizing state")
+                }
+                // Pause/cancel exactly at the finalize boundary must be
+                // honoured as pause/cancel (with paused notification), not
+                // silently converted into a cancel or a completed copy.
+                checkControlState(jobId)
+                if (!TransferQueue.markFinalizing(applicationContext, jobId, id.toString(),
+                        if (verifiedCopy || fastFallbackVerified) "Verified; finalizing file" else "Size checked (fast copy); finalizing file")) {
+                    val latest = TransferQueue.get(applicationContext, jobId)
+                    when {
+                        latest?.state == "Paused" -> throw JobPausedException()
+                        latest?.state == "Cancelled" || latest?.workerId != id.toString() || latest?.state != "Running" ->
+                            throw JobCancelledException()
+                        else -> throw IllegalStateException("Could not persist finalizing state")
+                    }
                 }
                 val appearedFinal = destination.findFile(job.fileName)
                 if (appearedFinal != null && !replaceExisting) {
@@ -329,25 +401,46 @@ class DurableTransferWorker(
                     // backup name, move the new file in, then delete the
                     // backup; any failure restores the old file's name.
                     val backupName = ".profilemanager-backup-${job.id}.part"
-                    destination.findFile(backupName)?.delete()
+                    // A pre-existing backup was already reconciled above;
+                    // if one reappeared, never delete it blindly.
+                    if (destination.findFile(backupName) != null) {
+                        throw IllegalStateException("A backup from an interrupted replace exists; both files were kept safe")
+                    }
                     if (!appearedFinal.renameTo(backupName)) {
                         throw IllegalStateException("Could not set aside the existing file; it was left untouched")
                     }
                     if (!temp.renameTo(job.fileName)) {
-                        runCatching { destination.findFile(backupName)?.renameTo(job.fileName) }
-                        throw IllegalStateException("Storage provider cannot finalize the temporary file; existing file restored")
+                        // Restore the old file's name and verify before
+                        // reporting; if restore fails the backup stays.
+                        val restored = runCatching {
+                            destination.findFile(backupName)?.renameTo(job.fileName) == true &&
+                                destination.findFile(job.fileName) != null
+                        }.getOrDefault(false)
+                        throw IllegalStateException(
+                            if (restored) "Storage provider cannot finalize the temporary file; existing file restored"
+                            else "Storage provider cannot finalize the temporary file; existing file kept under its backup name in the destination folder")
                     }
-                    runCatching { destination.findFile(backupName)?.delete() }
+                    finalized = true
+                    // Delete the backup only once the new final file is
+                    // confirmed present with the copied length (when the
+                    // provider reports one); otherwise keep it.
+                    val newFinal = destination.findFile(job.fileName)
+                    val newLength = runCatching { newFinal?.length() ?: -1L }.getOrDefault(-1L)
+                    if (newFinal != null && (newLength <= 0L || newLength == bytesCopied)) {
+                        runCatching { destination.findFile(backupName)?.delete() }
+                    }
                 } else if (!temp.renameTo(job.fileName)) {
                     throw IllegalStateException("Storage provider cannot finalize the temporary file")
+                } else {
+                    finalized = true
                 }
                 if (!TransferQueue.saveUnlessCancelled(applicationContext, job.copy(
                         state = "DestinationVerified", progress = 99,
-                        message = if (verifiedCopy) "Destination renamed and SHA-256 verified; finalizing"
-                            else "Destination renamed (fast mode, size checked); finalizing"
+                        message = if (verifiedCopy || fastFallbackVerified) "Destination renamed and SHA-256 verified; finalizing"
+                            else "Destination renamed (fast mode, destination size checked); finalizing"
                     ), id.toString())) throw IllegalStateException("Transfer state changed before finalization")
-                var completionMessage = if (verifiedCopy) "Copied and SHA-256 verified"
-                    else "Copied (fast mode, size checked)"
+                var completionMessage = if (verifiedCopy || fastFallbackVerified) "Copied and SHA-256 verified"
+                    else "Copied (fast mode, destination size checked)"
                 if (job.moveAfterCopy) {
                     // DestinationVerified is persisted before deleting the source, making Cut recovery idempotent.
                     val removed = deleteSourceIfConfirmed(applicationContext, source)
@@ -364,22 +457,24 @@ class DurableTransferWorker(
             } catch (paused: JobPausedException) {
                 // Discard the partial; the Paused state is already persisted
                 // and Resume restarts this file from byte zero. Source and
-                // any existing destination file are untouched.
-                temp.delete()
+                // any existing destination file are untouched. If the file
+                // was already renamed to its final name, temp IS the
+                // finished file and must never be deleted here.
+                if (!finalized) runCatching { temp.delete() }
                 CopyReports.postPausedNotification(applicationContext, job)
                 return@withContext Result.success()
             } catch (cancelled: JobCancelledException) {
-                temp.delete()
+                if (!finalized) runCatching { temp.delete() }
                 // The UI already committed the Cancelled state; never overwrite a newer terminal state here.
                 return@withContext Result.success()
             } catch (cancelled: CancellationException) {
-                temp.delete()
+                if (!finalized) runCatching { temp.delete() }
                 TransferQueue.markInterruptedUnlessCancelled(
                     applicationContext, jobId, "Interrupted by Android; retry will restart this file from the beginning", id.toString()
                 )
                 throw cancelled
             } catch (error: Exception) {
-                temp.delete()
+                if (!finalized) runCatching { temp.delete() }
                 throw error
             }
         } catch (cancelled: CancellationException) {
@@ -388,6 +483,15 @@ class DurableTransferWorker(
             )
             throw cancelled
         } catch (error: Exception) {
+            // Pause/cancel are user control states, never failures: do not
+            // overwrite them with a retry/failed state.
+            when (TransferQueue.get(applicationContext, jobId)?.state) {
+                "Paused" -> {
+                    CopyReports.postPausedNotification(applicationContext, job)
+                    return@withContext Result.success()
+                }
+                "Cancelled" -> return@withContext Result.success()
+            }
             // Unplug mid-copy surfaces as assorted IO errors. Name it
             // clearly: partial data only ever lived in the hidden .part
             // file (deleted above where reachable), the destination never
@@ -401,7 +505,7 @@ class DurableTransferWorker(
                     "Reconnect the stick, then tap Retry in File Console. • " +
                     "Drive ပြတ်သွားပါသည်။ မပြီးသေးတဲ့ copy ကို ပယ်လိုက်ပြီး မူရင်း file ကို မထိပါ။ Stick ပြန်ထိုးပြီး Retry နှိပ်ပါ။"
             } else rawMessage
-            if (runAttemptCount < 2 && !message.contains("not enough space", true)) {
+            if (runAttemptCount < 2 && !isNonRetryableError(error, message)) {
                 val currentState = TransferQueue.get(applicationContext, jobId)?.state
                 val retryState = when {
                     recoveringVerifiedDestination -> "DestinationVerified"
@@ -468,6 +572,9 @@ class DurableTransferWorker(
             destination = child
         }
         if (!destination.isDirectory || isProtectedAndroidPath(destination)) throw IllegalStateException("Destination folder is unavailable or restricted (drive may have been removed)")
+        // Direct-root writability verified now, not assumed from listing:
+        // a read-only mount must fail clearly before any bytes are copied.
+        if (!destination.canWrite()) throw SecurityException("Destination folder is not writable (read-only drive or permission missing)")
         val finalFile = File(destination, job.fileName)
         if (finalFile.canonicalFile.parentFile != destination || job.fileName.isBlank() || job.fileName == "." ||
             job.fileName == ".." || job.fileName.contains("/") || job.fileName.contains(92.toChar())) {
@@ -482,6 +589,22 @@ class DurableTransferWorker(
             val msg = if (!job.moveAfterCopy) "Copied and SHA-256 verified (recovered)" else if (removed) "Moved successfully; verified destination recovered and source removed" else "Destination verified; source removal could not be confirmed"
             if (!TransferQueue.saveUnlessCancelled(applicationContext, job.copy(state="Completed", progress=100, message=msg), id.toString())) throw IllegalStateException("Could not persist recovered completion")
             return Result.success()
+        }
+        // Replace-backup recovery (same contract as the SAF path): final
+        // missing -> restore backup name; final verifies -> delete backup;
+        // otherwise keep both and refuse.
+        val earlyBackup = File(destination, ".profilemanager-backup-${job.id}.part")
+        if (earlyBackup.exists()) {
+            when {
+                !finalFile.exists() -> {
+                    if (!earlyBackup.renameTo(finalFile) || !finalFile.exists()) {
+                        throw IllegalStateException("A previous replace was interrupted and the original file could not be restored from its backup name; nothing was deleted")
+                    }
+                }
+                finalFile.isFile && filesMatchUris(applicationContext, source, Uri.fromFile(finalFile), job.size) ->
+                    runCatching { earlyBackup.delete() }
+                else -> throw IllegalStateException("A previous replace was interrupted; both the destination file and its backup were kept safe — check the destination folder")
+            }
         }
         val replaceExistingFile = finalFile.isFile && job.conflictPolicy == "replace" &&
             !recoveringVerifiedDestination
@@ -508,8 +631,8 @@ class DurableTransferWorker(
         }
 
         val available = StatFs(destination.absolutePath).availableBytes
-        val reserve = 128L * 1024L * 1024L
-        if (job.size > 0L && (available <= reserve || job.size > available - reserve)) {
+        val reserve = scaledReserveBytes(job.size)
+        if (job.size > 0L && job.size > available - reserve) {
             if (!TransferQueue.saveUnlessCancelled(applicationContext, job.copy(state="Failed", message="Not enough space on the destination drive. Source file was not touched."), id.toString())) throw IllegalStateException("Could not persist insufficient-storage state")
             return Result.success()
         }
@@ -517,8 +640,9 @@ class DurableTransferWorker(
         val temp = File(destination, ".profilemanager-${job.id}-${job.attempt}.part")
         if (temp.exists() && (!temp.isFile || !temp.delete())) throw IllegalStateException("Cannot remove this job's stale partial file")
         val verifiedCopy = effectiveVerifiedCopy(job)
-        val sourceDigest = if (verifiedCopy) MessageDigest.getInstance("SHA-256") else null
+        val sourceDigest = MessageDigest.getInstance("SHA-256")
         var bytesCopied = 0L
+        var finalized = false
         val tracker = CopyProgressTracker(job.size)
         try {
             openSourceStream(applicationContext, source).use { input ->
@@ -531,7 +655,7 @@ class DurableTransferWorker(
                         val n = input.read(buffer)
                         if (n < 0) break
                         output.write(buffer, 0, n)
-                        sourceDigest?.update(buffer, 0, n)
+                        sourceDigest.update(buffer, 0, n)
                         bytesCopied += n
                         tracker.poll(bytesCopied)?.let { (percent, speedEta) ->
                             val label = "Copying ${job.fileName}: $percent%" +
@@ -552,7 +676,7 @@ class DurableTransferWorker(
             }
             if (job.size > 0L && bytesCopied != job.size) throw IllegalStateException("File size changed during transfer")
             if (isStopped) throw CancellationException("Worker stopped")
-            if (TransferQueue.get(applicationContext, job.id)?.state == "Cancelled") throw JobCancelledException()
+            checkControlState(job.id)
             if (verifiedCopy) {
                 val destinationDigest = MessageDigest.getInstance("SHA-256")
                 var verifiedBytes = 0L
@@ -574,18 +698,23 @@ class DurableTransferWorker(
                         }
                     }
                 }
-                val expectedDigest = sourceDigest?.digest()
-                if (verifiedBytes != bytesCopied || expectedDigest == null ||
+                val expectedDigest = sourceDigest.digest()
+                if (verifiedBytes != bytesCopied ||
                     !MessageDigest.isEqual(expectedDigest, destinationDigest.digest())) throw IllegalStateException("SHA-256 verification failed")
             } else if (temp.length() != bytesCopied) {
                 // Fast mode: local temp length is reliable, unlike SAF.
                 throw IllegalStateException("Fast copy size check failed")
             }
+            checkControlState(job.id)
             if (!TransferQueue.markFinalizing(applicationContext, job.id, id.toString(),
                     if (verifiedCopy) "Verified; finalizing file" else "Size checked (fast copy); finalizing file")) {
                 val latest = TransferQueue.get(applicationContext, job.id)
-                if (latest?.state == "Cancelled" || latest?.workerId != id.toString()) throw JobCancelledException()
-                throw IllegalStateException("Could not persist internal transfer finalizing state")
+                when {
+                    latest?.state == "Paused" -> throw JobPausedException()
+                    latest?.state == "Cancelled" || latest?.workerId != id.toString() ->
+                        throw JobCancelledException()
+                    else -> throw IllegalStateException("Could not persist internal transfer finalizing state")
+                }
             }
             if (finalFile.exists() && !replaceExistingFile) throw IllegalStateException("Destination name appeared during copy; refusing to overwrite")
             if (finalFile.exists() && replaceExistingFile) {
@@ -593,17 +722,30 @@ class DurableTransferWorker(
                 // verified .part moves in, backup is deleted; failure
                 // restores the old file.
                 val backup = File(destination, ".profilemanager-backup-${job.id}.part")
-                if (backup.exists()) backup.delete()
+                if (backup.exists()) {
+                    throw IllegalStateException("A backup from an interrupted replace exists; both files were kept safe")
+                }
                 Files.move(finalFile.toPath(), backup.toPath())
                 try {
                     Files.move(temp.toPath(), finalFile.toPath())
                 } catch (moveError: Exception) {
-                    runCatching { Files.move(backup.toPath(), finalFile.toPath()) }
-                    throw IllegalStateException("Could not finalize replacement file; existing file restored", moveError)
+                    val restored = runCatching {
+                        Files.move(backup.toPath(), finalFile.toPath()); finalFile.exists()
+                    }.getOrDefault(false)
+                    throw IllegalStateException(
+                        if (restored) "Could not finalize replacement file; existing file restored"
+                        else "Could not finalize replacement file; existing file kept under its backup name in the destination folder",
+                        moveError)
                 }
-                runCatching { backup.delete() }
+                finalized = true
+                // Backup deleted only after the new final file is verified
+                // present with the copied length.
+                if (finalFile.isFile && finalFile.length() == bytesCopied) {
+                    runCatching { backup.delete() }
+                }
             } else {
                 runCatching { Files.move(temp.toPath(), finalFile.toPath()) }.getOrElse { throw IllegalStateException("Could not finalize destination file without overwriting an existing name", it) }
+                finalized = true
             }
             if (!TransferQueue.saveUnlessCancelled(applicationContext, job.copy(state="DestinationVerified", progress=99, message=if (verifiedCopy) "Destination renamed and SHA-256 verified; finalizing" else "Destination renamed (fast mode, size checked); finalizing"), id.toString())) throw IllegalStateException("Could not persist verified destination state")
             val removed = if (job.moveAfterCopy) deleteSourceUri(applicationContext, source) else false
@@ -615,18 +757,18 @@ class DurableTransferWorker(
             if (!TransferQueue.saveUnlessCancelled(applicationContext, job.copy(state="Completed", progress=100, message=msg), id.toString())) throw IllegalStateException("Could not persist completed transfer state")
             return Result.success()
         } catch (paused: JobPausedException) {
-            temp.delete()
+            if (!finalized) runCatching { temp.delete() }
             CopyReports.postPausedNotification(applicationContext, job)
             return Result.success()
         } catch (cancelled: JobCancelledException) {
-            temp.delete()
+            if (!finalized) runCatching { temp.delete() }
             return Result.success()
         } catch (cancelled: CancellationException) {
-            temp.delete()
+            if (!finalized) runCatching { temp.delete() }
             TransferQueue.markInterruptedUnlessCancelled(applicationContext, job.id, "Interrupted by Android; retry restarts from byte zero", id.toString())
             throw cancelled
         } catch (error: Exception) {
-            temp.delete()
+            if (!finalized) runCatching { temp.delete() }
             throw error
         }
     }
@@ -641,6 +783,9 @@ class DurableTransferWorker(
      */
     private fun effectiveVerifiedCopy(job: TransferJob): Boolean {
         if (job.moveAfterCopy) return true
+        // Unknown source size: a size check would be meaningless, so fast
+        // mode falls back to full SHA-256 verification for this job.
+        if (job.size <= 0L) return true
         val mode = applicationContext
             .getSharedPreferences(SETTINGS_PREFS, Context.MODE_PRIVATE)
             .getString(KEY_COPY_VERIFY_MODE, COPY_MODE_VERIFIED)
@@ -687,9 +832,12 @@ class DurableTransferWorker(
                 )
             )
             .build()
+        // Per-job notification ID (full hash) so concurrent/paused jobs
+        // never overwrite each other's foreground notification.
+        val notificationId = 0x30000000 or (job.id.hashCode() and 0x0FFFFFFF)
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            ForegroundInfo(5100, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
-        } else ForegroundInfo(5100, notification)
+            ForegroundInfo(notificationId, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
+        } else ForegroundInfo(notificationId, notification)
     }
 }
 
@@ -780,6 +928,30 @@ private fun filesMatch(context: Context, source: Uri, destination: Uri, expected
             (expectedSize <= 0L || original.first == expectedSize) &&
             MessageDigest.isEqual(original.second, copied.second)
     }.getOrDefault(false)
+}
+
+/** Free-space reserve scaled to the file: min(128MB, max(8MB, size/10)). */
+private fun scaledReserveBytes(fileSize: Long): Long {
+    if (fileSize <= 0L) return 8L * 1024L * 1024L
+    return minOf(128L * 1024L * 1024L, maxOf(8L * 1024L * 1024L, fileSize / 10L))
+}
+
+/**
+ * Errors retrying cannot fix — fail immediately instead of burning the
+ * automatic-retry budget and delaying the truthful report: permission /
+ * restricted locations, unsafe names, hash mismatch, name conflicts and
+ * insufficient space. Drive-disconnect IO errors stay retryable.
+ */
+private fun isNonRetryableError(error: Exception, message: String): Boolean {
+    if (error is SecurityException) return true
+    val markers = listOf(
+        "not enough space", "restricted", "unsafe", "permission",
+        "sha-256 verification failed", "already exists", "appeared during copy",
+        "refusing to overwrite", "not writable", "invalid destination",
+        "invalid internal destination", "must be phone storage",
+        "kept safe", "backup name"
+    )
+    return markers.any { message.contains(it, ignoreCase = true) }
 }
 
 private fun formatBytes(bytes: Long): String {

@@ -222,16 +222,24 @@ internal fun MediaCenter(uri: android.net.Uri, fileName: String, fileSize: Long,
     var audioPosition by remember(uri) { mutableLongStateOf(0L) }
     var audioDuration by remember(uri) { mutableLongStateOf(0L) }
     var audioSeekInProgress by remember(uri) { mutableStateOf(false) }
-    var fitMode by remember(uri) { mutableIntStateOf(AspectRatioFrameLayout.RESIZE_MODE_FIT) }
-    var rotationDegrees by remember(uri) { mutableIntStateOf(0) }
-    var orientationLocked by remember(uri) { mutableStateOf(false) }
-    var controlsLocked by remember(uri) { mutableStateOf(false) }
+    var currentMediaUri by remember(uri) { mutableStateOf(uri) }
+    var currentQueueIndex by remember(uri) { mutableIntStateOf(0) }
+    var hasPreviousTrack by remember(uri) { mutableStateOf(false) }
+    var hasNextTrack by remember(uri) { mutableStateOf(false) }
+    var topOverflowMenu by remember(uri) { mutableStateOf(false) }
+    // Per-track view state: keyed on the queue index too, so rotation /
+    // fit / locks from one track never leak into the next.
+    var fitMode by remember(uri, currentQueueIndex) { mutableIntStateOf(AspectRatioFrameLayout.RESIZE_MODE_FIT) }
+    var rotationDegrees by remember(uri, currentQueueIndex) { mutableIntStateOf(0) }
+    var orientationLocked by remember(uri, currentQueueIndex) { mutableStateOf(false) }
+    var controlsLocked by remember(uri, currentQueueIndex) { mutableStateOf(false) }
     var playlistMenu by remember(uri) { mutableStateOf(false) }
     var draggingSeek by remember(uri) { mutableStateOf(false) }
     var seekPreviewPosition by remember(uri) { mutableLongStateOf(0L) }
     var seekDragOffset by remember(uri) { mutableFloatStateOf(0f) }
-    var sleepEndsAtMs by remember(uri) { mutableLongStateOf(0L) }
-    var sleepRemainingSeconds by remember(uri) { mutableIntStateOf(0) }
+    var sleepRemainingSeconds by remember(uri) {
+        mutableIntStateOf(((PlaybackService.sleepRemainingMs() + 999L) / 1000L).toInt())
+    }
     var videoControlsVisible by remember(uri) { mutableStateOf(true) }
     var videoPosition by remember(uri) { mutableLongStateOf(0L) }
     var videoDuration by remember(uri) { mutableLongStateOf(0L) }
@@ -240,8 +248,6 @@ internal fun MediaCenter(uri: android.net.Uri, fileName: String, fileSize: Long,
     var videoIsPlaying by remember(uri) { mutableStateOf(false) }
     var videoBuffering by remember(uri) { mutableStateOf(false) }
     var audioBuffered by remember(uri) { mutableLongStateOf(0L) }
-    var currentMediaUri by remember(uri) { mutableStateOf(uri) }
-    var currentQueueIndex by remember(uri) { mutableIntStateOf(0) }
     var seekStartPosition by remember(uri) { mutableLongStateOf(0L) }
     var volumeDragAccum by remember(uri) { mutableFloatStateOf(0f) }
     var lastAudibleVolume by remember(uri) { mutableFloatStateOf(1f) }
@@ -251,6 +257,7 @@ internal fun MediaCenter(uri: android.net.Uri, fileName: String, fileSize: Long,
     var showEqualizer by remember(uri) { mutableStateOf(false) }
     var equalizerData by remember(uri) { mutableStateOf<EqualizerSnapshot?>(null) }
     var externalSubtitleName by remember(uri) { mutableStateOf<String?>(null) }
+    var externalSubtitleTrackUri by remember(uri) { mutableStateOf<android.net.Uri?>(null) }
     var playbackError by remember(uri) { mutableStateOf<String?>(null) }
     var shuffleEnabled by remember(uri) { mutableStateOf(mediaSettings.getBoolean("shuffle_enabled", false)) }
     // REPEAT_MODE_ALL (2) is the max, not REPEAT_MODE_ONE (1): clamping to
@@ -267,7 +274,11 @@ internal fun MediaCenter(uri: android.net.Uri, fileName: String, fileSize: Long,
     }
     fun toggleCurrentFavorite() {
         val target = currentMediaUri.toString()
-        val updated = favoriteUris.toMutableSet()
+        // Merge with what is stored now (the library may have changed it
+        // while this player was open) instead of overwriting from stale state.
+        val stored = context.getSharedPreferences(favoritesPrefsName, Context.MODE_PRIVATE)
+            .getStringSet("favorites", emptySet())?.toSet() ?: emptySet()
+        val updated = stored.toMutableSet()
         if (!updated.add(target)) updated.remove(target)
         favoriteUris = updated
         context.getSharedPreferences(favoritesPrefsName, Context.MODE_PRIVATE)
@@ -328,9 +339,24 @@ internal fun MediaCenter(uri: android.net.Uri, fileName: String, fileSize: Long,
     }
     // After a PlaybackException the player sits in STATE_IDLE; a bare
     // seek+play never recovers. Seek first, then prepare() the new item.
+    // Play after the queue ended: a bare play() is dead in STATE_ENDED,
+    // so restart the current item first.
+    fun togglePlayPause() {
+        val controller = player ?: return
+        when {
+            controller.isPlaying -> controller.pause()
+            controller.playbackState == androidx.media3.common.Player.STATE_ENDED -> {
+                controller.seekTo(controller.currentMediaItemIndex.coerceAtLeast(0), 0L)
+                controller.prepare()
+                controller.play()
+            }
+            else -> controller.play()
+        }
+    }
     fun skipToNextTrack() {
         val controller = player ?: return
         val needsPrepare = controller.playbackState == androidx.media3.common.Player.STATE_IDLE ||
+            controller.playbackState == androidx.media3.common.Player.STATE_ENDED ||
             controller.playerError != null
         controller.seekToNextMediaItem()
         if (needsPrepare) { playbackError = null; controller.prepare() }
@@ -339,6 +365,7 @@ internal fun MediaCenter(uri: android.net.Uri, fileName: String, fileSize: Long,
     fun skipToPreviousTrack() {
         val controller = player ?: return
         val needsPrepare = controller.playbackState == androidx.media3.common.Player.STATE_IDLE ||
+            controller.playbackState == androidx.media3.common.Player.STATE_ENDED ||
             controller.playerError != null
         controller.seekToPreviousMediaItem()
         if (needsPrepare) { playbackError = null; controller.prepare() }
@@ -347,6 +374,7 @@ internal fun MediaCenter(uri: android.net.Uri, fileName: String, fileSize: Long,
     fun selectQueueItem(index: Int) {
         val controller = player ?: return
         val needsPrepare = controller.playbackState == androidx.media3.common.Player.STATE_IDLE ||
+            controller.playbackState == androidx.media3.common.Player.STATE_ENDED ||
             controller.playerError != null
         controller.seekTo(index, 0L)
         if (needsPrepare) { playbackError = null; controller.prepare() }
@@ -369,7 +397,15 @@ internal fun MediaCenter(uri: android.net.Uri, fileName: String, fileSize: Long,
                 "vtt" -> "text/vtt"
                 "ssa", "ass" -> "text/x-ssa"
                 "ttml", "xml" -> "application/ttml+xml"
-                else -> context.contentResolver.getType(subtitleUri) ?: "application/x-subrip"
+                else -> null
+            }
+            if (subtitleMime == null) {
+                android.widget.Toast.makeText(
+                    context,
+                    "စာတန်းထိုးဖိုင် မဟုတ်ပါ • Not a subtitle file (.srt, .vtt, .ass, .ttml)",
+                    android.widget.Toast.LENGTH_LONG
+                ).show()
+                return@rememberLauncherForActivityResult
             }
             val controller = player
             val currentIndex = controller?.currentMediaItemIndex ?: -1
@@ -387,7 +423,29 @@ internal fun MediaCenter(uri: android.net.Uri, fileName: String, fileSize: Long,
                         .build()
                 )
                 externalSubtitleName = DocumentFile.fromSingleUri(context, subtitleUri)?.name ?: "External subtitle"
+                externalSubtitleTrackUri = currentItem.localConfiguration?.uri
             }
+        }
+    }
+    fun removeExternalSubtitle() {
+        val controller = player ?: return
+        val index = controller.currentMediaItemIndex
+        val item = controller.currentMediaItem ?: return
+        if (index >= 0) {
+            controller.replaceMediaItem(
+                index,
+                item.buildUpon().setSubtitleConfigurations(emptyList()).build()
+            )
+        }
+        externalSubtitleName = null
+        externalSubtitleTrackUri = null
+    }
+    // The external subtitle belongs to one track only: its name resets
+    // when playback moves to a different track.
+    LaunchedEffect(currentMediaUri) {
+        if (externalSubtitleTrackUri != null && externalSubtitleTrackUri != currentMediaUri) {
+            externalSubtitleName = null
+            externalSubtitleTrackUri = null
         }
     }
     DisposableEffect(player) {
@@ -395,7 +453,7 @@ internal fun MediaCenter(uri: android.net.Uri, fileName: String, fileSize: Long,
         if (controller == null) return@DisposableEffect onDispose { }
         val listener = object : androidx.media3.common.Player.Listener {
             override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
-                playbackError = "This file could not be played. It may use a format this device does not support."
+                playbackError = "ဤဖိုင်ကို ဖွင့်၍ မရပါ။ စက်က မထောက်ပံ့သော အမျိုးအစား ဖြစ်နိုင်သည်။ • This file could not be played."
             }
             override fun onPlaybackStateChanged(playbackState: Int) {
                 if (playbackState == androidx.media3.common.Player.STATE_READY) playbackError = null
@@ -413,7 +471,10 @@ internal fun MediaCenter(uri: android.net.Uri, fileName: String, fileSize: Long,
             player = null
         }
     }
-    LaunchedEffect(player, speed, shuffleEnabled, repeatMode, volume) {
+    // Opening an image/PDF/text/archive must not re-apply speed, volume,
+    // shuffle or repeat to whatever is playing in the background.
+    LaunchedEffect(player, speed, shuffleEnabled, repeatMode, volume, kind) {
+        if (kind != MediaKind.VIDEO && kind != MediaKind.AUDIO) return@LaunchedEffect
         player?.let { controller ->
             controller.setPlaybackSpeed(speed)
             controller.volume = volume
@@ -423,17 +484,29 @@ internal fun MediaCenter(uri: android.net.Uri, fileName: String, fileSize: Long,
     }
 
     val currentItemKey = remember(uri) { "current-item:" + uri.toString() }
+    var lastSavedUri by remember(uri) { mutableStateOf<android.net.Uri?>(null) }
+    var lastSavedPosition by remember(uri) { mutableLongStateOf(-1L) }
     fun savePlaybackState(controller: MediaController?) {
+        // Never save background track state from a non-playable viewer.
+        if (kind != MediaKind.VIDEO && kind != MediaKind.AUDIO) return
         if (controller == null || controller.currentMediaItem == null) return
         val currentUri = controller.currentMediaItem?.localConfiguration?.uri ?: return
         val rawPosition = controller.currentPosition.coerceAtLeast(0L)
         val duration = controller.duration
+        val finished = controller.playbackState == androidx.media3.common.Player.STATE_ENDED ||
+            (duration > 0L && rawPosition >= duration - 2_000L)
+        // Only save while playing, when the position really moved (>2s,
+        // e.g. a seek while paused), on a track change, or to clear the
+        // resume point of a finished item. Paused polling must not keep
+        // bumping history/resume.
+        if (!controller.isPlaying && !finished && currentUri == lastSavedUri &&
+            kotlin.math.abs(rawPosition - lastSavedPosition) <= 2_000L
+        ) return
         // Finished (or effectively finished) items restart from 0 next
         // time instead of resuming at the end.
-        val position = if (
-            controller.playbackState == androidx.media3.common.Player.STATE_ENDED ||
-            (duration > 0L && rawPosition >= duration - 2_000L)
-        ) 0L else rawPosition
+        val position = if (finished) 0L else rawPosition
+        lastSavedUri = currentUri
+        lastSavedPosition = rawPosition
         prefs.edit()
             .putString(currentItemKey, currentUri.toString())
             .putLong("position:" + currentUri.toString(), position)
@@ -453,6 +526,39 @@ internal fun MediaCenter(uri: android.net.Uri, fileName: String, fileSize: Long,
             // explicitly instead of blindly reusing the old items.
             val loadedUris = (0 until controller.mediaItemCount).map {
                 controller.getMediaItemAt(it).localConfiguration?.uri
+            }
+            // Reopening from the mini-player passes no queue (or a single
+            // item): if that item is already loaded, keep the loaded queue
+            // and position exactly as they are — never setMediaItems here.
+            if (queue.size <= 1 && controller.mediaItemCount > 0 &&
+                controller.currentMediaItem?.localConfiguration?.uri == uri
+            ) {
+                val loaded = loadedUris.filterNotNull()
+                if (loaded.size == controller.mediaItemCount && loaded.isNotEmpty()) {
+                    queueUris.clear()
+                    queueUris.addAll(loaded)
+                    loaded.forEachIndexed { index, itemUri ->
+                        if (queueNames[itemUri] == null) {
+                            queueNames[itemUri] =
+                                controller.getMediaItemAt(index).mediaMetadata.title?.toString()
+                                    ?.takeIf { it.isNotBlank() }
+                                    ?: if (kind == MediaKind.AUDIO) "Track " + (index + 1)
+                                       else "Video " + (index + 1)
+                        }
+                    }
+                    currentQueueIndex = controller.currentMediaItemIndex.coerceAtLeast(0)
+                    currentMediaUri = uri
+                }
+                if (controller.playbackState == androidx.media3.common.Player.STATE_IDLE ||
+                    controller.playerError != null
+                ) {
+                    playbackError = null
+                    controller.prepare()
+                }
+                if (controller.playbackState != androidx.media3.common.Player.STATE_ENDED) {
+                    controller.playWhenReady = true
+                }
+                return@LaunchedEffect
             }
             val queueMatches = loadedUris == queueUris.toList()
             if (queueMatches &&
@@ -591,29 +697,34 @@ internal fun MediaCenter(uri: android.net.Uri, fileName: String, fileSize: Long,
     }
 
     // Persist the active playlist item and its position so recovery survives process death and track changes.
-    LaunchedEffect(player, currentItemKey) {
+    LaunchedEffect(player, currentItemKey, kind) {
+        if (kind != MediaKind.VIDEO && kind != MediaKind.AUDIO) return@LaunchedEffect
         val controller = player ?: return@LaunchedEffect
         while (true) {
             kotlinx.coroutines.delay(5_000)
             savePlaybackState(controller)
         }
     }
-    // Deadline-based sleep timer: precise mm:ss countdown, re-selecting the
-    // same length restarts it, cancelling clears it immediately.
-    LaunchedEffect(sleepEndsAtMs) {
-        if (sleepEndsAtMs > 0L) {
-            while (true) {
-                val remainingMs = sleepEndsAtMs - System.currentTimeMillis()
-                if (remainingMs <= 0L) break
-                sleepRemainingSeconds = ((remainingMs + 999L) / 1000L).toInt()
-                kotlinx.coroutines.delay(500L)
+    // Sleep timer: the deadline lives in PlaybackService, so it still
+    // pauses playback after this screen closes. The UI only mirrors the
+    // remaining time while it is composed.
+    LaunchedEffect(kind) {
+        if (kind != MediaKind.VIDEO && kind != MediaKind.AUDIO) return@LaunchedEffect
+        var previousSeconds = sleepRemainingSeconds
+        while (true) {
+            val remaining = ((PlaybackService.sleepRemainingMs() + 999L) / 1000L).toInt()
+            if (previousSeconds in 1..2 && remaining == 0 && player?.isPlaying != true) {
+                gestureHint = "အချိန်စေ့၍ ရပ်လိုက်သည် • Sleep timer • Paused"
             }
-            player?.pause()
-            gestureHint = "Sleep timer • Playback paused"
-            sleepEndsAtMs = 0L
-            sleepRemainingSeconds = 0
-        } else {
-            sleepRemainingSeconds = 0
+            previousSeconds = remaining
+            sleepRemainingSeconds = remaining
+            kotlinx.coroutines.delay(500L)
+        }
+    }
+    // Orientation lock resets with the track (see per-track state above).
+    LaunchedEffect(currentQueueIndex) {
+        if (!orientationLocked) {
+            activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
         }
     }
     // Auto-hide video controls in landscape fullscreen while playing.
@@ -635,6 +746,8 @@ internal fun MediaCenter(uri: android.net.Uri, fileName: String, fileSize: Long,
                 audioBuffered = (player?.bufferedPosition ?: 0L).coerceAtLeast(0L)
                 currentMediaUri = player?.currentMediaItem?.localConfiguration?.uri ?: uri
                 currentQueueIndex = player?.currentMediaItemIndex ?: 0
+                hasPreviousTrack = player?.hasPreviousMediaItem() == true
+                hasNextTrack = player?.hasNextMediaItem() == true
                 currentAudioUri = player?.currentMediaItem?.localConfiguration?.uri ?: uri
                 audioTitle = player?.currentMediaItem?.mediaMetadata?.title?.toString()?.takeIf { it.isNotBlank() } ?: queueNames[currentAudioUri]?.substringBeforeLast(".") ?: fileName.substringBeforeLast(".")
                 kotlinx.coroutines.delay(500)
@@ -654,6 +767,8 @@ internal fun MediaCenter(uri: android.net.Uri, fileName: String, fileSize: Long,
                 videoBuffering = player?.playbackState == androidx.media3.common.Player.STATE_BUFFERING
                 currentMediaUri = player?.currentMediaItem?.localConfiguration?.uri ?: uri
                 currentQueueIndex = player?.currentMediaItemIndex ?: 0
+                hasPreviousTrack = player?.hasPreviousMediaItem() == true
+                hasNextTrack = player?.hasNextMediaItem() == true
                 kotlinx.coroutines.delay(250L)
             }
         }
@@ -745,15 +860,15 @@ internal fun MediaCenter(uri: android.net.Uri, fileName: String, fileSize: Long,
       MaterialTheme(colorScheme = PlayerDarkScheme) {
         AlertDialog(
             onDismissRequest = { showEqualizer = false },
-            title = { Text("Audio Equalizer") },
+            title = { Text("အသံချိန် • Audio Equalizer") },
             text = {
                 val info = equalizerData
                 if (info == null) {
-                    Text("Equalizer is not available on this device or audio session.")
+                    Text("ဤစက်တွင် အသံချိန် မရနိုင်ပါ • Equalizer is not available on this device.")
                 } else {
                     Column(Modifier.heightIn(max = 520.dp).verticalScroll(rememberScrollState())) {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
-                            Text(if (info.enabled) "Enabled — settings are remembered" else "Disabled")
+                            Text(if (info.enabled) "ဖွင့်ထား • Enabled" else "ပိတ်ထား • Disabled")
                             Switch(checked = info.enabled, onCheckedChange = {
                                 PlaybackService.setEqualizerEnabled(it)
                                 equalizerData = PlaybackService.snapshotEqualizer()
@@ -789,9 +904,13 @@ internal fun MediaCenter(uri: android.net.Uri, fileName: String, fileSize: Long,
                                 Slider(
                                     value = level.toFloat(),
                                     onValueChange = { value ->
-                                        PlaybackService.setEqualizerBand(index, value.toInt())
-                                        equalizerData = equalizerData?.copy(bandLevels = equalizerData!!.bandLevels.toMutableList().also { it[index] = value.toInt() })
+                                        PlaybackService.setEqualizerBand(index, value.toInt(), persist = false)
+                                        equalizerData = equalizerData?.copy(
+                                            bandLevels = equalizerData!!.bandLevels.toMutableList().also { it[index] = value.toInt() },
+                                            currentPreset = -1
+                                        )
                                     },
+                                    onValueChangeFinished = { PlaybackService.persistEqualizerSettings() },
                                     valueRange = info.minLevel.toFloat()..info.maxLevel.toFloat(),
                                     enabled = info.enabled
                                 )
@@ -800,13 +919,18 @@ internal fun MediaCenter(uri: android.net.Uri, fileName: String, fileSize: Long,
                     }
                 }
             },
-            confirmButton = { TextButton(onClick = { showEqualizer = false }) { Text("Done") } }
+            confirmButton = { TextButton(onClick = { showEqualizer = false }) { Text("ပြီး • Done") } }
         )
       }
     }
     // Frame capture export dialog: preview + format + quality, saved to
     // Pictures/Pro File Manager/Frame Captures (Exports hub + Gallery).
     capturedFrame?.let { frame ->
+        // Recycle only after the preview dialog leaves composition (save
+        // finished or dismissed), never while the preview is still drawn.
+        DisposableEffect(frame) {
+            onDispose { if (!frame.isRecycled) frame.recycle() }
+        }
         MaterialTheme(colorScheme = PlayerDarkScheme) {
             AlertDialog(
                 onDismissRequest = {
@@ -817,7 +941,7 @@ internal fun MediaCenter(uri: android.net.Uri, fileName: String, fileSize: Long,
                         if (captureWasPlaying) player?.play()
                     }
                 },
-                title = { Text("Save frame as photo") },
+                title = { Text("ပုံအဖြစ် သိမ်း • Save frame as photo") },
                 text = {
                     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                         Image(
@@ -827,11 +951,11 @@ internal fun MediaCenter(uri: android.net.Uri, fileName: String, fileSize: Long,
                             modifier = Modifier.fillMaxWidth().heightIn(max = 240.dp)
                         )
                         Text(
-                            "Frame at " + formatCaptureTimestamp(capturedPositionMs) + " • " + frame.width + " × " + frame.height,
+                            "အချိန် " + formatCaptureTimestamp(capturedPositionMs) + " • " + frame.width + " × " + frame.height,
                             style = MaterialTheme.typography.labelMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
-                        Text("Photo format", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+                        Text("ပုံအမျိုးအစား • Photo format", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             listOf("JPG", "PNG", "WebP").forEach { format ->
                                 FilterChip(
@@ -843,9 +967,9 @@ internal fun MediaCenter(uri: android.net.Uri, fileName: String, fileSize: Long,
                             }
                         }
                         if (captureFormat != "PNG") {
-                            Text("Quality", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+                            Text("အရည်အသွေး • Quality", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                listOf(95 to "High", 85 to "Medium", 70 to "Small file").forEach { (quality, label) ->
+                                listOf(95 to "မြင့် High", 85 to "အလယ် Medium", 70 to "သေး Small").forEach { (quality, label) ->
                                     FilterChip(
                                         selected = captureQuality == quality,
                                         onClick = { captureQuality = quality },
@@ -855,12 +979,12 @@ internal fun MediaCenter(uri: android.net.Uri, fileName: String, fileSize: Long,
                                 }
                             }
                         } else {
-                            Text("PNG is lossless — larger file, exact quality.",
+                            Text("PNG: အရည်အသွေး အတိအကျ၊ ဖိုင်ကြီးမည်။",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                         Text(
-                            "Saved to Exports • Frame Captures (Pictures / Pro File Manager / Frame Captures) and your Gallery.",
+                            "Exports • Frame Captures နှင့် Gallery တွင် သိမ်းမည်။",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -896,13 +1020,13 @@ internal fun MediaCenter(uri: android.net.Uri, fileName: String, fileSize: Long,
                                 ).show()
                             }
                         }
-                    }) { Text(if (captureSaving) "Saving…" else "Save photo") }
+                    }) { Text(if (captureSaving) "သိမ်းနေသည်…" else "သိမ်း • Save photo") }
                 },
                 dismissButton = {
                     TextButton(enabled = !captureSaving, onClick = {
                         capturedFrame = null
                         if (captureWasPlaying) player?.play()
-                    }) { Text("Cancel") }
+                    }) { Text("မလုပ် • Cancel") }
                 }
             )
         }
@@ -914,9 +1038,9 @@ internal fun MediaCenter(uri: android.net.Uri, fileName: String, fileSize: Long,
         Surface(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding(), color = Color(0xFF080B12)) {
             Column(Modifier.fillMaxSize()) {
                 if (!inPip && !controlsLocked && (kind != MediaKind.VIDEO || !isLandscape || videoControlsVisible)) {
-                Row(Modifier.fillMaxWidth().background(Color(0xFF111827)).horizontalScroll(rememberScrollState()).padding(horizontal = 8.dp, vertical = 5.dp), verticalAlignment = Alignment.CenterVertically) {
-                    IconButton(onClick = onClose) { Icon(Icons.Default.Close, "Close", tint = Color.White) }
-                    Column(Modifier.widthIn(min = 140.dp, max = 260.dp)) {
+                Row(Modifier.fillMaxWidth().background(Color(0xFF111827)).padding(horizontal = 4.dp, vertical = 5.dp), verticalAlignment = Alignment.CenterVertically) {
+                    IconButton(onClick = onClose) { Icon(Icons.Default.Close, "ပိတ် • Close", tint = Color.White) }
+                    Column(Modifier.weight(1f)) {
                         // Title follows the queue, not just the file first opened.
                         Text(
                             if (kind == MediaKind.AUDIO) audioTitle
@@ -927,9 +1051,9 @@ internal fun MediaCenter(uri: android.net.Uri, fileName: String, fileSize: Long,
                         Text(
                             if ((kind == MediaKind.VIDEO || kind == MediaKind.AUDIO) && queueUris.size > 1)
                                 "${kind.name} • ${currentQueueIndex + 1} of ${queueUris.size}" +
-                                    (externalSubtitleName?.let { " • Subtitle: $it" } ?: "")
+                                    (externalSubtitleName?.let { " • စာတန်းထိုး: $it" } ?: "")
                             else "${kind.name} • ${mediaFormatBytes(fileSize)}" +
-                                (externalSubtitleName?.let { " • Subtitle: $it" } ?: ""),
+                                (externalSubtitleName?.let { " • စာတန်းထိုး: $it" } ?: ""),
                             color = Color.LightGray, style = MaterialTheme.typography.labelSmall,
                             maxLines = 1, overflow = TextOverflow.Ellipsis
                         )
@@ -939,7 +1063,7 @@ internal fun MediaCenter(uri: android.net.Uri, fileName: String, fileSize: Long,
                         IconButton(onClick = { toggleCurrentFavorite() }) {
                             Icon(
                                 if (isFavorite) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
-                                if (isFavorite) "Remove from favorites" else "Add to favorites",
+                                if (isFavorite) "အကြိုက်ဆုံးမှ ဖယ် • Remove favorite" else "အကြိုက်ဆုံး • Add favorite",
                                 tint = if (isFavorite) Color(0xFFFF8A80) else Color.White
                             )
                         }
@@ -968,7 +1092,21 @@ internal fun MediaCenter(uri: android.net.Uri, fileName: String, fileSize: Long,
                                         }
                                     }
                                     frameCaptureBusy = false
-                                    result.onSuccess { frame ->
+                                    result.onSuccess { rawFrame ->
+                                        // Cap the long side at 2560px so a 4K
+                                        // frame cannot blow up memory/preview.
+                                        val longSide = maxOf(rawFrame.width, rawFrame.height)
+                                        val frame = if (longSide > 2560) {
+                                            val scale = 2560f / longSide.toFloat()
+                                            val scaled = Bitmap.createScaledBitmap(
+                                                rawFrame,
+                                                (rawFrame.width * scale).toInt().coerceAtLeast(1),
+                                                (rawFrame.height * scale).toInt().coerceAtLeast(1),
+                                                true
+                                            )
+                                            if (scaled !== rawFrame) rawFrame.recycle()
+                                            scaled
+                                        } else rawFrame
                                         capturedFrame = frame
                                         capturedPositionMs = capturePositionMs
                                         capturedVideoName = queueNames[captureUri] ?: fileName
@@ -980,72 +1118,32 @@ internal fun MediaCenter(uri: android.net.Uri, fileName: String, fileSize: Long,
                             }
                         }, enabled = !frameCaptureBusy) {
                             if (frameCaptureBusy) CircularProgressIndicator(Modifier.size(20.dp), color = Color.White, strokeWidth = 2.dp)
-                            else Icon(Icons.Default.PhotoCamera, "Capture frame as photo", tint = Color.White, modifier = Modifier.size(20.dp))
+                            else Icon(Icons.Default.PhotoCamera, "ပုံဖမ်း • Capture frame", tint = Color.White, modifier = Modifier.size(20.dp))
                             Spacer(Modifier.width(4.dp))
-                            Text("Frame", color = Color.White, style = MaterialTheme.typography.labelMedium, maxLines = 1, softWrap = false)
+                            Text("ပုံ", color = Color.White, style = MaterialTheme.typography.labelMedium, maxLines = 1, softWrap = false)
                         }
-                        IconButton(onClick = { controlsLocked = !controlsLocked }) {
-                            Icon(if (controlsLocked) Icons.Default.Lock else Icons.Default.LockOpen, if (controlsLocked) "Unlock controls" else "Lock controls", tint = Color.White)
-                        }
-                        IconButton(onClick = { rotationDegrees = (rotationDegrees + 90) % 360 }) {
-                            Icon(Icons.Default.ScreenRotation, "Rotate video", tint = Color.White)
-                        }
-                        IconButton(onClick = {
-                            orientationLocked = !orientationLocked
-                            activity?.requestedOrientation = if (orientationLocked) ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE else ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
-                        }) { Icon(if (orientationLocked) Icons.Default.Lock else Icons.Default.ScreenLockRotation, "Lock orientation", tint = Color.White) }
-                    }
-                    if (kind == MediaKind.VIDEO || kind == MediaKind.AUDIO) {
-                        val hasAudioTracks = player?.currentTracks?.groups?.any { it.type == C.TRACK_TYPE_AUDIO && it.isSupported } == true
-                        if (hasAudioTracks) {
-                            IconButton(onClick = {
-                                player?.let { controller ->
-                                    runCatching { TrackSelectionDialogBuilder(context, "Audio track", controller, C.TRACK_TYPE_AUDIO).build().show() }
-                                }
-                            }) { Icon(Icons.Default.Audiotrack, "Select audio track", tint = Color.White) }
-                        }
-                        if (kind == MediaKind.VIDEO) {
-                            val hasTextTracks = player?.currentTracks?.groups?.any { it.type == C.TRACK_TYPE_TEXT && it.isSupported } == true
-                            IconButton(onClick = { externalSubtitlePicker.launch(arrayOf("text/*", "application/*")) }) {
-                                Icon(Icons.Default.Subtitles, "Load external subtitle", tint = Color.White)
-                            }
-                            if (hasTextTracks) {
-                                IconButton(onClick = {
-                                    player?.let { controller ->
-                                        runCatching { TrackSelectionDialogBuilder(context, "Subtitle track", controller, C.TRACK_TYPE_TEXT).build().show() }
-                                    }
-                                }) { Icon(Icons.Default.ClosedCaption, "Choose subtitle track", tint = Color.White) }
-                            }
-                        }
-                    }
-                    if (kind == MediaKind.VIDEO && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                        TextButton(onClick = {
-                            runCatching {
-                                activity?.enterPictureInPictureMode(pipParams())
-                            }
-                        }) { Text("PiP", color = Color.White) }
                     }
                     if (kind == MediaKind.VIDEO || kind == MediaKind.AUDIO) {
                         TextButton(onClick = { playlistMenu = true }) {
                             Icon(Icons.Default.QueueMusic, null, tint = Color.White, modifier = Modifier.size(20.dp))
                             Spacer(Modifier.width(4.dp))
-                            Text("Queue " + queueUris.size, color = Color.White, maxLines = 1, softWrap = false)
+                            Text("" + queueUris.size, color = Color.White, maxLines = 1, softWrap = false)
                         }
                         if (playlistMenu) {
                             AlertDialog(
                                 onDismissRequest = { playlistMenu = false },
                                 title = {
                                     Column {
-                                        Text("Queue • " + queueUris.size)
+                                        Text("စာရင်း • Queue • " + queueUris.size)
                                         Text(
                                             listOfNotNull(
-                                                if (shuffleEnabled) "Shuffle on" else null,
+                                                if (shuffleEnabled) "ကျပန်း ဖွင့် • Shuffle on" else null,
                                                 when (repeatMode) {
-                                                    androidx.media3.common.Player.REPEAT_MODE_ONE -> "Repeat one"
-                                                    androidx.media3.common.Player.REPEAT_MODE_ALL -> "Repeat all"
+                                                    androidx.media3.common.Player.REPEAT_MODE_ONE -> "တစ်ပုဒ် ထပ် • Repeat one"
+                                                    androidx.media3.common.Player.REPEAT_MODE_ALL -> "အားလုံး ထပ် • Repeat all"
                                                     else -> null
                                                 }
-                                            ).joinToString(" • ").ifBlank { "Tap a title to play it" },
+                                            ).joinToString(" • ").ifBlank { "ဖွင့်ရန် နှိပ်ပါ • Tap a title to play it" },
                                             style = MaterialTheme.typography.labelSmall,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant
                                         )
@@ -1071,7 +1169,7 @@ internal fun MediaCenter(uri: android.net.Uri, fileName: String, fileSize: Long,
                                                 Text("${index + 1}.", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                                 Text(
                                                     (queueNames[itemUri] ?: if (kind == MediaKind.AUDIO) "Track " + (index + 1) else "Video " + (index + 1)) +
-                                                        if (isCurrent) "  •  Now playing" else "",
+                                                        if (isCurrent) "  •  ဖွင့်နေသည်" else "",
                                                     modifier = Modifier.weight(1f).padding(horizontal = 8.dp),
                                                     maxLines = 1,
                                                     overflow = TextOverflow.Ellipsis,
@@ -1079,7 +1177,7 @@ internal fun MediaCenter(uri: android.net.Uri, fileName: String, fileSize: Long,
                                                     color = if (isCurrent) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
                                                 )
                                                 IconButton(onClick = { selectQueueItem(index); playlistMenu = false }) {
-                                                    Icon(Icons.Default.PlayCircle, "Play")
+                                                    Icon(Icons.Default.PlayCircle, "ဖွင့် • Play")
                                                 }
                                                 IconButton(
                                                     enabled = index > 0,
@@ -1088,7 +1186,7 @@ internal fun MediaCenter(uri: android.net.Uri, fileName: String, fileSize: Long,
                                                         val moved = queueUris.removeAt(index)
                                                         queueUris.add(index - 1, moved)
                                                     }
-                                                ) { Icon(Icons.Default.KeyboardArrowUp, "Move up") }
+                                                ) { Icon(Icons.Default.KeyboardArrowUp, "အပေါ်ရွှေ့ • Move up") }
                                                 IconButton(
                                                     enabled = index < queueUris.lastIndex,
                                                     onClick = {
@@ -1096,34 +1194,36 @@ internal fun MediaCenter(uri: android.net.Uri, fileName: String, fileSize: Long,
                                                         val moved = queueUris.removeAt(index)
                                                         queueUris.add(index + 1, moved)
                                                     }
-                                                ) { Icon(Icons.Default.KeyboardArrowDown, "Move down") }
+                                                ) { Icon(Icons.Default.KeyboardArrowDown, "အောက်ရွှေ့ • Move down") }
                                                 IconButton(
                                                     enabled = queueUris.size > 1 && !isCurrent,
                                                     onClick = {
                                                         player?.removeMediaItem(index)
                                                         queueUris.removeAt(index)
                                                     }
-                                                ) { Icon(Icons.Default.Close, "Remove from queue") }
+                                                ) { Icon(Icons.Default.Close, "စာရင်းမှ ဖယ် • Remove from queue") }
                                             }
                                         }
                                     }
                                 },
-                                confirmButton = { TextButton(onClick = { playlistMenu = false }) { Text("Done") } }
+                                confirmButton = { TextButton(onClick = { playlistMenu = false }) { Text("ပြီး • Done") } }
                             )
                         }
                         Box {
-                            TextButton(onClick = { sleepMenu = true }) { Icon(Icons.Default.Bedtime, null, tint = Color.White, modifier = Modifier.size(18.dp)); Spacer(Modifier.width(4.dp)); Text(if (sleepRemainingSeconds > 0) "Sleep " + mediaClock(sleepRemainingSeconds * 1000L) else "Timer", color = Color.White, maxLines = 1, softWrap = false) }
+                            TextButton(onClick = { sleepMenu = true }) { Icon(Icons.Default.Bedtime, null, tint = Color.White, modifier = Modifier.size(18.dp)); Spacer(Modifier.width(4.dp)); Text(if (sleepRemainingSeconds > 0) mediaClock(sleepRemainingSeconds * 1000L) else "အချိန်", color = Color.White, maxLines = 1, softWrap = false) }
                             DropdownMenu(expanded = sleepMenu, onDismissRequest = { sleepMenu = false }) {
                                 listOf(0, 5, 10, 15, 30, 45, 60, 90).forEach { minutes ->
                                     DropdownMenuItem(
-                                        text = { Text(if (minutes == 0) "Cancel timer" else minutes.toString() + " minutes") },
+                                        text = { Text(if (minutes == 0) "ဖျက် • Cancel timer" else minutes.toString() + " မိနစ် • minutes") },
                                         leadingIcon = {
-                                            if (minutes == 0 && sleepEndsAtMs == 0L) Icon(Icons.Default.Check, null)
+                                            if (minutes == 0 && sleepRemainingSeconds == 0) Icon(Icons.Default.Check, null)
                                             else if (minutes > 0 && sleepRemainingSeconds in (minutes * 60 - 30)..(minutes * 60)) Icon(Icons.Default.Check, null)
                                         },
                                         onClick = {
-                                            sleepEndsAtMs = if (minutes == 0) 0L
-                                                else System.currentTimeMillis() + minutes * 60_000L
+                                            // Deadline held by the service: it
+                                            // survives closing this player.
+                                            PlaybackService.setSleepTimerMinutes(minutes)
+                                            sleepRemainingSeconds = minutes * 60
                                             sleepMenu = false
                                         }
                                     )
@@ -1131,16 +1231,97 @@ internal fun MediaCenter(uri: android.net.Uri, fileName: String, fileSize: Long,
                             }
                         }
                         Box {
-                            TextButton(onClick = { speedMenu = true }) { Text(if (speed == 1f) "1× Normal" else "${speed}×", color = Color.White, maxLines = 1, softWrap = false) }
+                            TextButton(onClick = { speedMenu = true }) { Text(if (speed == 1f) "1×" else "${speed}×", color = Color.White, maxLines = 1, softWrap = false) }
                             DropdownMenu(expanded = speedMenu, onDismissRequest = { speedMenu = false }) {
                                 listOf(0.5f, 0.75f, 1f, 1.25f, 1.5f, 1.75f, 2f).forEach { value ->
                                     DropdownMenuItem(
-                                        text = { Text(if (value == 1f) "1× Normal" else "${value}×") },
+                                        text = { Text(if (value == 1f) "1× ပုံမှန် • Normal" else "${value}×") },
                                         leadingIcon = { if (speed == value) Icon(Icons.Default.Check, null) },
                                         onClick = {
                                             speed = value; mediaSettings.edit().putFloat("playback_speed", value).apply(); player?.setPlaybackSpeed(value); speedMenu = false
                                         }
                                     )
+                                }
+                            }
+                        }
+                        // Secondary actions live in overflow so the top bar
+                        // stays capped: rotate / orientation / controls-lock
+                        // / audio track / subtitles / PiP.
+                        Box {
+                            IconButton(onClick = { topOverflowMenu = true }) {
+                                Icon(Icons.Default.MoreVert, "နောက်ထပ် • More options", tint = Color.White)
+                            }
+                            DropdownMenu(expanded = topOverflowMenu, onDismissRequest = { topOverflowMenu = false }) {
+                                if (kind == MediaKind.VIDEO) {
+                                    DropdownMenuItem(
+                                        text = { Text("လှည့် • Rotate video") },
+                                        leadingIcon = { Icon(Icons.Default.ScreenRotation, null) },
+                                        onClick = { rotationDegrees = (rotationDegrees + 90) % 360; topOverflowMenu = false }
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text(if (orientationLocked) "မျက်နှာပြင် သော့ဖွင့် • Unlock orientation" else "မျက်နှာပြင် သော့ခတ် • Lock orientation") },
+                                        leadingIcon = { Icon(Icons.Default.ScreenLockRotation, null) },
+                                        onClick = {
+                                            orientationLocked = !orientationLocked
+                                            activity?.requestedOrientation = if (orientationLocked) ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE else ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+                                            topOverflowMenu = false
+                                        }
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("ခလုတ်များ သော့ခတ် • Lock controls") },
+                                        leadingIcon = { Icon(Icons.Default.LockOpen, null) },
+                                        onClick = { controlsLocked = true; topOverflowMenu = false }
+                                    )
+                                }
+                                val hasAudioTracks = player?.currentTracks?.groups?.any { it.type == C.TRACK_TYPE_AUDIO && it.isSupported } == true
+                                if (hasAudioTracks) {
+                                    DropdownMenuItem(
+                                        text = { Text("အသံလမ်းကြောင်း • Audio track") },
+                                        leadingIcon = { Icon(Icons.Default.Audiotrack, null) },
+                                        onClick = {
+                                            topOverflowMenu = false
+                                            player?.let { controller ->
+                                                runCatching { TrackSelectionDialogBuilder(context, "အသံလမ်းကြောင်း • Audio track", controller, C.TRACK_TYPE_AUDIO).build().show() }
+                                            }
+                                        }
+                                    )
+                                }
+                                if (kind == MediaKind.VIDEO) {
+                                    DropdownMenuItem(
+                                        text = { Text("စာတန်းထိုး ထည့် • Load subtitle") },
+                                        leadingIcon = { Icon(Icons.Default.Subtitles, null) },
+                                        onClick = { topOverflowMenu = false; externalSubtitlePicker.launch(arrayOf("*/*")) }
+                                    )
+                                    val hasTextTracks = player?.currentTracks?.groups?.any { it.type == C.TRACK_TYPE_TEXT && it.isSupported } == true
+                                    if (hasTextTracks) {
+                                        DropdownMenuItem(
+                                            text = { Text("စာတန်းထိုး ရွေး • Subtitle track") },
+                                            leadingIcon = { Icon(Icons.Default.ClosedCaption, null) },
+                                            onClick = {
+                                                topOverflowMenu = false
+                                                player?.let { controller ->
+                                                    runCatching { TrackSelectionDialogBuilder(context, "စာတန်းထိုး • Subtitle track", controller, C.TRACK_TYPE_TEXT).build().show() }
+                                                }
+                                            }
+                                        )
+                                    }
+                                    if (externalSubtitleName != null) {
+                                        DropdownMenuItem(
+                                            text = { Text("စာတန်းထိုး ဖယ် • Remove subtitle") },
+                                            leadingIcon = { Icon(Icons.Default.Close, null) },
+                                            onClick = { topOverflowMenu = false; removeExternalSubtitle() }
+                                        )
+                                    }
+                                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                                        DropdownMenuItem(
+                                            text = { Text("ပုံသေးမျက်နှာပြင် • Picture-in-picture") },
+                                            leadingIcon = { Icon(Icons.Default.OpenInNew, null) },
+                                            onClick = {
+                                                topOverflowMenu = false
+                                                runCatching { activity?.enterPictureInPictureMode(pipParams()) }
+                                            }
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -1161,9 +1342,9 @@ internal fun MediaCenter(uri: android.net.Uri, fileName: String, fileSize: Long,
                                     setShowBuffering(PlayerView.SHOW_BUFFERING_NEVER)
                                     setKeepContentOnPlayerReset(true)
                                     resizeMode = fitMode
-                                    keepScreenOn = true
+                                    keepScreenOn = false
                                 }
-                            }, update = { it.player = player; it.resizeMode = fitMode; it.useController = false }, modifier = Modifier.fillMaxSize().graphicsLayer { rotationZ = rotationDegrees.toFloat() })
+                            }, update = { it.player = player; it.resizeMode = fitMode; it.useController = false; it.keepScreenOn = videoIsPlaying }, modifier = Modifier.fillMaxSize().graphicsLayer { rotationZ = rotationDegrees.toFloat() })
                             if (!controlsLocked && !inPip) {
                             Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.SpaceBetween) {
                                 Box(Modifier.fillMaxHeight().fillMaxWidth(0.22f).pointerInput(uri) {
@@ -1171,7 +1352,7 @@ internal fun MediaCenter(uri: android.net.Uri, fileName: String, fileSize: Long,
                                         change.consume()
                                         brightness = (brightness - dragAmount / 900f).coerceIn(0.05f, 1f)
                                         activity?.window?.attributes = activity.window.attributes.apply { screenBrightness = brightness }
-                                        gestureHint = "Brightness " + (brightness * 100).toInt() + "%"
+                                        gestureHint = "အလင်း • Brightness " + (brightness * 100).toInt() + "%"
                                     }
                                 })
                                 Box(Modifier.fillMaxHeight().weight(1f).pointerInput(uri, player) {
@@ -1180,9 +1361,11 @@ internal fun MediaCenter(uri: android.net.Uri, fileName: String, fileSize: Long,
                                         onDoubleTap = { offset ->
                                             player?.let { controller ->
                                                 val delta = if (offset.x < size.width / 2) -10_000L else 10_000L
+                                                val target = controller.currentPosition + delta
                                                 controller.seekTo(
-                                                    (controller.currentPosition + delta)
-                                                        .coerceIn(0L, controller.duration.coerceAtLeast(0L))
+                                                    if (controller.duration > 0L)
+                                                        target.coerceIn(0L, controller.duration)
+                                                    else target.coerceAtLeast(0L)
                                                 )
                                                 gestureHint = if (delta < 0) "-10s" else "+10s"
                                             }
@@ -1203,7 +1386,7 @@ internal fun MediaCenter(uri: android.net.Uri, fileName: String, fileSize: Long,
                                             val base = seekStartPosition
                                             val limit = duration.takeIf { it > 0L } ?: Long.MAX_VALUE
                                             seekPreviewPosition = (base + (seekDragOffset * 100f).toLong()).coerceIn(0L, limit)
-                                            gestureHint = "Seek • " + mediaClock(seekPreviewPosition)
+                                            gestureHint = "ရွှေ့ • Seek • " + mediaClock(seekPreviewPosition)
                                         },
                                         onDragEnd = {
                                             player?.seekTo(seekPreviewPosition)
@@ -1229,7 +1412,7 @@ internal fun MediaCenter(uri: android.net.Uri, fileName: String, fileSize: Long,
                                         // `volume` would also attenuate the
                                         // player (double attenuation) and leak
                                         // into the persisted player volume.
-                                        gestureHint = "Volume " +
+                                        gestureHint = "အသံ • Volume " +
                                             (next * 100 / max.coerceAtLeast(1)) + "%"
                                     }
                                 })
@@ -1242,7 +1425,7 @@ internal fun MediaCenter(uri: android.net.Uri, fileName: String, fileSize: Long,
                                     shape = MaterialTheme.shapes.extraLarge
                                 ) {
                                     Text(
-                                        if (draggingSeek) "Seek • " + mediaClock(seekPreviewPosition) else gestureHint,
+                                        if (draggingSeek) "ရွှေ့ • Seek • " + mediaClock(seekPreviewPosition) else gestureHint,
                                         color = Color.White,
                                         style = MaterialTheme.typography.labelLarge,
                                         modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp)
@@ -1258,14 +1441,14 @@ internal fun MediaCenter(uri: android.net.Uri, fileName: String, fileSize: Long,
                             if (!videoIsPlaying && !videoBuffering && playbackError == null &&
                                 videoControlsVisible && !controlsLocked && !inPip) {
                                 FilledIconButton(
-                                    onClick = { player?.play() },
+                                    onClick = { togglePlayPause() },
                                     modifier = Modifier.align(Alignment.Center).size(72.dp),
                                     colors = IconButtonDefaults.filledIconButtonColors(
                                         containerColor = Color.Black.copy(alpha = 0.55f),
                                         contentColor = Color.White
                                     )
                                 ) {
-                                    Icon(Icons.Default.PlayArrow, "Play", modifier = Modifier.size(44.dp))
+                                    Icon(Icons.Default.PlayArrow, "ဖွင့် • Play", modifier = Modifier.size(44.dp))
                                 }
                             }
                             if (videoControlsVisible && !controlsLocked && !inPip && playbackError == null) {
@@ -1285,9 +1468,12 @@ internal fun MediaCenter(uri: android.net.Uri, fileName: String, fileSize: Long,
                                             videoPosition = it.toLong()
                                         },
                                         onValueChangeFinished = {
-                                            player?.seekTo(videoPosition.coerceIn(0L, videoDuration.coerceAtLeast(0L)))
+                                            if (videoDuration > 0L) {
+                                                player?.seekTo(videoPosition.coerceIn(0L, videoDuration))
+                                            }
                                             videoSeekInProgress = false
                                         },
+                                        enabled = videoDuration > 0L,
                                         valueRange = 0f..videoDuration.coerceAtLeast(1L).toFloat(),
                                         colors = SliderDefaults.colors(
                                             thumbColor = Color.White,
@@ -1314,10 +1500,6 @@ internal fun MediaCenter(uri: android.net.Uri, fileName: String, fileSize: Long,
                                     ) {
                                         Text(mediaClock(videoPosition), color = Color.White, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
                                         Text(
-                                            "Buffered " + mediaClock(videoBuffered.coerceAtMost(videoDuration.coerceAtLeast(0L))),
-                                            color = Color(0xFFB9C4D4), style = MaterialTheme.typography.labelSmall
-                                        )
-                                        Text(
                                             "-" + mediaClock((videoDuration - videoPosition).coerceAtLeast(0L)) +
                                                 " / " + mediaClock(videoDuration),
                                             color = Color.White, style = MaterialTheme.typography.labelMedium
@@ -1329,38 +1511,39 @@ internal fun MediaCenter(uri: android.net.Uri, fileName: String, fileSize: Long,
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
                                         IconButton(onClick = { toggleShuffle() }) {
-                                            Icon(Icons.Default.Shuffle, "Toggle shuffle", tint = if (shuffleEnabled) Color(0xFF8CB8FF) else Color.LightGray)
+                                            Icon(Icons.Default.Shuffle, "ကျပန်း • Shuffle", tint = if (shuffleEnabled) Color(0xFF8CB8FF) else Color.LightGray)
                                         }
-                                        IconButton(onClick = { skipToPreviousTrack() }, enabled = queueUris.size > 1) {
-                                            Icon(Icons.Default.SkipPrevious, "Previous video", tint = Color.White, modifier = Modifier.size(32.dp))
+                                        IconButton(onClick = { skipToPreviousTrack() }, enabled = hasPreviousTrack) {
+                                            Icon(Icons.Default.SkipPrevious, "အရင် • Previous", tint = Color.White, modifier = Modifier.size(32.dp))
                                         }
                                         IconButton(onClick = { player?.let { it.seekTo((it.currentPosition - 10_000L).coerceAtLeast(0L)) } }) {
-                                            Icon(Icons.Default.Replay10, "Back 10 seconds", tint = Color.White, modifier = Modifier.size(30.dp))
+                                            Icon(Icons.Default.Replay10, "၁၀ စက္ကန့် နောက် • Back 10s", tint = Color.White, modifier = Modifier.size(30.dp))
                                         }
                                         FilledIconButton(
-                                            onClick = { player?.let { if (it.isPlaying) it.pause() else it.play() } },
+                                            onClick = { togglePlayPause() },
                                             modifier = Modifier.size(58.dp)
                                         ) {
                                             Icon(
                                                 if (videoIsPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
-                                                if (videoIsPlaying) "Pause" else "Play",
+                                                if (videoIsPlaying) "ခဏရပ် • Pause" else "ဖွင့် • Play",
                                                 modifier = Modifier.size(34.dp)
                                             )
                                         }
                                         IconButton(onClick = {
-                                            val duration = (player?.duration ?: 0L).coerceAtLeast(0L)
-                                            player?.seekTo(((player?.currentPosition ?: 0L) + 10_000L).coerceAtMost(duration))
+                                            val duration = player?.duration ?: 0L
+                                            val target = (player?.currentPosition ?: 0L) + 10_000L
+                                            player?.seekTo(if (duration > 0L) target.coerceAtMost(duration) else target)
                                         }) {
-                                            Icon(Icons.Default.Forward10, "Forward 10 seconds", tint = Color.White, modifier = Modifier.size(30.dp))
+                                            Icon(Icons.Default.Forward10, "၁၀ စက္ကန့် ရှေ့ • Forward 10s", tint = Color.White, modifier = Modifier.size(30.dp))
                                         }
-                                        IconButton(onClick = { skipToNextTrack() }, enabled = queueUris.size > 1) {
-                                            Icon(Icons.Default.SkipNext, "Next video", tint = Color.White, modifier = Modifier.size(32.dp))
+                                        IconButton(onClick = { skipToNextTrack() }, enabled = hasNextTrack) {
+                                            Icon(Icons.Default.SkipNext, "နောက် • Next", tint = Color.White, modifier = Modifier.size(32.dp))
                                         }
                                         IconButton(onClick = { cycleRepeatMode() }) {
                                             Icon(
                                                 if (repeatMode == androidx.media3.common.Player.REPEAT_MODE_ONE)
                                                     Icons.Default.RepeatOne else Icons.Default.Repeat,
-                                                "Change repeat mode",
+                                                "ထပ်ဖွင့် • Repeat",
                                                 tint = if (repeatMode == androidx.media3.common.Player.REPEAT_MODE_OFF)
                                                     Color.LightGray else Color(0xFF8CB8FF)
                                             )
@@ -1373,22 +1556,19 @@ internal fun MediaCenter(uri: android.net.Uri, fileName: String, fileSize: Long,
                                             else AspectRatioFrameLayout.RESIZE_MODE_FIT
                                         }) {
                                             Text(
-                                                if (fitMode == AspectRatioFrameLayout.RESIZE_MODE_ZOOM) "Zoom" else "Fit",
+                                                if (fitMode == AspectRatioFrameLayout.RESIZE_MODE_ZOOM) "ချဲ့ Zoom" else "ကိုက် Fit",
                                                 color = Color.White, maxLines = 1, softWrap = false
                                             )
                                         }
-                                        IconButton(onClick = { controlsLocked = true }) {
-                                            Icon(Icons.Default.LockOpen, "Lock controls", tint = Color.White)
-                                        }
                                     }
                                     val modeLabel = listOfNotNull(
-                                        if (shuffleEnabled) "Shuffle on" else null,
+                                        if (shuffleEnabled) "ကျပန်း • Shuffle on" else null,
                                         when (repeatMode) {
-                                            androidx.media3.common.Player.REPEAT_MODE_ONE -> "Repeat one"
-                                            androidx.media3.common.Player.REPEAT_MODE_ALL -> "Repeat all"
+                                            androidx.media3.common.Player.REPEAT_MODE_ONE -> "တစ်ပုဒ် ထပ် • Repeat one"
+                                            androidx.media3.common.Player.REPEAT_MODE_ALL -> "အားလုံး ထပ် • Repeat all"
                                             else -> null
                                         },
-                                        if (speed != 1f) "${speed}× speed" else null
+                                        if (speed != 1f) "${speed}× အမြန်နှုန်း" else null
                                     ).joinToString(" • ")
                                     if (modeLabel.isNotEmpty()) {
                                         Text(
@@ -1411,11 +1591,11 @@ internal fun MediaCenter(uri: android.net.Uri, fileName: String, fileSize: Long,
                                         verticalArrangement = Arrangement.spacedBy(10.dp)
                                     ) {
                                         Icon(Icons.Default.ErrorOutline, null, tint = Color(0xFFFFB4AB), modifier = Modifier.size(30.dp))
-                                        Text("Unable to play this video", color = Color.White, style = MaterialTheme.typography.titleMedium)
+                                        Text("ဖွင့်၍ မရပါ • Unable to play this video", color = Color.White, style = MaterialTheme.typography.titleMedium)
                                         Text(errorText, color = Color(0xFFD1D5DB), style = MaterialTheme.typography.bodySmall, maxLines = 4, overflow = TextOverflow.Ellipsis)
                                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                            OutlinedButton(onClick = { playbackError = null; player?.prepare(); player?.play() }) { Text("Retry") }
-                                            TextButton(onClick = onClose) { Text("Close") }
+                                            OutlinedButton(onClick = { playbackError = null; player?.prepare(); player?.play() }) { Text("ပြန်စမ်း • Retry") }
+                                            TextButton(onClick = onClose) { Text("ပိတ် • Close") }
                                         }
                                     }
                                 }
@@ -1425,7 +1605,7 @@ internal fun MediaCenter(uri: android.net.Uri, fileName: String, fileSize: Long,
                                     Row(Modifier.padding(horizontal = 16.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
                                         Icon(Icons.Default.Lock, null, tint = Color.White)
                                         Spacer(Modifier.width(8.dp))
-                                        Text("Controls locked • Tap to unlock", color = Color.White, style = MaterialTheme.typography.labelLarge)
+                                        Text("သော့ခတ်ထားသည် • ဖွင့်ရန် နှိပ်ပါ • Locked, tap to unlock", color = Color.White, style = MaterialTheme.typography.labelLarge)
                                     }
                                 }
                             }
@@ -1455,7 +1635,8 @@ internal fun MediaCenter(uri: android.net.Uri, fileName: String, fileSize: Long,
                                 }
                             }
                             val artworkBitmap = trackMetadata?.takeIf { it.uri == currentAudioUri }?.artwork?.takeIf { !it.isRecycled }
-                            Box(Modifier.fillMaxWidth().weight(1f)) {
+                            BoxWithConstraints(Modifier.fillMaxWidth().weight(1f)) {
+                                val artworkSize = minOf(maxWidth * 0.68f, 248.dp)
                                 if (artworkBitmap != null) {
                                     Image(
                                         bitmap = artworkBitmap.asImageBitmap(),
@@ -1477,12 +1658,12 @@ internal fun MediaCenter(uri: android.net.Uri, fileName: String, fileSize: Long,
                                 }
                                 Column(
                                     Modifier.fillMaxSize().verticalScroll(rememberScrollState())
-                                        .padding(horizontal = 20.dp, vertical = 16.dp),
+                                        .padding(horizontal = 16.dp, vertical = 16.dp),
                                     horizontalAlignment = Alignment.CenterHorizontally,
                                     verticalArrangement = Arrangement.spacedBy(10.dp)
                                 ) {
                                     Surface(
-                                        modifier = Modifier.size(248.dp),
+                                        modifier = Modifier.size(artworkSize),
                                         shape = RoundedCornerShape(24.dp),
                                         color = Color(0xFF17243A),
                                         shadowElevation = 14.dp
@@ -1514,7 +1695,7 @@ internal fun MediaCenter(uri: android.net.Uri, fileName: String, fileSize: Long,
                                         fontWeight = FontWeight.Bold
                                     )
                                     Text(
-                                        audioArtist.ifBlank { "Unknown artist" },
+                                        audioArtist.ifBlank { "အဆိုတော် မသိ • Unknown artist" },
                                         color = Color(0xFFD7DEE9),
                                         maxLines = 1, overflow = TextOverflow.Ellipsis,
                                         style = MaterialTheme.typography.bodyMedium
@@ -1533,13 +1714,13 @@ internal fun MediaCenter(uri: android.net.Uri, fileName: String, fileSize: Long,
                                                 horizontalAlignment = Alignment.CenterHorizontally,
                                                 verticalArrangement = Arrangement.spacedBy(8.dp)
                                             ) {
-                                                Text("Unable to play this track", color = Color.White, style = MaterialTheme.typography.titleSmall)
+                                                Text("ဖွင့်၍ မရပါ • Unable to play this track", color = Color.White, style = MaterialTheme.typography.titleSmall)
                                                 Text(errorText, color = Color(0xFFD1D5DB), style = MaterialTheme.typography.bodySmall, maxLines = 3, overflow = TextOverflow.Ellipsis)
                                                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                                    OutlinedButton(onClick = { playbackError = null; player?.prepare(); player?.play() }) { Text("Retry") }
+                                                    OutlinedButton(onClick = { playbackError = null; player?.prepare(); player?.play() }) { Text("ပြန်စမ်း • Retry") }
                                                     TextButton(onClick = {
                                                         if (queueUris.size > 1) skipToNextTrack()
-                                                    }) { Text("Skip track") }
+                                                    }) { Text("ကျော် • Skip") }
                                                 }
                                             }
                                         }
@@ -1552,9 +1733,12 @@ internal fun MediaCenter(uri: android.net.Uri, fileName: String, fileSize: Long,
                                                 audioPosition = it.toLong()
                                             },
                                             onValueChangeFinished = {
-                                                player?.seekTo(audioPosition.coerceIn(0L, audioDuration.coerceAtLeast(0L)))
+                                                if (audioDuration > 0L) {
+                                                    player?.seekTo(audioPosition.coerceIn(0L, audioDuration))
+                                                }
                                                 audioSeekInProgress = false
                                             },
+                                            enabled = audioDuration > 0L,
                                             valueRange = 0f..audioDuration.coerceAtLeast(1L).toFloat(),
                                             colors = SliderDefaults.colors(
                                                 thumbColor = Color.White,
@@ -1578,51 +1762,48 @@ internal fun MediaCenter(uri: android.net.Uri, fileName: String, fileSize: Long,
                                             horizontalArrangement = Arrangement.SpaceBetween
                                         ) {
                                             Text(mediaClock(audioPosition), color = Color.White, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
-                                            Text(
-                                                "-" + mediaClock((audioDuration - audioPosition).coerceAtLeast(0L)),
-                                                color = Color(0xFFB9C4D4), style = MaterialTheme.typography.labelSmall
-                                            )
                                             Text(mediaClock(audioDuration), color = Color.White, style = MaterialTheme.typography.labelMedium)
                                         }
                                     }
                                     Row(
                                         Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.Center,
+                                        horizontalArrangement = Arrangement.SpaceBetween,
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
                                         IconButton(onClick = { toggleShuffle() }) {
-                                            Icon(Icons.Default.Shuffle, "Toggle shuffle", tint = if (shuffleEnabled) Color(0xFF8CB8FF) else Color.LightGray)
+                                            Icon(Icons.Default.Shuffle, "ကျပန်း • Shuffle", tint = if (shuffleEnabled) Color(0xFF8CB8FF) else Color.LightGray)
                                         }
-                                        IconButton(onClick = { skipToPreviousTrack() }, enabled = queueUris.size > 1) {
-                                            Icon(Icons.Default.SkipPrevious, "Previous track", tint = Color.White, modifier = Modifier.size(36.dp))
+                                        IconButton(onClick = { skipToPreviousTrack() }, enabled = hasPreviousTrack) {
+                                            Icon(Icons.Default.SkipPrevious, "အရင် • Previous", tint = Color.White, modifier = Modifier.size(30.dp))
                                         }
                                         IconButton(onClick = { player?.seekTo((player?.currentPosition ?: 0L).minus(10_000L).coerceAtLeast(0L)) }) {
-                                            Icon(Icons.Default.Replay10, "Back 10 seconds", tint = Color.White, modifier = Modifier.size(30.dp))
+                                            Icon(Icons.Default.Replay10, "၁၀ စက္ကန့် နောက် • Back 10s", tint = Color.White, modifier = Modifier.size(28.dp))
                                         }
                                         FilledIconButton(
-                                            onClick = { player?.let { if (it.isPlaying) it.pause() else it.play() } },
-                                            modifier = Modifier.size(70.dp)
+                                            onClick = { togglePlayPause() },
+                                            modifier = Modifier.size(56.dp)
                                         ) {
                                             Icon(
                                                 if (audioIsPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
-                                                if (audioIsPlaying) "Pause" else "Play",
-                                                modifier = Modifier.size(40.dp)
+                                                if (audioIsPlaying) "ခဏရပ် • Pause" else "ဖွင့် • Play",
+                                                modifier = Modifier.size(32.dp)
                                             )
                                         }
                                         IconButton(onClick = {
-                                            val duration = (player?.duration ?: 0L).coerceAtLeast(0L)
-                                            player?.seekTo(((player?.currentPosition ?: 0L) + 10_000L).coerceAtMost(duration))
+                                            val duration = player?.duration ?: 0L
+                                            val target = (player?.currentPosition ?: 0L) + 10_000L
+                                            player?.seekTo(if (duration > 0L) target.coerceAtMost(duration) else target)
                                         }) {
-                                            Icon(Icons.Default.Forward10, "Forward 10 seconds", tint = Color.White, modifier = Modifier.size(30.dp))
+                                            Icon(Icons.Default.Forward10, "၁၀ စက္ကန့် ရှေ့ • Forward 10s", tint = Color.White, modifier = Modifier.size(28.dp))
                                         }
-                                        IconButton(onClick = { skipToNextTrack() }, enabled = queueUris.size > 1) {
-                                            Icon(Icons.Default.SkipNext, "Next track", tint = Color.White, modifier = Modifier.size(36.dp))
+                                        IconButton(onClick = { skipToNextTrack() }, enabled = hasNextTrack) {
+                                            Icon(Icons.Default.SkipNext, "နောက် • Next", tint = Color.White, modifier = Modifier.size(30.dp))
                                         }
                                         IconButton(onClick = { cycleRepeatMode() }) {
                                             Icon(
                                                 if (repeatMode == androidx.media3.common.Player.REPEAT_MODE_ONE)
                                                     Icons.Default.RepeatOne else Icons.Default.Repeat,
-                                                "Change repeat mode",
+                                                "ထပ်ဖွင့် • Repeat",
                                                 tint = if (repeatMode == androidx.media3.common.Player.REPEAT_MODE_OFF)
                                                     Color.LightGray else Color(0xFF8CB8FF)
                                             )
@@ -1633,42 +1814,26 @@ internal fun MediaCenter(uri: android.net.Uri, fileName: String, fileSize: Long,
                                         horizontalArrangement = Arrangement.Center,
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
-                                        val isFavorite = currentMediaUri.toString() in favoriteUris
-                                        TextButton(onClick = { toggleCurrentFavorite() }) {
-                                            Icon(
-                                                if (isFavorite) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
-                                                null,
-                                                tint = if (isFavorite) Color(0xFFFF8A80) else Color.White,
-                                                modifier = Modifier.size(20.dp)
-                                            )
-                                            Spacer(Modifier.width(4.dp))
-                                            Text(if (isFavorite) "Favorited" else "Favorite", color = Color.White)
-                                        }
                                         TextButton(onClick = {
                                             equalizerData = PlaybackService.snapshotEqualizer()
                                             showEqualizer = true
                                         }) {
                                             Icon(Icons.Default.Equalizer, null, tint = Color.White, modifier = Modifier.size(20.dp))
                                             Spacer(Modifier.width(4.dp))
-                                            Text("Equalizer", color = Color.White)
-                                        }
-                                        TextButton(onClick = { playlistMenu = true }) {
-                                            Icon(Icons.Default.QueueMusic, null, tint = Color.White, modifier = Modifier.size(20.dp))
-                                            Spacer(Modifier.width(4.dp))
-                                            Text("Queue " + queueUris.size, color = Color.White)
+                                            Text("အသံချိန် • Equalizer", color = Color.White)
                                         }
                                     }
                                     Text(
                                         listOfNotNull(
-                                            if (shuffleEnabled) "Shuffle on" else "Shuffle off",
+                                            if (shuffleEnabled) "ကျပန်း ဖွင့်" else "ကျပန်း ပိတ်",
                                             when (repeatMode) {
-                                                androidx.media3.common.Player.REPEAT_MODE_ONE -> "Repeat one"
-                                                androidx.media3.common.Player.REPEAT_MODE_ALL -> "Repeat all"
-                                                else -> "Repeat off"
+                                                androidx.media3.common.Player.REPEAT_MODE_ONE -> "တစ်ပုဒ် ထပ်"
+                                                androidx.media3.common.Player.REPEAT_MODE_ALL -> "အားလုံး ထပ်"
+                                                else -> "ထပ်ဖွင့် ပိတ်"
                                             },
-                                            if (speed != 1f) "${speed}× speed" else null,
+                                            if (speed != 1f) "${speed}×" else null,
                                             if (sleepRemainingSeconds > 0)
-                                                "Sleep in " + mediaClock(sleepRemainingSeconds * 1000L) else null,
+                                                "ရပ်မည် " + mediaClock(sleepRemainingSeconds * 1000L) else null,
                                             if (queueUris.size > 1) "${currentQueueIndex + 1} of ${queueUris.size}" else null
                                         ).joinToString(" • "),
                                         color = Color(0xFFB9C4D4),
@@ -1688,7 +1853,7 @@ internal fun MediaCenter(uri: android.net.Uri, fileName: String, fileSize: Long,
                             }) {
                                 Icon(
                                     if (volume == 0f) Icons.Default.VolumeOff else Icons.Default.VolumeUp,
-                                    if (volume == 0f) "Unmute" else "Mute", tint = Color.White
+                                    if (volume == 0f) "အသံဖွင့် • Unmute" else "အသံပိတ် • Mute", tint = Color.White
                                 )
                             }
                             Slider(value = volume, onValueChange = { volume = it; if (it > 0f) lastAudibleVolume = it; mediaSettings.edit().putFloat("player_volume", it).apply(); player?.volume = it }, valueRange = 0f..1f, modifier = Modifier.weight(1f))
@@ -1821,7 +1986,7 @@ internal fun MediaCenter(uri: android.net.Uri, fileName: String, fileSize: Long,
                                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
                                     CircularProgressIndicator(color = Color.White)
                                     Spacer(Modifier.height(10.dp))
-                                    Text("Loading image…", color = Color.LightGray,
+                                    Text("ပုံ ဖွင့်နေသည်… Loading image…", color = Color.LightGray,
                                         style = MaterialTheme.typography.labelMedium)
                                 }
                             }
@@ -1833,13 +1998,13 @@ internal fun MediaCenter(uri: android.net.Uri, fileName: String, fileSize: Long,
                                 ) {
                                     Icon(Icons.Default.BrokenImage, null,
                                         tint = Color(0xFF8CB8FF), modifier = Modifier.size(56.dp))
-                                    Text("This image cannot be displayed", color = Color.White,
+                                    Text("ပုံ ပြသ၍ မရပါ • This image cannot be displayed", color = Color.White,
                                         style = MaterialTheme.typography.titleMedium)
                                     Text("The file may be damaged or use a format this device cannot decode.",
                                         color = Color.LightGray, style = MaterialTheme.typography.bodySmall)
                                     Button(onClick = {
                                         imageError = false; imageLoading = true; retryNonce++
-                                    }) { Text("Try again") }
+                                    }) { Text("ပြန်စမ်း • Try again") }
                                 }
                             }
                         }
@@ -1865,20 +2030,20 @@ internal fun MediaCenter(uri: android.net.Uri, fileName: String, fileSize: Long,
                             TextButton(onClick = { showImage(imageIndex - 1) },
                                 enabled = imageIndex > 0) {
                                 Icon(Icons.Default.ChevronLeft, null, tint = Color.White)
-                                Text("Previous", color = Color.White)
+                                Text("အရင် • Previous", color = Color.White)
                             }
                             TextButton(onClick = { showImage(imageIndex + 1) },
                                 enabled = imageIndex < siblings.lastIndex) {
-                                Text("Next", color = Color.White)
+                                Text("နောက် • Next", color = Color.White)
                                 Icon(Icons.Default.ChevronRight, null, tint = Color.White)
                             }
                             TextButton(onClick = { scale = 1f; offsetX = 0f; offsetY = 0f },
-                                enabled = scale > 1.05f) { Text("Reset zoom", color = Color.White) }
+                                enabled = scale > 1.05f) { Text("ပုံမှန် • Reset zoom", color = Color.White) }
                             TextButton(onClick = {
                                 shareViewerFile(context, currentImage.first, currentImage.second, mime ?: "image/*")
                             }) {
                                 Icon(Icons.Default.Share, null, tint = Color.White, modifier = Modifier.size(18.dp))
-                                Spacer(Modifier.width(4.dp)); Text("Share", color = Color.White)
+                                Spacer(Modifier.width(4.dp)); Text("မျှဝေ • Share", color = Color.White)
                             }
                             TextButton(onClick = {
                                 // System wallpaper picker (crop + home/lock choice).
@@ -1900,7 +2065,7 @@ internal fun MediaCenter(uri: android.net.Uri, fileName: String, fileSize: Long,
                                 }
                             }) {
                                 Icon(Icons.Default.Wallpaper, null, tint = Color.White, modifier = Modifier.size(18.dp))
-                                Spacer(Modifier.width(4.dp)); Text("Wallpaper", color = Color.White)
+                                Spacer(Modifier.width(4.dp)); Text("နောက်ခံပုံ • Wallpaper", color = Color.White)
                             }
                         }
                     }
@@ -1968,7 +2133,7 @@ internal fun MediaCenter(uri: android.net.Uri, fileName: String, fileSize: Long,
                                 ) {
                                     CircularProgressIndicator(color = Color.White)
                                     Spacer(Modifier.height(12.dp))
-                                    Text("Loading PDF…", color = Color.LightGray,
+                                    Text("PDF ဖွင့်နေသည်… Loading PDF…", color = Color.LightGray,
                                         style = MaterialTheme.typography.labelMedium)
                                 }
                             }
@@ -1981,18 +2146,18 @@ internal fun MediaCenter(uri: android.net.Uri, fileName: String, fileSize: Long,
                                     Icon(Icons.Default.PictureAsPdf, null,
                                         tint = Color(0xFF8CB8FF), modifier = Modifier.size(56.dp))
                                     Spacer(Modifier.height(12.dp))
-                                    Text("PDF cannot be rendered", color = Color.White,
+                                    Text("PDF ပြသ၍ မရပါ • PDF cannot be rendered", color = Color.White,
                                         style = MaterialTheme.typography.titleMedium)
                                     Text(state.message, color = Color.LightGray,
                                         style = MaterialTheme.typography.bodySmall)
                                     Spacer(Modifier.height(12.dp))
                                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                        Button(onClick = { pdfRetryNonce++ }) { Text("Try again") }
+                                        Button(onClick = { pdfRetryNonce++ }) { Text("ပြန်စမ်း • Try again") }
                                         OutlinedButton(onClick = {
                                             shareViewerFile(context, uri, fileName, mime ?: "application/pdf")
                                         }) {
                                             Icon(Icons.Default.Share, null, modifier = Modifier.size(18.dp))
-                                            Spacer(Modifier.width(6.dp)); Text("Share PDF")
+                                            Spacer(Modifier.width(6.dp)); Text("မျှဝေ • Share PDF")
                                         }
                                     }
                                 }
@@ -2034,7 +2199,7 @@ internal fun MediaCenter(uri: android.net.Uri, fileName: String, fileSize: Long,
                                     TextButton(
                                         onClick = { goToPage(pageIndex - 1, state.pageCount) },
                                         enabled = pageIndex > 0
-                                    ) { Text("Previous", color = Color.White) }
+                                    ) { Text("အရင် • Previous", color = Color.White) }
                                     // Tap the indicator to jump to a page.
                                     TextButton(onClick = { pageJumpOpen = true }) {
                                         Text("${pageIndex + 1} / ${state.pageCount}", color = Color.White)
@@ -2042,10 +2207,10 @@ internal fun MediaCenter(uri: android.net.Uri, fileName: String, fileSize: Long,
                                     TextButton(
                                         onClick = { goToPage(pageIndex + 1, state.pageCount) },
                                         enabled = pageIndex < state.pageCount - 1
-                                    ) { Text("Next", color = Color.White) }
+                                    ) { Text("နောက် • Next", color = Color.White) }
                                     TextButton(onClick = {
                                         pdfScale = 1f; pdfOffsetX = 0f; pdfOffsetY = 0f
-                                    }) { Text("Fit", color = Color.White) }
+                                    }) { Text("ကိုက် • Fit", color = Color.White) }
                                     IconButton(onClick = {
                                         shareViewerFile(context, uri, fileName, mime ?: "application/pdf")
                                     }) {
@@ -2061,7 +2226,7 @@ internal fun MediaCenter(uri: android.net.Uri, fileName: String, fileSize: Long,
                                         jumpTarget in 1..state.pageCount
                                     AlertDialog(
                                         onDismissRequest = { pageJumpOpen = false },
-                                        title = { Text("Go to page") },
+                                        title = { Text("စာမျက်နှာ သွား • Go to page") },
                                         text = {
                                             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                                 OutlinedTextField(
@@ -2069,7 +2234,7 @@ internal fun MediaCenter(uri: android.net.Uri, fileName: String, fileSize: Long,
                                                     onValueChange = { input ->
                                                         jumpText = input.filter { it.isDigit() }.take(6)
                                                     },
-                                                    label = { Text("Page number") },
+                                                    label = { Text("စာမျက်နှာ နံပါတ် • Page") },
                                                     singleLine = true,
                                                     isError = jumpText.isNotEmpty() && !jumpValid,
                                                     supportingText = {
@@ -2093,7 +2258,7 @@ internal fun MediaCenter(uri: android.net.Uri, fileName: String, fileSize: Long,
                                                     pageJumpOpen = false
                                                     jumpTarget?.let { goToPage(it - 1, state.pageCount) }
                                                 }
-                                            ) { Text("Go") }
+                                            ) { Text("သွား • Go") }
                                         },
                                         dismissButton = {
                                             TextButton(onClick = { pageJumpOpen = false }) {
@@ -2221,7 +2386,7 @@ internal fun MediaCenter(uri: android.net.Uri, fileName: String, fileSize: Long,
                                 ) {
                                     CircularProgressIndicator(color = Color.White)
                                     Spacer(Modifier.height(12.dp))
-                                    Text("Reading archive…", color = Color.LightGray,
+                                    Text("ဖိုင်ထုပ် ဖတ်နေသည်… Reading archive…", color = Color.LightGray,
                                         style = MaterialTheme.typography.labelMedium)
                                 }
                             }
@@ -2234,7 +2399,7 @@ internal fun MediaCenter(uri: android.net.Uri, fileName: String, fileSize: Long,
                                     Icon(Icons.Default.FolderZip, null,
                                         tint = Color(0xFF8CB8FF), modifier = Modifier.size(56.dp))
                                     Spacer(Modifier.height(12.dp))
-                                    Text("Archive cannot be read", color = Color.White,
+                                    Text("ဖိုင်ထုပ် ဖတ်၍ မရပါ • Archive cannot be read", color = Color.White,
                                         style = MaterialTheme.typography.titleMedium)
                                     Text(state.message, color = Color.LightGray,
                                         style = MaterialTheme.typography.bodySmall)
@@ -2249,7 +2414,7 @@ internal fun MediaCenter(uri: android.net.Uri, fileName: String, fileSize: Long,
                                 ) {
                                     Column(Modifier.weight(1f)) {
                                         Text(
-                                            "${state.entries.size} entries" +
+                                            "${state.entries.size} ခု • entries" +
                                                 if (state.truncated) " (first 5,000 shown)" else "",
                                             color = Color.White,
                                             style = MaterialTheme.typography.labelLarge,
@@ -2275,12 +2440,12 @@ internal fun MediaCenter(uri: android.net.Uri, fileName: String, fileSize: Long,
                                                 color = Color.White
                                             )
                                             Spacer(Modifier.width(6.dp))
-                                            Text("Extracting…")
+                                            Text("ထုတ်နေသည်… Extracting…")
                                         } else {
                                             Icon(Icons.Default.Unarchive, null,
                                                 modifier = Modifier.size(18.dp))
                                             Spacer(Modifier.width(6.dp))
-                                            Text("Extract")
+                                            Text("ထုတ် • Extract")
                                         }
                                     }
                                 }
@@ -2305,7 +2470,7 @@ internal fun MediaCenter(uri: android.net.Uri, fileName: String, fileSize: Long,
                                         Icon(Icons.Default.FolderZip, null,
                                             tint = Color(0xFF8CB8FF), modifier = Modifier.size(48.dp))
                                         Spacer(Modifier.height(10.dp))
-                                        Text("This archive is empty", color = Color.White,
+                                        Text("ဖိုင်ထုပ် အလွတ် • This archive is empty", color = Color.White,
                                             style = MaterialTheme.typography.titleMedium)
                                     }
                                 } else {
@@ -2343,9 +2508,9 @@ internal fun MediaCenter(uri: android.net.Uri, fileName: String, fileSize: Long,
                                                     )
                                                     Text(
                                                         when {
-                                                            entry.isDirectory -> "Folder"
+                                                            entry.isDirectory -> "ဖိုင်တွဲ • Folder"
                                                             entry.size >= 0L -> mediaFormatBytes(entry.size)
-                                                            else -> "Size not stored in archive"
+                                                            else -> "အရွယ်အစား မသိ • Size unknown"
                                                         },
                                                         color = Color.LightGray,
                                                         style = MaterialTheme.typography.labelSmall
@@ -2366,7 +2531,7 @@ internal fun MediaCenter(uri: android.net.Uri, fileName: String, fileSize: Long,
                             Icon(Icons.Default.Description, null, tint = Color(0xFF8CB8FF), modifier = Modifier.size(72.dp))
                             Spacer(Modifier.height(16.dp))
                             Text(fileName, color = Color.White, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                            Text(mime ?: "Unknown document type", color = Color.LightGray, style = MaterialTheme.typography.labelSmall)
+                            Text(mime ?: "အမျိုးအစား မသိ • Unknown type", color = Color.LightGray, style = MaterialTheme.typography.labelSmall)
                             Spacer(Modifier.height(20.dp))
                             Button(onClick = {
                                 runCatching {
@@ -2379,9 +2544,9 @@ internal fun MediaCenter(uri: android.net.Uri, fileName: String, fileSize: Long,
                             }) {
                                 Icon(Icons.Default.OpenInNew, null)
                                 Spacer(Modifier.width(8.dp))
-                                Text("Open with another app")
+                                Text("အခြား app ဖြင့် ဖွင့် • Open with another app")
                             }
-                            Text("Your original file will not be modified.", color = Color.LightGray, style = MaterialTheme.typography.labelSmall)
+                            Text("မူရင်းဖိုင် မပြောင်းပါ • Your original file will not be modified.", color = Color.LightGray, style = MaterialTheme.typography.labelSmall)
                         }
                     }
                 }
@@ -2436,7 +2601,7 @@ private fun saveCapturedFrame(
         else -> Bitmap.CompressFormat.JPEG
     }
     val baseName = videoName.substringBeforeLast('.').ifBlank { "video" }
-        .replace(Regex("[^A-Za-z0-9._-]+"), "_").trim('_').ifBlank { "video" }
+        .replace(Regex("[^\\p{L}\\p{N}._-]+"), "_").trim('_').ifBlank { "video" }
     val stamp = formatCaptureTimestamp(positionMs).replace(':', '-')
     val unique = System.currentTimeMillis() % 100000L
     val displayName = baseName + "_" + stamp + "_" + unique + "." + extension

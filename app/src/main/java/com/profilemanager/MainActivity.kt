@@ -81,6 +81,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.documentfile.provider.DocumentFile
+import androidx.core.content.FileProvider
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -96,6 +97,54 @@ import kotlin.math.abs
 import org.json.JSONArray
 import org.json.JSONObject
 
+
+/** Numeric-aware name order: file2 sorts before file10. */
+private fun naturalNameCompare(a: String, b: String): Int {
+    var i = 0
+    var j = 0
+    while (i < a.length && j < b.length) {
+        val ca = a[i]
+        val cb = b[j]
+        if (ca.isDigit() && cb.isDigit()) {
+            var iEnd = i
+            while (iEnd < a.length && a[iEnd].isDigit()) iEnd++
+            var jEnd = j
+            while (jEnd < b.length && b[jEnd].isDigit()) jEnd++
+            val numA = a.substring(i, iEnd).trimStart('0')
+            val numB = b.substring(j, jEnd).trimStart('0')
+            if (numA.length != numB.length) return numA.length - numB.length
+            val byDigits = numA.compareTo(numB)
+            if (byDigits != 0) return byDigits
+            i = iEnd
+            j = jEnd
+        } else {
+            val byChar = ca.lowercaseChar().compareTo(cb.lowercaseChar())
+            if (byChar != 0) return byChar
+            i++
+            j++
+        }
+    }
+    val byLength = (a.length - i) - (b.length - j)
+    return if (byLength != 0) byLength else a.lowercase().compareTo(b.lowercase())
+}
+
+/** True when [candidate] is [ancestor] itself or a folder inside it. */
+private fun uriIsSameOrDescendant(candidate: Uri, ancestor: Uri): Boolean {
+    if (candidate == ancestor) return true
+    if (candidate.scheme == "file" && ancestor.scheme == "file") {
+        val candidatePath = candidate.path?.trimEnd('/').orEmpty()
+        val ancestorPath = ancestor.path?.trimEnd('/').orEmpty()
+        return ancestorPath.isNotEmpty() &&
+            (candidatePath == ancestorPath || candidatePath.startsWith("$ancestorPath/"))
+    }
+    fun documentIdOf(uri: Uri): String? =
+        runCatching { DocumentsContract.getDocumentId(uri) }.getOrNull()
+            ?: runCatching { DocumentsContract.getTreeDocumentId(uri) }.getOrNull()
+    val candidateId = documentIdOf(candidate)?.trimEnd('/')
+    val ancestorId = documentIdOf(ancestor)?.trimEnd('/')
+    if (candidateId.isNullOrEmpty() || ancestorId.isNullOrEmpty()) return false
+    return candidateId == ancestorId || candidateId.startsWith("$ancestorId/")
+}
 
 @Composable
 private fun ConverterShortcutCard(
@@ -325,7 +374,7 @@ private fun ConsolePaneCard(
                     Text(subtitle, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
                 if (onEject != null) {
-                    IconButton(onClick = onEject, modifier = Modifier.size(36.dp)) {
+                    IconButton(onClick = onEject, modifier = Modifier.size(48.dp)) {
                         Icon(
                             Icons.Default.Eject,
                             contentDescription = "Safe eject / လုံခြုံစွာ ထုတ်ရန်",
@@ -379,7 +428,7 @@ private fun DrawerSection(title: String, entries: List<DrawerEntry>) {
             badge = when {
                 entry.onEject != null -> {
                     {
-                        IconButton(onClick = entry.onEject, modifier = Modifier.size(36.dp)) {
+                        IconButton(onClick = entry.onEject, modifier = Modifier.size(48.dp)) {
                             Icon(
                                 Icons.Default.Eject,
                                 contentDescription = "Safe eject / လုံခြုံစွာ ထုတ်ရန်",
@@ -451,7 +500,7 @@ private fun ProFileManagerApp(newIntentState: androidx.compose.runtime.State<Int
     var previewQueue by remember { mutableStateOf<List<Pair<android.net.Uri, String>>>(emptyList()) }
     var mediaLibraryRefreshSignal by remember { mutableIntStateOf(0) }
     var history by remember { mutableStateOf<List<TransferJob>>(emptyList()) }
-    var freeBytes by remember { mutableLongStateOf(runCatching { StatFs(Environment.getDataDirectory().absolutePath).availableBytes }.getOrDefault(0L)) }
+    var freeBytes by remember { mutableLongStateOf(runCatching { StatFs(Environment.getExternalStorageDirectory().absolutePath).availableBytes }.getOrDefault(0L)) }
     var sourceScanToken by remember { mutableIntStateOf(0) }
     var phoneScanToken by remember { mutableIntStateOf(0) }
     var layerShortcuts by remember { mutableStateOf<List<LayerShortcut>>(emptyList()) }
@@ -489,9 +538,32 @@ private fun ProFileManagerApp(newIntentState: androidx.compose.runtime.State<Int
     var reportDialog by remember { mutableStateOf<CopyReport?>(null) }
     var recycleBinCount by remember { mutableIntStateOf(0) }
     var showNotificationRationale by remember { mutableStateOf(false) }
+    var notificationRationaleDeclined by remember { mutableStateOf(false) }
+    var lastAnnouncedVolumeKey by remember { mutableStateOf<String?>(null) }
+    val snackbarHostState = remember { SnackbarHostState() }
+    var consoleMessage by remember { mutableStateOf("") }
+    var renameError by remember { mutableStateOf<String?>(null) }
+    var newFolderError by remember { mutableStateOf<String?>(null) }
 
     fun updatePane(which: Pane, value: PaneState) {
         if (which == Pane.SOURCE) source = value else phone = value
+    }
+
+    /** Count after the same filters PaneBrowser applies (search/category/favorites/hidden). */
+    fun visibleCount(state: PaneState): Int = state.items.count { item ->
+        val mime = (item.mimeType ?: item.doc.type).orEmpty().lowercase()
+        val matchesCategory = when (categoryFilter) {
+            "Video" -> mime.startsWith("video/")
+            "Images" -> mime.startsWith("image/")
+            "Documents" -> mime.startsWith("text/") || mime == "application/pdf" || mime.contains("document") || mime.contains("word") || mime.contains("spreadsheet") || mime.contains("presentation")
+            else -> true
+        }
+        val lowerName = item.name.lowercase()
+        val hiddenOrSystem = item.name.startsWith(".") ||
+            lowerName in setOf("thumbs.db", "desktop.ini", ".ds_store", "ehthumbs.db", "system volume information", "\$recycle.bin")
+        matchesCategory && (showHiddenSystemFiles || !hiddenOrSystem) &&
+            item.name.contains(search, true) &&
+            (!favoritesOnly || item.doc.uri.toString() in favoriteUris)
     }
     fun scan(which: Pane, folder: DocumentFile, root: DocumentFile, stack: List<DocumentFile>, shortcutLabel: String = folder.name ?: "Folder") {
         val token = if (which == Pane.SOURCE) ++sourceScanToken else ++phoneScanToken
@@ -507,7 +579,7 @@ private fun ProFileManagerApp(newIntentState: androidx.compose.runtime.State<Int
                     if (isProtectedInternalUri(folder.uri)) throw SecurityException("Android/data and Android/obb are restricted.")
                     folder.listFiles().map { doc ->
                         BrowserItem(doc, doc.isDirectory, if (doc.isDirectory) 0L else doc.length().coerceAtLeast(0L), doc.lastModified())
-                    }.sortedWith(compareBy<BrowserItem> { !it.isDirectory }.thenBy { it.name.lowercase() })
+                    }.sortedWith(compareBy<BrowserItem> { !it.isDirectory }.thenComparator { x, y -> naturalNameCompare(x.name, y.name) })
                 }
             }
             val latestToken = if (which == Pane.SOURCE) sourceScanToken else phoneScanToken
@@ -535,6 +607,8 @@ private fun ProFileManagerApp(newIntentState: androidx.compose.runtime.State<Int
     // Each page owns its own navigation history. The shared PaneState is only
     // the currently displayed page; history mutations are stored on its page record.
     fun navigatePage(which: Pane, folder: DocumentFile, root: DocumentFile, stack: List<DocumentFile>) {
+        search = ""
+        searchExpanded = false
         val current = if (which == Pane.SOURCE) source else phone
         val page = layerShortcuts.firstOrNull { it.pane == which && it.label == activeLayerLabel }
         if (page != null) {
@@ -558,6 +632,8 @@ private fun ProFileManagerApp(newIntentState: androidx.compose.runtime.State<Int
                 it.copy(backStack = it.backStack.dropLast(1), forwardStack = it.forwardStack + listOf(currentStack))
             else it
         }
+        search = ""
+        searchExpanded = false
         scan(page.pane, target, page.root, targetStack, page.label)
         return true
     }
@@ -572,6 +648,8 @@ private fun ProFileManagerApp(newIntentState: androidx.compose.runtime.State<Int
                 it.copy(backStack = it.backStack + listOf(currentStack), forwardStack = it.forwardStack.dropLast(1))
             else it
         }
+        search = ""
+        searchExpanded = false
         scan(page.pane, target, page.root, targetStack, page.label)
         return true
     }
@@ -661,6 +739,11 @@ private fun ProFileManagerApp(newIntentState: androidx.compose.runtime.State<Int
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { granted ->
+        if (!granted) {
+            notificationRationaleDeclined = true
+            context.getSharedPreferences("file_manager_settings", android.content.Context.MODE_PRIVATE)
+                .edit().putBoolean("notification_rationale_declined", true).apply()
+        }
         message = if (granted) {
             "Notifications on: copy progress and the completion report will appear even with the screen off. • Notification ဖွင့်ပြီးပါပြီ။"
         } else {
@@ -910,6 +993,8 @@ private fun ProFileManagerApp(newIntentState: androidx.compose.runtime.State<Int
         }
         homeScreen = false
         categoryFilter = category
+        search = ""
+        searchExpanded = false
         activePane = Pane.PHONE
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && !Environment.isExternalStorageManager()) {
             requestAllFilesAccess()
@@ -960,6 +1045,8 @@ private fun ProFileManagerApp(newIntentState: androidx.compose.runtime.State<Int
         homeScreen = false
         selectedTab = 0
         categoryFilter = "All"
+        search = ""
+        searchExpanded = false
         activePane = pane
         // The page is repurposed to the pinned root: drop its old history.
         layerShortcuts = layerShortcuts.map {
@@ -987,6 +1074,29 @@ private fun ProFileManagerApp(newIntentState: androidx.compose.runtime.State<Int
         if (preview?.doc?.uri?.let { ExternalVolumes.isUriOnVolume(it, volume) } == true) {
             preview = null
             previewQueue = emptyList()
+        }
+        // Pages rooted on the removed volume would show stale listings;
+        // drop them and move to a surviving page (or Home) if needed.
+        val remainingPages = layerShortcuts.filterNot {
+            ExternalVolumes.isUriOnVolume(it.root.uri, volume)
+        }
+        if (remainingPages.size != layerShortcuts.size) {
+            layerShortcuts = remainingPages
+            if (remainingPages.none { it.label == activeLayerLabel && it.pane == activePane }) {
+                val next = remainingPages.firstOrNull()
+                if (next != null) {
+                    activePane = next.pane
+                    activeLayerLabel = next.label
+                    homeScreen = next.isHome
+                    selectedTab = 0
+                    search = ""
+                    searchExpanded = false
+                    if (!next.isHome) scan(next.pane, next.folder, next.root, next.stack, next.label)
+                } else {
+                    activeLayerLabel = ""
+                    homeScreen = true
+                }
+            }
         }
     }
 
@@ -1019,8 +1129,12 @@ private fun ProFileManagerApp(newIntentState: androidx.compose.runtime.State<Int
                         isRemovable = true
                     )
                     clearSourceForVolume(gone)
-                    message = "USB/SD drive removed. Copy jobs that were running are kept in File Console for retry. • " +
-                        "USB/SD drive ဖြုတ်လိုက်ပါပြီ။ လုပ်လက်စ copy များကို File Console မှာ ပြန်လုပ်နိုင်ပါသည်။"
+                    val removedKey = "removed:${attachedKey.lowercase()}"
+                    if (lastAnnouncedVolumeKey != removedKey) {
+                        lastAnnouncedVolumeKey = removedKey
+                        message = "USB/SD drive removed. Copy jobs that were running are kept in File Console for retry. • " +
+                            "USB/SD drive ဖြုတ်လိုက်ပါပြီ။ လုပ်လက်စ copy များကို File Console မှာ ပြန်လုပ်နိုင်ပါသည်။"
+                    }
                     return@launch
                 }
                 if (source.root == null) {
@@ -1036,20 +1150,32 @@ private fun ProFileManagerApp(newIntentState: androidx.compose.runtime.State<Int
                             val root = DocumentFile.fromTreeUri(context, persisted)
                             if (root != null && root.exists()) {
                                 scan(Pane.SOURCE, root, root, listOf(root))
-                                message = "${volume.description} connected • ချိတ်ဆက်ထားသည် — USB/SD မှာ ကြည့်နိုင်ပါပြီ။"
+                                val announceKey = "connected:${volume.key}"
+                                if (lastAnnouncedVolumeKey != announceKey) {
+                                    lastAnnouncedVolumeKey = announceKey
+                                    message = "${volume.description} connected • ချိတ်ဆက်ထားသည် — USB/SD မှာ ကြည့်နိုင်ပါပြီ။"
+                                }
                             }
                         }
                         direct != null -> {
                             val root = DocumentFile.fromFile(direct)
                             scan(Pane.SOURCE, root, root, listOf(root))
-                            message = "${volume.description} connected • ချိတ်ဆက်ထားသည် — USB/SD မှာ ကြည့်နိုင်ပါပြီ။"
+                            val announceKey = "connected:${volume.key}"
+                            if (lastAnnouncedVolumeKey != announceKey) {
+                                lastAnnouncedVolumeKey = announceKey
+                                message = "${volume.description} connected • ချိတ်ဆက်ထားသည် — USB/SD မှာ ကြည့်နိုင်ပါပြီ။"
+                            }
                         }
                         else -> {
                             // Detected but needs the one-time SAF allow step;
                             // the Home/drawer card says so and tapping opens
                             // the picker pre-pointed at this drive.
-                            message = "${volume.description} detected. Tap it once and Allow to browse. • " +
-                                "Drive တွေ့ပါပြီ။ တစ်ခါနှိပ်ပြီး Allow ပေးပါ။"
+                            val announceKey = "detected:${volume.key}"
+                            if (lastAnnouncedVolumeKey != announceKey) {
+                                lastAnnouncedVolumeKey = announceKey
+                                message = "${volume.description} detected. Tap it once and Allow to browse. • " +
+                                    "Drive တွေ့ပါပြီ။ တစ်ခါနှိပ်ပြီး Allow ပေးပါ။"
+                            }
                         }
                     }
                 }
@@ -1075,6 +1201,7 @@ private fun ProFileManagerApp(newIntentState: androidx.compose.runtime.State<Int
             } else it
         }
         ejectPreparedKeys = ejectPreparedKeys - volume.key
+        lastAnnouncedVolumeKey = null
         val persisted = ExternalVolumes.persistedTreeUri(context, volume)
         if (persisted != null) {
             val root = DocumentFile.fromTreeUri(context, persisted)
@@ -1160,6 +1287,7 @@ private fun ProFileManagerApp(newIntentState: androidx.compose.runtime.State<Int
         themeMode = prefs.getString("theme_mode", "System") ?: "System"
         accentName = prefs.getString("accent_name", "Ocean Blue") ?: "Ocean Blue"
         confirmBeforeDelete = prefs.getBoolean("confirm_before_delete", true)
+        notificationRationaleDeclined = prefs.getBoolean("notification_rationale_declined", false)
 
         // Restore open pages and their independent folder/back/forward stacks.
         var restoredPagesFound = false
@@ -1266,19 +1394,27 @@ private fun ProFileManagerApp(newIntentState: androidx.compose.runtime.State<Int
                 }.onFailure { message = "Select Phone Storage folder again: ${it.message}" }
             }
         }
-        // Request core storage access on first app entry rather than waiting for a
-        // category shortcut. Android 11+ uses the special all-files settings screen.
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && !Environment.isExternalStorageManager()) {
-            requestAllFilesAccess()
-        } else if (Build.VERSION.SDK_INT <= Build.VERSION_CODES.P) {
-            val required = arrayOf(android.Manifest.permission.READ_EXTERNAL_STORAGE, android.Manifest.permission.WRITE_EXTERNAL_STORAGE)
-            if (required.any { context.checkSelfPermission(it) != android.content.pm.PackageManager.PERMISSION_GRANTED }) {
-                legacyStoragePermissionLauncher.launch(required)
-            }
-        } else if (Build.VERSION.SDK_INT == Build.VERSION_CODES.Q &&
-            context.checkSelfPermission(android.Manifest.permission.READ_EXTERNAL_STORAGE) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
-            mediaReadPermissionLauncher.launch(android.Manifest.permission.READ_EXTERNAL_STORAGE)
+        // Seed Page 1 on first launch so the pages strip and page history
+        // exist from the start, even before any folder is opened.
+        if (layerShortcuts.isEmpty()) {
+            val seedRoot = phone.root
+                ?: DocumentFile.fromFile(Environment.getExternalStorageDirectory())
+            layerShortcuts = listOf(
+                LayerShortcut(
+                    Pane.PHONE,
+                    phone.stack.lastOrNull() ?: seedRoot,
+                    seedRoot,
+                    phone.stack.ifEmpty { listOf(seedRoot) },
+                    "Page 1",
+                    isHome = homeScreen
+                )
+            )
+            activeLayerLabel = "Page 1"
+            activePane = Pane.PHONE
         }
+        // Never force All-files access (or any storage permission) into
+        // Settings on cold start. The in-app grant card on Home / Phone
+        // Storage explains it; Settings opens only from an explicit tap.
         // A batch may have finished while the app was killed (HyperOS
         // background limits): finalize its report now, and run the user's
         // recycle-bin auto-delete if they enabled it.
@@ -1292,7 +1428,7 @@ private fun ProFileManagerApp(newIntentState: androidx.compose.runtime.State<Int
             recycleBinCount = withContext(Dispatchers.IO) {
                 runCatching { RecycleBin.items(context).size }.getOrDefault(0)
             }
-            freeBytes = runCatching { StatFs(Environment.getDataDirectory().absolutePath).availableBytes }.getOrDefault(0L)
+            freeBytes = runCatching { StatFs(Environment.getExternalStorageDirectory().absolutePath).availableBytes }.getOrDefault(0L)
             delay(1200)
         }
     }
@@ -1496,7 +1632,7 @@ private fun ProFileManagerApp(newIntentState: androidx.compose.runtime.State<Int
             val availableBytes: Long? = withContext(Dispatchers.IO) {
                 when {
                     which == Pane.PHONE ->
-                        runCatching { StatFs(Environment.getDataDirectory().absolutePath).availableBytes }.getOrNull()
+                        runCatching { StatFs(Environment.getExternalStorageDirectory().absolutePath).availableBytes }.getOrNull()
                     destinationRootUri.scheme == "file" ->
                         runCatching { StatFs(destinationRootUri.path ?: "").availableBytes }.getOrNull()
                     destinationVolume != null && destinationVolume.totalBytes > 0L ->
@@ -1570,6 +1706,7 @@ private fun ProFileManagerApp(newIntentState: androidx.compose.runtime.State<Int
                 // Ask once, with a Burmese explanation, so background-copy
                 // progress and the completion report can reach the user.
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                    !notificationRationaleDeclined &&
                     !CopyReports.notificationsAllowed(context)
                 ) {
                     showNotificationRationale = true
@@ -1639,6 +1776,26 @@ private fun ProFileManagerApp(newIntentState: androidx.compose.runtime.State<Int
         }
     }
 
+    // Every message assignment is visible: show it as a snackbar, keep the
+    // last one in File Console, then clear so repeats can show again.
+    var snackbarPrimed by remember { mutableStateOf(false) }
+    LaunchedEffect(message) {
+        if (!snackbarPrimed) {
+            snackbarPrimed = true
+            consoleMessage = message
+            return@LaunchedEffect
+        }
+        val text = message
+        if (text.isBlank()) return@LaunchedEffect
+        consoleMessage = text
+        snackbarHostState.currentSnackbarData?.dismiss()
+        snackbarHostState.showSnackbar(
+            text,
+            duration = if (text.length > 90) SnackbarDuration.Long else SnackbarDuration.Short
+        )
+        if (message == text) message = ""
+    }
+
     BackHandler(enabled = preview != null || !homeScreen || selectedTab != 0 || searchExpanded || (if (activePane == Pane.PHONE) phone.stack.size > 1 else source.stack.size > 1) || drawerState.isOpen) {
         when {
             drawerState.isOpen -> scope.launch { drawerState.close() }
@@ -1654,16 +1811,12 @@ private fun ProFileManagerApp(newIntentState: androidx.compose.runtime.State<Int
 
     val useDarkTheme = themeMode == "Dark" || (themeMode == "System" && isSystemInDarkTheme())
     val accentColor = appAccentColor(accentName)
-    val appColorScheme = if (useDarkTheme) darkColorScheme(
-        primary = accentColor, onPrimary = Color.White, secondary = Color(0xFF57C7B8),
-        background = Color(0xFF10141D), surface = Color(0xFF171D28), surfaceVariant = Color(0xFF252D3A),
-        onSurface = Color(0xFFE8EDF5), onSurfaceVariant = Color(0xFFA6B0C0), outline = Color(0xFF3B4657)
-    ) else lightColorScheme(
-        primary = accentColor, onPrimary = Color.White, secondary = Color(0xFF0F9D91),
-        background = Color(0xFFF4F7FB), surface = Color.White, surfaceVariant = Color(0xFFEDF2F8),
-        onSurface = Color(0xFF172033), onSurfaceVariant = Color(0xFF64748B), outline = Color(0xFFD8E0EB)
-    )
-    MaterialTheme(colorScheme = appColorScheme) {
+    // Single theme for the whole app, dialogs included (v0.7.0 design system).
+    MaterialTheme(
+        colorScheme = AppDesign.colorScheme(useDarkTheme, accentColor),
+        typography = AppDesign.Typography,
+        shapes = AppDesign.Shapes
+    ) {
       ModalNavigationDrawer(
         drawerState = drawerState,
         drawerContent = {
@@ -1677,9 +1830,9 @@ private fun ProFileManagerApp(newIntentState: androidx.compose.runtime.State<Int
                   Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Text("File Manager", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold,
                         color = MaterialTheme.colorScheme.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Text("PROFESSIONAL PRO \u2022 v0.6.0", style = MaterialTheme.typography.labelMedium,
+                    Text("PROFESSIONAL PRO \u2022 v0.7.0", style = MaterialTheme.typography.labelMedium,
                         fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary, maxLines = 1)
-                    Text("Offline \u2022 Local storage", style = MaterialTheme.typography.bodySmall,
+                    Text("Offline \u2022 Local storage \u2022 အင်တာနက်မလို", style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
                   }
                 }
@@ -1690,7 +1843,7 @@ private fun ProFileManagerApp(newIntentState: androidx.compose.runtime.State<Int
                     Row(Modifier.padding(horizontal = 12.dp, vertical = 9.dp), verticalAlignment = Alignment.CenterVertically) {
                       Icon(Icons.Default.Storage, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
                       Spacer(Modifier.width(9.dp))
-                      Text("${formatBytes(freeBytes)} free on this phone", style = MaterialTheme.typography.labelMedium,
+                      Text("${formatBytes(freeBytes)} free on this phone \u2022 လွတ်နေသည်", style = MaterialTheme.typography.labelMedium,
                           color = MaterialTheme.colorScheme.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                   }
@@ -1703,23 +1856,25 @@ private fun ProFileManagerApp(newIntentState: androidx.compose.runtime.State<Int
                 // MAIN lists every removable drive Android reports right
                 // now, each with its own Safe Eject button. With no drive
                 // plugged in, one USB/SD entry leads to the instructions.
-                DrawerSection("MAIN", buildList {
-                  add(DrawerEntry("Home", Icons.Default.Home,
+                DrawerSection("MAIN \u2022 အဓိက", buildList {
+                  add(DrawerEntry("Home \u2022 ပင်မ", Icons.Default.Home,
                       selected = selectedTab == 0 && homeScreen,
                       onClick = { homeScreen = true; selectedTab = 0; categoryFilter = "All"; search = ""; searchExpanded = false; preview = null; closeDrawer() }))
-                  add(DrawerEntry("Phone Storage", Icons.Default.Smartphone,
+                  add(DrawerEntry("Phone Storage \u2022 ဖုန်း", Icons.Default.Smartphone,
                       selected = selectedTab == 0 && !homeScreen && activePane == Pane.PHONE,
                       onClick = {
                           selectedTab = 0; activePane = Pane.PHONE; homeScreen = false; categoryFilter = "All"
+                          search = ""; searchExpanded = false
                           // Rescan the current folder so the listing is not stale.
                           phone.stack.lastOrNull()?.let { scan(Pane.PHONE, it, phone.root ?: it, phone.stack) }
                           closeDrawer()
                       }))
                   if (externalVolumes.isEmpty()) {
-                      add(DrawerEntry("USB / SD (not connected)", Icons.Default.Usb,
+                      add(DrawerEntry("USB / SD (not connected) \u2022 မချိတ်ရသေး", Icons.Default.Usb,
                           selected = selectedTab == 0 && !homeScreen && activePane == Pane.SOURCE,
                           onClick = {
                               selectedTab = 0; activePane = Pane.SOURCE; homeScreen = false; categoryFilter = "All"
+                              search = ""; searchExpanded = false
                               refreshExternalVolumes()
                               closeDrawer()
                           }))
@@ -1737,30 +1892,30 @@ private fun ProFileManagerApp(newIntentState: androidx.compose.runtime.State<Int
                       }
                   }
                 })
-                DrawerSection("MEDIA", listOf(
-                  DrawerEntry("Video Player", Icons.Default.VideoLibrary,
+                DrawerSection("MEDIA \u2022 မီဒီယာ", listOf(
+                  DrawerEntry("Video Player \u2022 ဗီဒီယို", Icons.Default.VideoLibrary,
                       selected = selectedTab == 5,
                       onClick = { selectedTab = 5; homeScreen = false; closeDrawer() }),
-                  DrawerEntry("MP3 Player", Icons.Default.LibraryMusic,
+                  DrawerEntry("MP3 Player \u2022 သီချင်း", Icons.Default.LibraryMusic,
                       selected = selectedTab == 6,
                       onClick = { selectedTab = 6; homeScreen = false; closeDrawer() }),
-                  DrawerEntry("Converter Center", Icons.Default.Transform,
+                  DrawerEntry("Converter Center \u2022 ပြောင်းရန်", Icons.Default.Transform,
                       selected = selectedTab == 2,
                       onClick = { converterCategory = "Video"; selectedTab = 2; homeScreen = false; closeDrawer() }),
-                  DrawerEntry("Exports", Icons.Default.FolderSpecial,
+                  DrawerEntry("Exports \u2022 ထုတ်ထားများ", Icons.Default.FolderSpecial,
                       selected = selectedTab == 8,
                       onClick = { selectedTab = 8; homeScreen = false; closeDrawer() })
                 ))
-                DrawerSection("TRANSFER", listOf(
-                  DrawerEntry("File Console", Icons.Default.SwapHoriz,
+                DrawerSection("TRANSFER \u2022 ကူးပြောင်း", listOf(
+                  DrawerEntry("File Console \u2022 ကူးယူမှု", Icons.Default.SwapHoriz,
                       selected = selectedTab == 1,
                       badge = if (activeQueueCount > 0) activeQueueCount.toString() else null,
                       onClick = { selectedTab = 1; closeDrawer() }),
-                  DrawerEntry("Pro Transfer", Icons.Default.Send,
+                  DrawerEntry("Pro Transfer \u2022 ပို့ရန်", Icons.Default.Send,
                       selected = selectedTab == 3,
                       onClick = { selectedTab = 3; closeDrawer() })
                 ))
-                DrawerSection("TOOLS", listOf(
+                DrawerSection("TOOLS \u2022 ကိရိယာ", listOf(
                   DrawerEntry("Text Editor / New text file", Icons.Default.EditNote,
                       selected = false,
                       onClick = {
@@ -1780,10 +1935,10 @@ private fun ProFileManagerApp(newIntentState: androidx.compose.runtime.State<Int
                               }
                           }
                       }),
-                  DrawerEntry("Storage Analyzer", Icons.Default.DonutLarge,
+                  DrawerEntry("Storage Analyzer \u2022 စစ်ဆေးရန်", Icons.Default.DonutLarge,
                       selected = selectedTab == 4,
                       onClick = { selectedTab = 4; closeDrawer() }),
-                  DrawerEntry("Recycle Bin", Icons.Default.Delete,
+                  DrawerEntry("Recycle Bin \u2022 အမှိုက်ပုံး", Icons.Default.Delete,
                       selected = selectedTab == 9,
                       badge = if (recycleBinCount > 0) recycleBinCount.toString() else null,
                       onClick = { selectedTab = 9; homeScreen = false; closeDrawer() })
@@ -1792,7 +1947,7 @@ private fun ProFileManagerApp(newIntentState: androidx.compose.runtime.State<Int
               HorizontalDivider()
               NavigationDrawerItem(
                 icon = { Icon(Icons.Default.Settings, contentDescription = null) },
-                label = { Text("Settings", maxLines = 1) },
+                label = { Text("Settings \u2022 ဆက်တင်", maxLines = 1) },
                 selected = selectedTab == 7,
                 onClick = { selectedTab = 7; homeScreen = false; closeDrawer() },
                 shape = RoundedCornerShape(12.dp),
@@ -1803,6 +1958,7 @@ private fun ProFileManagerApp(newIntentState: androidx.compose.runtime.State<Int
         }
       ) {
         Scaffold(
+            snackbarHost = { SnackbarHost(snackbarHostState) },
             containerColor = MaterialTheme.colorScheme.background,
             topBar = {
                 val activeState = if (activePane == Pane.PHONE) phone else source
@@ -1840,31 +1996,31 @@ private fun ProFileManagerApp(newIntentState: androidx.compose.runtime.State<Int
                     selectedTab == 7 -> "Personalize and manage your app"
                     homeScreen -> "Manage files and storage"
                     activeState.loading -> "Loading\u2026"
-                    else -> "${activeState.items.size} items \u2022 Sorted by ${sortBy.lowercase()}"
+                    else -> { val shown = visibleCount(activeState); if (shown != activeState.items.size) "$shown of ${activeState.items.size} items \u2022 Sorted by ${sortBy.lowercase()}" else "${activeState.items.size} items \u2022 Sorted by ${sortBy.lowercase()}" }
                 }
                 Column(Modifier.statusBarsPadding()) {
-                    Surface(color = MaterialTheme.colorScheme.primary, shadowElevation = 3.dp) {
+                    Surface(color = MaterialTheme.colorScheme.surface, shadowElevation = 3.dp) {
                         Column {
                             Row(
                                 Modifier.fillMaxWidth().height(60.dp).padding(horizontal = 4.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                IconButton(onClick = { scope.launch { drawerState.open() } }, modifier = Modifier.size(44.dp)) {
-                                    Icon(Icons.Default.Menu, contentDescription = "Open navigation", tint = Color.White)
+                                IconButton(onClick = { scope.launch { drawerState.open() } }, modifier = Modifier.size(48.dp)) {
+                                    Icon(Icons.Default.Menu, contentDescription = "Open navigation", tint = MaterialTheme.colorScheme.onSurface)
                                 }
                                 Column(
                                     Modifier.weight(1f).padding(horizontal = 4.dp),
                                     verticalArrangement = Arrangement.spacedBy(1.dp)
                                 ) {
-                                    Text(topTitle, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                    Text(topTitle, color = MaterialTheme.colorScheme.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis,
                                         style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                                    Text(topSubtitle, color = Color.White.copy(alpha = 0.82f), maxLines = 1,
+                                    Text(topSubtitle, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1,
                                         overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelMedium)
                                 }
                                 if (selectedTab == 0) {
                                     Box {
-                                        IconButton(onClick = { viewMenuExpanded = true }, modifier = Modifier.size(42.dp)) {
-                                            Icon(Icons.Default.Sort, contentDescription = "Sort and view options", tint = Color.White)
+                                        IconButton(onClick = { viewMenuExpanded = true }, modifier = Modifier.size(48.dp)) {
+                                            Icon(Icons.Default.Sort, contentDescription = "Sort and view options", tint = MaterialTheme.colorScheme.primary)
                                         }
                                         if (viewMenuExpanded) {
                                             SortViewDialog(
@@ -1883,16 +2039,16 @@ private fun ProFileManagerApp(newIntentState: androidx.compose.runtime.State<Int
                                         }
                                     }
                                 }
-                                IconButton(onClick = { globalSearchOpen = true }, modifier = Modifier.size(42.dp)) {
-                                    Icon(Icons.Default.Search, contentDescription = "Search all files", tint = Color.White)
+                                IconButton(onClick = { globalSearchOpen = true }, modifier = Modifier.size(48.dp)) {
+                                    Icon(Icons.Default.Search, contentDescription = "Search all files", tint = MaterialTheme.colorScheme.primary)
                                 }
                                 Box {
-                                    IconButton(onClick = { overflowExpanded = true }, modifier = Modifier.size(42.dp)) {
-                                        Icon(Icons.Default.MoreVert, contentDescription = "More options", tint = Color.White)
+                                    IconButton(onClick = { overflowExpanded = true }, modifier = Modifier.size(48.dp)) {
+                                        Icon(Icons.Default.MoreVert, contentDescription = "More options", tint = MaterialTheme.colorScheme.onSurface)
                                     }
                                     DropdownMenu(expanded = overflowExpanded, onDismissRequest = { overflowExpanded = false }) {
                                         DropdownMenuItem(
-                                            text = { Text("Home") },
+                                            text = { Text("Home \u2022 ပင်မ") },
                                             leadingIcon = { Icon(Icons.Default.Home, null) },
                                             enabled = !(homeScreen && selectedTab == 0),
                                             onClick = {
@@ -1903,7 +2059,7 @@ private fun ProFileManagerApp(newIntentState: androidx.compose.runtime.State<Int
                                         )
                                         if (selectedTab == 0) {
                                             DropdownMenuItem(
-                                                text = { Text("New page") },
+                                                text = { Text("New page \u2022 စာမျက်နှာအသစ်") },
                                                 leadingIcon = { Icon(Icons.Default.Add, null) },
                                                 onClick = {
                                                     overflowExpanded = false
@@ -1943,17 +2099,17 @@ private fun ProFileManagerApp(newIntentState: androidx.compose.runtime.State<Int
                                             )
                                             HorizontalDivider()
                                             DropdownMenuItem(
-                                                text = { Text("New folder") },
+                                                text = { Text("New folder \u2022 Folder အသစ်") },
                                                 leadingIcon = { Icon(Icons.Default.FolderOpen, null) },
-                                                onClick = { overflowExpanded = false; newFolderName = ""; newFolderDialog = true }
+                                                onClick = { overflowExpanded = false; newFolderName = ""; newFolderError = null; newFolderDialog = true }
                                             )
                                             DropdownMenuItem(
-                                                text = { Text("New text file") },
+                                                text = { Text("New text file \u2022 စာဖိုင်အသစ်") },
                                                 leadingIcon = { Icon(Icons.Default.NoteAdd, null) },
                                                 onClick = { overflowExpanded = false; newTextFileDialog = true }
                                             )
                                             DropdownMenuItem(
-                                                text = { Text("Refresh") },
+                                                text = { Text("Refresh \u2022 ပြန်စစ်ရန်") },
                                                 leadingIcon = { Icon(Icons.Default.Refresh, null) },
                                                 onClick = {
                                                     overflowExpanded = false
@@ -1961,12 +2117,12 @@ private fun ProFileManagerApp(newIntentState: androidx.compose.runtime.State<Int
                                                 }
                                             )
                                             DropdownMenuItem(
-                                                text = { Text("Search this folder") },
+                                                text = { Text("Search this folder \u2022 ရှာရန်") },
                                                 leadingIcon = { Icon(Icons.Default.Search, null) },
                                                 onClick = { overflowExpanded = false; searchExpanded = true; search = "" }
                                             )
                                             DropdownMenuItem(
-                                                text = { Text(if (favoritesOnly) "Show all files" else "Favorites only") },
+                                                text = { Text(if (favoritesOnly) "Show all files \u2022 အားလုံး" else "Favorites only \u2022 အကြိုက်ဆုံး") },
                                                 leadingIcon = { Icon(Icons.Default.Star, null) },
                                                 onClick = {
                                                     overflowExpanded = false
@@ -1985,7 +2141,7 @@ private fun ProFileManagerApp(newIntentState: androidx.compose.runtime.State<Int
                                             )
                                             if (search.isNotBlank()) {
                                                 DropdownMenuItem(
-                                                    text = { Text("Clear search") },
+                                                    text = { Text("Clear search \u2022 ရှာဖွေမှု ရှင်းရန်") },
                                                     leadingIcon = { Icon(Icons.Default.Close, null) },
                                                     onClick = { overflowExpanded = false; search = ""; searchExpanded = false; message = "Search cleared." }
                                                 )
@@ -1994,7 +2150,7 @@ private fun ProFileManagerApp(newIntentState: androidx.compose.runtime.State<Int
                                         if (selectedTab != 1) {
                                             HorizontalDivider()
                                             DropdownMenuItem(
-                                                text = { Text("File Console") },
+                                                text = { Text("File Console \u2022 ကူးယူမှု") },
                                                 leadingIcon = { Icon(Icons.Default.SwapHoriz, null) },
                                                 onClick = { overflowExpanded = false; selectedTab = 1 }
                                             )
@@ -2008,52 +2164,55 @@ private fun ProFileManagerApp(newIntentState: androidx.compose.runtime.State<Int
                             if (browsing && !landscape) {
                                 Row(
                                     Modifier.fillMaxWidth()
-                                        .background(Color.Black.copy(alpha = 0.16f))
+                                        .background(MaterialTheme.colorScheme.surfaceVariant)
                                         .horizontalScroll(breadcrumbScroll)
-                                        .padding(horizontal = 10.dp, vertical = 5.dp),
+                                        .padding(horizontal = 10.dp, vertical = 4.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(2.dp)
                                 ) {
                                     Row(
-                                        Modifier.background(Color.White.copy(alpha = 0.14f), RoundedCornerShape(percent = 50))
+                                        Modifier.heightIn(min = 40.dp)
+                                            .background(MaterialTheme.colorScheme.primaryContainer, RoundedCornerShape(percent = 50))
                                             .clickable(enabled = activeState.stack.size > 1) {
                                                 val root = activeState.stack.first()
                                                 navigatePage(activePane, root, activeState.root ?: root, listOf(root))
                                             }
-                                            .padding(horizontal = 9.dp, vertical = 4.dp),
+                                            .padding(horizontal = 12.dp, vertical = 8.dp),
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
                                         Icon(if (activePane == Pane.PHONE) Icons.Default.Smartphone else Icons.Default.Usb,
-                                            null, tint = Color.White, modifier = Modifier.size(14.dp))
+                                            null, tint = MaterialTheme.colorScheme.onPrimaryContainer, modifier = Modifier.size(16.dp))
                                         Spacer(Modifier.width(5.dp))
-                                        Text(if (activePane == Pane.PHONE) "Phone" else "USB / SD", color = Color.White,
+                                        Text(if (activePane == Pane.PHONE) "Phone \u2022 ဖုန်း" else "USB / SD", color = MaterialTheme.colorScheme.onPrimaryContainer,
                                             style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold, maxLines = 1)
                                     }
-                                    activeState.stack.forEachIndexed { index, folder ->
+                                    activeState.stack.drop(1).forEachIndexed { droppedIndex, folder ->
+                                        val index = droppedIndex + 1
                                         val isCurrent = index == activeState.stack.lastIndex
-                                        Text("\u203a", color = Color.White.copy(alpha = 0.55f),
+                                        Text("\u203a", color = MaterialTheme.colorScheme.onSurfaceVariant,
                                             style = MaterialTheme.typography.labelLarge,
                                             modifier = Modifier.padding(horizontal = 2.dp))
                                         Text(
                                             folder.name ?: "Folder",
-                                            color = Color.White.copy(alpha = if (isCurrent) 1f else 0.82f),
+                                            color = if (isCurrent) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
                                             style = MaterialTheme.typography.labelMedium,
                                             fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Normal,
                                             maxLines = 1,
                                             modifier = Modifier
+                                                .heightIn(min = 40.dp)
                                                 .background(
-                                                    if (isCurrent) Color.White.copy(alpha = 0.22f) else Color.Transparent,
+                                                    if (isCurrent) MaterialTheme.colorScheme.primaryContainer else Color.Transparent,
                                                     RoundedCornerShape(percent = 50)
                                                 )
                                                 .clickable(enabled = !isCurrent) {
                                                     navigatePage(activePane, folder, activeState.root ?: folder, activeState.stack.take(index + 1))
                                                 }
-                                                .padding(horizontal = 9.dp, vertical = 4.dp)
+                                                .padding(horizontal = 12.dp, vertical = 10.dp)
                                         )
                                     }
                                     if (activeState.stack.isEmpty()) {
                                         Text(if (activePane == Pane.PHONE) "No folder open yet" else "No drive selected yet",
-                                            color = Color.White.copy(alpha = 0.82f),
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
                                             style = MaterialTheme.typography.labelMedium, maxLines = 1,
                                             modifier = Modifier.padding(start = 8.dp))
                                     }
@@ -2063,27 +2222,27 @@ private fun ProFileManagerApp(newIntentState: androidx.compose.runtime.State<Int
                             if (browsing && layerShortcuts.isNotEmpty()) {
                                 Row(
                                     Modifier.fillMaxWidth()
-                                        .background(Color.Black.copy(alpha = 0.30f))
-                                        .height(40.dp)
+                                        .background(MaterialTheme.colorScheme.surfaceVariant)
+                                        .heightIn(min = 48.dp)
                                         .horizontalScroll(rememberScrollState())
                                         .padding(horizontal = 8.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                                 ) {
                                     Row(
-                                        Modifier.background(Color.White.copy(alpha = 0.12f), MaterialTheme.shapes.small)
+                                        Modifier.background(MaterialTheme.colorScheme.surface, MaterialTheme.shapes.small)
                                             .padding(horizontal = 7.dp, vertical = 5.dp),
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
-                                        Icon(Icons.Default.Layers, contentDescription = null, tint = Color.White, modifier = Modifier.size(14.dp))
+                                        Icon(Icons.Default.Layers, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(14.dp))
                                         Spacer(Modifier.width(4.dp))
-                                        Text("PAGES", color = Color.White, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
+                                        Text("PAGES \u2022 စာမျက်နှာ", color = MaterialTheme.colorScheme.onSurface, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
                                     }
                                     layerShortcuts.forEachIndexed { pageIndex, shortcut ->
                                         val selected = shortcut.pane == activePane && shortcut.label == activeLayerLabel
                                         Row(
                                             Modifier.background(
-                                                if (selected) Color.White.copy(alpha = 0.30f) else Color.White.copy(alpha = 0.10f),
+                                                if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface,
                                                 MaterialTheme.shapes.small
                                             ).padding(start = 8.dp, end = 2.dp),
                                             verticalAlignment = Alignment.CenterVertically
@@ -2093,15 +2252,16 @@ private fun ProFileManagerApp(newIntentState: androidx.compose.runtime.State<Int
                                                     activePane = shortcut.pane
                                                     activeLayerLabel = shortcut.label
                                                     homeScreen = shortcut.isHome; selectedTab = 0; categoryFilter = "All"
+                                                    search = ""; searchExpanded = false
                                                     if (!shortcut.isHome) scan(shortcut.pane, shortcut.folder, shortcut.root, shortcut.stack, shortcut.label)
                                                 }.padding(vertical = 5.dp),
                                                 verticalAlignment = Alignment.CenterVertically
                                             ) {
-                                                Icon(if (shortcut.pane == Pane.SOURCE) Icons.Default.Usb else Icons.Default.Folder, null, tint = Color.White, modifier = Modifier.size(13.dp))
+                                                Icon(if (shortcut.pane == Pane.SOURCE) Icons.Default.Usb else Icons.Default.Folder, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(13.dp))
                                                 Spacer(Modifier.width(4.dp))
                                                 Column {
-                                                    Text(shortcut.label, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelSmall)
-                                                    Text(if (shortcut.isHome) "Home \u2022 Choose storage" else (shortcut.folder.name ?: "Folder"), color = Color.White.copy(alpha = 0.72f), maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelSmall)
+                                                    Text(shortcut.label, color = MaterialTheme.colorScheme.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelSmall)
+                                                    Text(if (shortcut.isHome) "Home \u2022 Choose storage" else (shortcut.folder.name ?: "Folder"), color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelSmall)
                                                 }
                                             }
                                             IconButton(
@@ -2124,9 +2284,9 @@ private fun ProFileManagerApp(newIntentState: androidx.compose.runtime.State<Int
                                                         }
                                                     }
                                                 },
-                                                modifier = Modifier.size(25.dp)
+                                                modifier = Modifier.size(40.dp)
                                             ) {
-                                                Icon(Icons.Default.Close, contentDescription = "Close page", tint = Color.White.copy(alpha = 0.9f), modifier = Modifier.size(14.dp))
+                                                Icon(Icons.Default.Close, contentDescription = "Close page", tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(16.dp))
                                             }
                                         }
                                     }
@@ -2263,7 +2423,7 @@ private fun ProFileManagerApp(newIntentState: androidx.compose.runtime.State<Int
                                         leadingIcon = { Icon(Icons.Default.Usb, null, modifier = Modifier.size(16.dp)) }
                                     )
                                     if (consoleVolume != null) {
-                                        IconButton(onClick = { ejectVolume = consoleVolume }, modifier = Modifier.size(36.dp)) {
+                                        IconButton(onClick = { ejectVolume = consoleVolume }, modifier = Modifier.size(48.dp)) {
                                             Icon(
                                                 Icons.Default.Eject,
                                                 contentDescription = "Safe eject / လုံခြုံစွာ ထုတ်ရန်",
@@ -2306,7 +2466,7 @@ private fun ProFileManagerApp(newIntentState: androidx.compose.runtime.State<Int
                                     }
                                 }
                                 Text("Active data: ${formatBytes(activeJobs.sumOf { it.size })}", style = MaterialTheme.typography.labelMedium)
-                                Text(message, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Text(consoleMessage.ifBlank { message }, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
                         }
                     }
@@ -2462,6 +2622,7 @@ private fun ProFileManagerApp(newIntentState: androidx.compose.runtime.State<Int
                                     homeScreen = page.isHome
                                     selectedTab = 0
                                     categoryFilter = "All"
+                                    search = ""; searchExpanded = false
                                     if (!page.isHome) scan(page.pane, page.folder, page.root, page.stack, page.label)
                                 }) {
                                     Row(Modifier.padding(horizontal = 12.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -2473,6 +2634,32 @@ private fun ProFileManagerApp(newIntentState: androidx.compose.runtime.State<Int
                             }
                         }
                     }
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
+                        !Environment.isExternalStorageManager() && phone.root == null
+                    ) {
+                        Card(
+                            Modifier.fillMaxWidth(),
+                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer)
+                        ) {
+                            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Text("Allow phone files access \u2022 ဖုန်း file များ ခွင့်ပြုရန်",
+                                    style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onPrimaryContainer)
+                                Text("Grant All files access so Internal Storage folders appear here. " +
+                                    "Settings opens only when you tap the button. \u2022 " +
+                                    "Internal Storage folder များ ပေါ်ရန် All files access ခွင့်ပြုပါ။ " +
+                                    "ခလုတ်နှိပ်မှသာ Settings ပွင့်ပါမည်။",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onPrimaryContainer)
+                                Button(onClick = { requestAllFilesAccess() }, modifier = Modifier.fillMaxWidth()) {
+                                    Text("Grant access \u2022 ခွင့်ပြုရန်")
+                                }
+                                TextButton(onClick = { phonePicker.launch(null) }) {
+                                    Text("Choose a folder instead (limited) \u2022 Folder ရွေးရန်")
+                                }
+                            }
+                        }
+                    }
                     // Exports hub: always the very first entry on Home.
                     Card(Modifier.fillMaxWidth().clickable { selectedTab = 8; homeScreen = false },
                         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)) {
@@ -2480,7 +2667,7 @@ private fun ProFileManagerApp(newIntentState: androidx.compose.runtime.State<Int
                             ProFolderIcon(size = 64.dp, variant = ProFolderVariant.Exports)
                             Spacer(Modifier.width(14.dp))
                             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                                Text("Exports", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                                Text("Exports \u2022 ထုတ်ထားများ", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
                                 Text("Frame captures • Converted files • Received files",
                                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
@@ -2491,7 +2678,7 @@ private fun ProFileManagerApp(newIntentState: androidx.compose.runtime.State<Int
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Icon(Icons.Default.PushPin, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
                             Spacer(Modifier.width(7.dp))
-                            Text("Pinned folders", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                            Text("Pinned folders \u2022 အပေါ်တင်ထားများ", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                         }
                         pinnedFolders.forEach { pin ->
                             val exists = remember(pin.uri) { PinnedFolderStore.resolve(context, pin) != null }
@@ -2507,9 +2694,9 @@ private fun ProFileManagerApp(newIntentState: androidx.compose.runtime.State<Int
                             )
                         }
                     }
-                    Text("Storage", style = MaterialTheme.typography.titleLarge, modifier = Modifier.padding(top = 4.dp))
+                    Text("Storage \u2022 သိုလှောင်မှု", style = MaterialTheme.typography.titleLarge, modifier = Modifier.padding(top = 4.dp))
                     Card(Modifier.fillMaxWidth().clickable {
-                        homeScreen = false; categoryFilter = "All"; activePane = Pane.PHONE
+                        homeScreen = false; categoryFilter = "All"; activePane = Pane.PHONE; search = ""; searchExpanded = false
                         layerShortcuts = layerShortcuts.map {
                             if (it.label == activeLayerLabel) {
                                 if (it.pane != Pane.PHONE) {
@@ -2524,8 +2711,8 @@ private fun ProFileManagerApp(newIntentState: androidx.compose.runtime.State<Int
                                 Icon(Icons.Default.Smartphone, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(34.dp))
                                 Spacer(Modifier.width(12.dp))
                                 Column(Modifier.weight(1f)) {
-                                    Text("Internal Storage", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurface)
-                                    Text("Phone storage", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    Text("Internal Storage \u2022 ဖုန်းအတွင်း", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurface)
+                                    Text("Phone storage \u2022 ဖုန်း storage", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                 }
                                 Icon(Icons.Default.ChevronRight, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
@@ -2580,7 +2767,7 @@ private fun ProFileManagerApp(newIntentState: androidx.compose.runtime.State<Int
                                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                                             )
                                         }
-                                        IconButton(onClick = { ejectVolume = volume }) {
+                                        IconButton(onClick = { ejectVolume = volume }, modifier = Modifier.size(48.dp)) {
                                             Icon(
                                                 Icons.Default.Eject,
                                                 contentDescription = "Safe eject / လုံခြုံစွာ ထုတ်ရန်",
@@ -2606,7 +2793,7 @@ private fun ProFileManagerApp(newIntentState: androidx.compose.runtime.State<Int
                         }
                     }
 
-                    Text("Tools", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                    Text("Tools \u2022 ကိရိယာများ", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                     Card(Modifier.fillMaxWidth().clickable { converterCategory = "Video"; selectedTab = 2; homeScreen = false },
                         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
                         Row(Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -2617,7 +2804,7 @@ private fun ProFileManagerApp(newIntentState: androidx.compose.runtime.State<Int
                             }
                             Spacer(Modifier.width(14.dp))
                             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                                Text("Converter Center", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                                Text("Converter Center \u2022 ပြောင်းရန်", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                                 Text("Video • Audio • Picture • PDF — convert in batches, exports saved to Exports folder",
                                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
@@ -2637,9 +2824,9 @@ private fun ProFileManagerApp(newIntentState: androidx.compose.runtime.State<Int
                                     else "Android 10 restricts full-storage access. Choose a folder once; its contents will then appear inside this app.",
                                     style = MaterialTheme.typography.bodySmall
                                 )
-                                Button(onClick = { requestAllFilesAccess() }, modifier = Modifier.fillMaxWidth()) { Text("Grant / Open Internal Storage") }
+                                Button(onClick = { requestAllFilesAccess() }, modifier = Modifier.fillMaxWidth()) { Text("Grant / Open Internal Storage \u2022 ခွင့်ပြုရန်") }
                                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                                    TextButton(onClick = { phonePicker.launch(null) }) { Text("Choose a folder instead (limited access)") }
+                                    TextButton(onClick = { phonePicker.launch(null) }) { Text("Choose a folder instead (limited access) \u2022 Folder ရွေးရန်") }
                                 }
                             }
                         }
@@ -2676,7 +2863,7 @@ private fun ProFileManagerApp(newIntentState: androidx.compose.runtime.State<Int
                                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                                 )
                                             }
-                                            IconButton(onClick = { ejectVolume = volume }) {
+                                            IconButton(onClick = { ejectVolume = volume }, modifier = Modifier.size(48.dp)) {
                                                 Icon(Icons.Default.Eject, contentDescription = "Safe eject / လုံခြုံစွာ ထုတ်ရန်", tint = MaterialTheme.colorScheme.primary)
                                             }
                                             Button(onClick = { openExternalVolume(volume) }) {
@@ -2694,7 +2881,18 @@ private fun ProFileManagerApp(newIntentState: androidx.compose.runtime.State<Int
                             }
                         }
                     }
-                    if (searchExpanded) OutlinedTextField(value = search, onValueChange = { search = it }, modifier = Modifier.fillMaxWidth(), singleLine = true, placeholder = { Text("Search this folder") }, leadingIcon = { Icon(Icons.Default.Search, null) }, trailingIcon = { IconButton(onClick = { search = ""; searchExpanded = false }) { Icon(Icons.Default.Close, "Close search") } })
+                    if (favoritesOnly) {
+                        Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp)) {
+                            InputChip(
+                                selected = true,
+                                onClick = { favoritesOnly = false; message = "Showing all files. \u2022 အားလုံး ပြနေပါသည်။" },
+                                label = { Text("Favorites only \u2022 အကြိုက်ဆုံးများသာ") },
+                                leadingIcon = { Icon(Icons.Default.Star, null, modifier = Modifier.size(16.dp)) },
+                                trailingIcon = { Icon(Icons.Default.Close, contentDescription = "Show all files", modifier = Modifier.size(16.dp)) }
+                            )
+                        }
+                    }
+                    if (searchExpanded) OutlinedTextField(value = search, onValueChange = { search = it }, modifier = Modifier.fillMaxWidth(), singleLine = true, placeholder = { Text("Search this folder \u2022 ရှာရန်") }, leadingIcon = { Icon(Icons.Default.Search, null) }, trailingIcon = { IconButton(onClick = { search = ""; searchExpanded = false }) { Icon(Icons.Default.Close, "Close search") } })
                     if (clipboard.isNotEmpty()) {
                         Surface(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp),
                             shape = RoundedCornerShape(14.dp), color = MaterialTheme.colorScheme.primaryContainer) {
@@ -2709,10 +2907,10 @@ private fun ProFileManagerApp(newIntentState: androidx.compose.runtime.State<Int
                                 }
                                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                     if (phone.stack.isNotEmpty()) {
-                                        Button(onClick = { pasteTo(Pane.PHONE) }, modifier = Modifier.weight(1f)) { Text("Paste to Phone", maxLines = 1) }
+                                        Button(onClick = { pasteTo(Pane.PHONE) }, modifier = Modifier.weight(1f)) { Text("Paste to Phone \u2022 ဖုန်းသို့", maxLines = 1) }
                                     }
                                     if (source.stack.isNotEmpty()) {
-                                        OutlinedButton(onClick = { pasteTo(Pane.SOURCE) }, modifier = Modifier.weight(1f)) { Text("Paste to USB / SD", maxLines = 1) }
+                                        OutlinedButton(onClick = { pasteTo(Pane.SOURCE) }, modifier = Modifier.weight(1f)) { Text("Paste to USB / SD \u2022 USB သို့", maxLines = 1) }
                                     }
                                 }
                             }
@@ -2754,7 +2952,7 @@ private fun ProFileManagerApp(newIntentState: androidx.compose.runtime.State<Int
                         Row(Modifier.weight(1f).fillMaxWidth().padding(horizontal = 8.dp).padding(bottom = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             ConsolePaneCard(
                                 title = "USB / SD",
-                                subtitle = (source.stack.joinToString("  \u203a  ") { it.name ?: "Folder" }.ifBlank { if (externalVolumes.isEmpty()) "No USB/SD drive connected" else externalVolumes.first().description }) + "  \u2022  ${source.items.size} items",
+                                subtitle = (source.stack.joinToString("  \u203a  ") { it.name ?: "Folder" }.ifBlank { if (externalVolumes.isEmpty()) "No USB/SD drive connected" else externalVolumes.first().description }) + "  \u2022  ${visibleCount(source)} of ${source.items.size} items",
                                 icon = Icons.Default.Usb,
                                 active = activePane == Pane.SOURCE,
                                 onActivate = { activePane = Pane.SOURCE },
@@ -2766,15 +2964,15 @@ private fun ProFileManagerApp(newIntentState: androidx.compose.runtime.State<Int
                                     onUp = { if (source.stack.size > 1) scan(Pane.SOURCE, source.stack[source.stack.lastIndex - 1], source.root!!, source.stack.dropLast(1)) },
                                     onCopy = { clipboard = it; clipboardRootUri = source.root?.uri; cutMode = false; message = "${it.size} item(s) copied" },
                                     onCut = { clipboard = it; clipboardRootUri = source.root?.uri; cutMode = true; message = "Cut selection staged for verified move." },
-                                    onPreview = { preview = it }, onPreviewQueue = { previewQueue = it }, onManage = { activePane = Pane.SOURCE; managePane = Pane.SOURCE; manageItem = it; renameText = it.name },
+                                    onPreview = { preview = it }, onPreviewQueue = { previewQueue = it }, onManage = { activePane = Pane.SOURCE; managePane = Pane.SOURCE; manageItem = it; renameText = it.name; renameError = null },
                                     onDeleteSelection = { requestDelete(it, Pane.SOURCE) },
                                     onRefresh = { source.stack.lastOrNull()?.let { scan(Pane.SOURCE, it, source.root ?: it, source.stack) } },
                                     onMessage = { message = it },
-                                    pageIdentity = "landscape-source", foldersFirst = foldersFirst, pinnedUris = pinnedFolders.map { it.uri }.toSet(), onTogglePin = { togglePinFolder(it) })
+                                    pageIdentity = "landscape-source", foldersFirst = foldersFirst, pinnedUris = pinnedFolders.map { it.uri }.toSet(), onTogglePin = { togglePinFolder(it) }, showEmptyState = source.root != null)
                             }
                             ConsolePaneCard(
-                                title = "PHONE STORAGE",
-                                subtitle = (phone.stack.joinToString("  \u203a  ") { it.name ?: "Folder" }.ifBlank { "Phone storage" }) + "  \u2022  ${phone.items.size} items",
+                                title = "PHONE STORAGE \u2022 ဖုန်း",
+                                subtitle = (phone.stack.joinToString("  \u203a  ") { it.name ?: "Folder" }.ifBlank { "Phone storage" }) + "  \u2022  ${visibleCount(phone)} of ${phone.items.size} items",
                                 icon = Icons.Default.Smartphone,
                                 active = activePane == Pane.PHONE,
                                 onActivate = { activePane = Pane.PHONE },
@@ -2784,22 +2982,22 @@ private fun ProFileManagerApp(newIntentState: androidx.compose.runtime.State<Int
                                     onActivate = { activePane = Pane.PHONE }, onOpen = { navigatePage(Pane.PHONE, it, phone.root ?: it, phone.stack + it) },
                                     onUp = { if (phone.stack.size > 1) scan(Pane.PHONE, phone.stack[phone.stack.lastIndex - 1], phone.root!!, phone.stack.dropLast(1)) },
                                     onCopy = { clipboard = it; clipboardRootUri = phone.root?.uri; cutMode = false }, onCut = { clipboard = it; clipboardRootUri = phone.root?.uri; cutMode = true },
-                                    onPreview = { preview = it }, onPreviewQueue = { previewQueue = it }, onManage = { activePane = Pane.PHONE; managePane = Pane.PHONE; manageItem = it; renameText = it.name }, onDeleteSelection = { requestDelete(it, Pane.PHONE) },
+                                    onPreview = { preview = it }, onPreviewQueue = { previewQueue = it }, onManage = { activePane = Pane.PHONE; managePane = Pane.PHONE; manageItem = it; renameText = it.name; renameError = null }, onDeleteSelection = { requestDelete(it, Pane.PHONE) },
                                     onRefresh = { phone.stack.lastOrNull()?.let { scan(Pane.PHONE, it, phone.root ?: it, phone.stack) } },
                                     onMessage = { message = it },
-                                    pageIdentity = "landscape-phone", foldersFirst = foldersFirst, pinnedUris = pinnedFolders.map { it.uri }.toSet(), onTogglePin = { togglePinFolder(it) })
+                                    pageIdentity = "landscape-phone", foldersFirst = foldersFirst, pinnedUris = pinnedFolders.map { it.uri }.toSet(), onTogglePin = { togglePinFolder(it) }, showEmptyState = phone.root != null)
                             }
                         }
                     } else {
                         val pane = if (activePane == Pane.SOURCE) source else phone
                         ConsolePaneCard(
-                            title = if (activePane == Pane.SOURCE) "USB / SD" else "PHONE STORAGE",
+                            title = if (activePane == Pane.SOURCE) "USB / SD" else "PHONE STORAGE \u2022 ဖုန်း",
                             // Portrait: the breadcrumb in the top bar is the single
                             // location indicator, so this header shows count only.
                             subtitle = when {
                                 pane.loading -> "Loading\u2026"
                                 pane.stack.isEmpty() -> if (activePane == Pane.SOURCE) (if (externalVolumes.isEmpty()) "No USB/SD drive connected" else externalVolumes.first().description) else "No folder open yet"
-                                else -> "${pane.items.size} items"
+                                else -> { val shown = visibleCount(pane); if (shown != pane.items.size) "$shown of ${pane.items.size} items" else "${pane.items.size} items" }
                             },
                             icon = if (activePane == Pane.SOURCE) Icons.Default.Usb else Icons.Default.Smartphone,
                             active = true,
@@ -2814,7 +3012,7 @@ private fun ProFileManagerApp(newIntentState: androidx.compose.runtime.State<Int
                                 onUp = { val p = if (activePane == Pane.SOURCE) source else phone; if (p.stack.size > 1) scan(activePane, p.stack[p.stack.lastIndex - 1], p.root!!, p.stack.dropLast(1)) },
                                 onCopy = { clipboard = it; clipboardRootUri = pane.root?.uri; cutMode = false; message = "${it.size} item(s) copied" },
                                 onCut = { clipboard = it; clipboardRootUri = pane.root?.uri; cutMode = true; message = "Cut selection staged for verified move." },
-                                onPreview = { preview = it }, onPreviewQueue = { previewQueue = it }, onManage = { managePane = activePane; manageItem = it; renameText = it.name }, onDeleteSelection = { requestDelete(it, activePane) }, onRefresh = { val current = if (activePane == Pane.SOURCE) source else phone; current.stack.lastOrNull()?.let { scan(activePane, it, current.root ?: it, current.stack) } }, onMessage = { message = it }, pageIdentity = activeLayerLabel, foldersFirst = foldersFirst, pinnedUris = pinnedFolders.map { it.uri }.toSet(), onTogglePin = { togglePinFolder(it) })
+                                onPreview = { preview = it }, onPreviewQueue = { previewQueue = it }, onManage = { managePane = activePane; manageItem = it; renameText = it.name; renameError = null }, onDeleteSelection = { requestDelete(it, activePane) }, onRefresh = { val current = if (activePane == Pane.SOURCE) source else phone; current.stack.lastOrNull()?.let { scan(activePane, it, current.root ?: it, current.stack) } }, onMessage = { message = it }, pageIdentity = activeLayerLabel, foldersFirst = foldersFirst, pinnedUris = pinnedFolders.map { it.uri }.toSet(), onTogglePin = { togglePinFolder(it) }, showEmptyState = pane.root != null)
                         }
                     }
                     if (message.startsWith("Cannot") || message.contains("failed", true) || message.contains("denied", true)) Text(message, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp))
@@ -2822,7 +3020,6 @@ private fun ProFileManagerApp(newIntentState: androidx.compose.runtime.State<Int
             }
         }
       }
-    }
 
     // Safe Eject dialog: never eject mid-write silently. Active jobs on
     // the volume must finish or be cancelled first; when idle, app-side
@@ -2832,7 +3029,6 @@ private fun ProFileManagerApp(newIntentState: androidx.compose.runtime.State<Int
         val editorOpenOnVolume = preview?.doc?.uri?.let {
             ExternalVolumes.isUriOnVolume(it, volume)
         } == true
-        MaterialTheme(colorScheme = appColorScheme) {
             AlertDialog(
                 onDismissRequest = { ejectVolume = null },
                 icon = { Icon(Icons.Default.Eject, contentDescription = null) },
@@ -2888,12 +3084,10 @@ private fun ProFileManagerApp(newIntentState: androidx.compose.runtime.State<Int
                     }
                 }
             )
-        }
     }
 
     // Paste conflict prompt: nothing is queued until the user chooses.
     pasteConflictPane?.let { conflictPane ->
-        MaterialTheme(colorScheme = appColorScheme) {
             AlertDialog(
                 onDismissRequest = {
                     pasteConflictPane = null
@@ -2941,7 +3135,6 @@ private fun ProFileManagerApp(newIntentState: androidx.compose.runtime.State<Int
                     }) { Text("Cancel / မလုပ်တော့ပါ") }
                 }
             )
-        }
     }
 
     preview?.let { item ->
@@ -2952,7 +3145,6 @@ private fun ProFileManagerApp(newIntentState: androidx.compose.runtime.State<Int
                 )))
         }
         if (editableText) {
-            MaterialTheme(colorScheme = appColorScheme) {
                 TextEditorScreen(
                     uri = item.doc.uri,
                     displayName = item.name,
@@ -2960,14 +3152,12 @@ private fun ProFileManagerApp(newIntentState: androidx.compose.runtime.State<Int
                     fileSize = item.size,
                     mimeType = item.mimeType
                 )
-            }
         } else {
             MediaCenter(uri = item.doc.uri, fileName = item.name, fileSize = item.size, onClose = { preview = null; mediaLibraryRefreshSignal++ }, queue = previewQueue)
         }
     }
 
     if (newTextFileDialog) {
-        MaterialTheme(colorScheme = appColorScheme) {
             CreateTextFileDialog(
                 onDismiss = { newTextFileDialog = false },
                 onCreate = { name ->
@@ -2975,12 +3165,11 @@ private fun ProFileManagerApp(newIntentState: androidx.compose.runtime.State<Int
                     createTextFileInCurrentFolder(name)
                 }
             )
-        }
     }
 
     manageItem?.let { item ->
         AlertDialog(
-            onDismissRequest = { manageItem = null },
+            onDismissRequest = { manageItem = null; renameError = null },
             title = { Text(if (item.isDirectory) "Folder Properties" else "File Properties", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold) },
             text = {
                 val mime = item.mimeType ?: item.doc.type ?: if (item.isDirectory) "Folder" else "Unknown file"
@@ -3025,9 +3214,16 @@ private fun ProFileManagerApp(newIntentState: androidx.compose.runtime.State<Int
                     InfoLine("MIME type", mime, Icons.Default.Description)
                     InfoLine("URI", item.doc.uri.toString(), Icons.Default.Link)
                     HorizontalDivider()
-                    Text("Rename", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
-                    OutlinedTextField(value = renameText, onValueChange = { renameText = it }, singleLine = true,
-                        modifier = Modifier.fillMaxWidth(), label = { Text("New name") })
+                    Text("Rename \u2022 အမည်ပြောင်းရန်", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+                    OutlinedTextField(
+                        value = renameText,
+                        onValueChange = { renameText = it; renameError = null },
+                        singleLine = true,
+                        isError = renameError != null,
+                        supportingText = { renameError?.let { Text(it) } },
+                        modifier = Modifier.fillMaxWidth(),
+                        label = { Text("New name \u2022 အမည်အသစ်") }
+                    )
                 }
             },
             confirmButton = {
@@ -3049,7 +3245,7 @@ private fun ProFileManagerApp(newIntentState: androidx.compose.runtime.State<Int
                     TextButton(onClick = {
                     val nextName = renameText.trim()
                     if (isProtectedInternalUri(item.doc.uri)) {
-                        message = "Android/data and Android/obb are restricted."
+                        renameError = "Android/data and Android/obb are restricted."
                     } else {
                         scope.launch {
                             val validation = withContext(Dispatchers.IO) {
@@ -3058,14 +3254,19 @@ private fun ProFileManagerApp(newIntentState: androidx.compose.runtime.State<Int
                                 InternalStoragePolicy.validateRenameName(nextName, item.name, siblingNames)
                             }
                             if (validation != null) {
-                                message = validation
+                                renameError = validation
                                 return@launch
                             }
                             val ok = withContext(Dispatchers.IO) { runCatching { item.doc.renameTo(nextName) }.getOrDefault(false) }
-                            message = if (ok) "Renamed to $nextName" else "Rename failed; storage provider refused the operation."
-                            val paneState = if (managePane == Pane.SOURCE) source else phone
-                            paneState.stack.lastOrNull()?.let { scan(managePane, it, paneState.root ?: it, paneState.stack) }
-                            manageItem = null
+                            if (ok) {
+                                message = "Renamed to $nextName"
+                                val paneState = if (managePane == Pane.SOURCE) source else phone
+                                paneState.stack.lastOrNull()?.let { scan(managePane, it, paneState.root ?: it, paneState.stack) }
+                                manageItem = null
+                                renameError = null
+                            } else {
+                                renameError = "Rename failed; storage provider refused the operation."
+                            }
                         }
                     }
                 }) { Text("Rename") }
@@ -3175,14 +3376,17 @@ private fun ProFileManagerApp(newIntentState: androidx.compose.runtime.State<Int
 
     if (newFolderDialog) {
         AlertDialog(
-            onDismissRequest = { newFolderDialog = false },
-            title = { Text("Create new folder") },
+            onDismissRequest = { newFolderDialog = false; newFolderError = null },
+            title = { Text("Create new folder \u2022 Folder အသစ်") },
             text = {
                 OutlinedTextField(
                     value = newFolderName,
-                    onValueChange = { newFolderName = it },
-                    label = { Text("Folder name") },
-                    singleLine = true
+                    onValueChange = { newFolderName = it; newFolderError = null },
+                    label = { Text("Folder name \u2022 အမည်") },
+                    singleLine = true,
+                    isError = newFolderError != null,
+                    supportingText = { newFolderError?.let { Text(it) } },
+                    modifier = Modifier.fillMaxWidth()
                 )
             },
             confirmButton = {
@@ -3191,11 +3395,11 @@ private fun ProFileManagerApp(newIntentState: androidx.compose.runtime.State<Int
                     val invalid = name.isBlank() || name == "." || name == ".." ||
                         name.contains("/") || name.contains(92.toChar()) || name.any { it.code < 32 }
                     if (invalid) {
-                        message = "Enter a valid folder name."
+                        newFolderError = "Enter a valid folder name. \u2022 မှန်ကန်သော အမည် ထည့်ပါ။"
                     } else {
                         val current = (if (activePane == Pane.PHONE) phone else source).stack.lastOrNull()
                         if (current == null || !current.isDirectory) {
-                            message = "Open a destination folder first."
+                            newFolderError = "Open a destination folder first. \u2022 Folder အရင် ဖွင့်ပါ။"
                         } else {
                             newFolderDialog = false
                             scope.launch {
@@ -3218,7 +3422,7 @@ private fun ProFileManagerApp(newIntentState: androidx.compose.runtime.State<Int
                     }
                 }) { Text("Create") }
             },
-            dismissButton = { TextButton(onClick = { newFolderDialog = false }) { Text("Cancel") } }
+            dismissButton = { TextButton(onClick = { newFolderDialog = false; newFolderError = null }) { Text("Cancel \u2022 မလုပ်တော့ပါ") } }
         )
     }
 
@@ -3300,7 +3504,12 @@ private fun ProFileManagerApp(newIntentState: androidx.compose.runtime.State<Int
 
     if (showNotificationRationale) {
         AlertDialog(
-            onDismissRequest = { showNotificationRationale = false },
+            onDismissRequest = {
+                showNotificationRationale = false
+                notificationRationaleDeclined = true
+                context.getSharedPreferences("file_manager_settings", android.content.Context.MODE_PRIVATE)
+                    .edit().putBoolean("notification_rationale_declined", true).apply()
+            },
             title = { Text("Notifications \u2022 \u1021\u101e\u102d\u1015\u1031\u1038\u1001\u103bက်") },
             text = {
                 Text(
@@ -3321,7 +3530,12 @@ private fun ProFileManagerApp(newIntentState: androidx.compose.runtime.State<Int
                 }) { Text("Allow \u2022 ခွင့်ပြုမည်") }
             },
             dismissButton = {
-                TextButton(onClick = { showNotificationRationale = false }) {
+                TextButton(onClick = {
+                    showNotificationRationale = false
+                    notificationRationaleDeclined = true
+                    context.getSharedPreferences("file_manager_settings", android.content.Context.MODE_PRIVATE)
+                        .edit().putBoolean("notification_rationale_declined", true).apply()
+                }) {
                     Text("Not now \u2022 \u1019လုပ်သေးဘူး")
                 }
             }
@@ -3336,6 +3550,7 @@ private fun ProFileManagerApp(newIntentState: androidx.compose.runtime.State<Int
             }
         }, confirmButton = { TextButton(onClick = { details = null }) { Text("Close") } })
     }
+    }
 }
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -3348,7 +3563,8 @@ private fun PaneBrowser(
     onCopy: (List<Uri>) -> Unit, onCut: (List<Uri>) -> Unit, onPreview: (BrowserItem) -> Unit,
     onManage: (BrowserItem) -> Unit = {}, onDeleteSelection: (List<BrowserItem>) -> Unit = {}, onRefresh: () -> Unit = {}, onMessage: (String) -> Unit = {}, pageIdentity: String = "",
     foldersFirst: Boolean = true, pinnedUris: Set<String> = emptySet(), onTogglePin: (BrowserItem) -> Unit = {},
-    onPreviewQueue: (List<Pair<Uri, String>>) -> Unit = {}, modifier: Modifier = Modifier
+    onPreviewQueue: (List<Pair<Uri, String>>) -> Unit = {}, modifier: Modifier = Modifier,
+    showEmptyState: Boolean = true
 ) {
     val context = LocalContext.current
     var selected by remember(which, pageIdentity, pane.stack.lastOrNull()?.uri?.toString()) { mutableStateOf(setOf<String>()) }
@@ -3371,13 +3587,20 @@ private fun PaneBrowser(
             val hiddenOrSystem = item.name.startsWith(".") || systemMetadata
             matchesCategory && (showHiddenSystemFiles || !hiddenOrSystem) && item.name.contains(search, true) && (!favoritesOnly || item.doc.uri.toString() in favoriteUris)
         }
-        val comparator = when (sortBy) {
-            "Type" -> compareBy<BrowserItem> { (it.mimeType ?: it.doc.type) ?: "application/octet-stream" }.thenBy { it.name.lowercase() }
-            "Size" -> compareBy<BrowserItem> { it.size }.thenBy { it.name.lowercase() }
-            "Modified" -> compareBy<BrowserItem> { it.modified }.thenBy { it.name.lowercase() }
-            else -> compareBy<BrowserItem> { it.name.lowercase() }
+        val nameComparator = Comparator<BrowserItem> { a, b -> naturalNameCompare(a.name, b.name) }
+        val primaryComparator: Comparator<BrowserItem> = when (sortBy) {
+            "Type" -> compareBy<BrowserItem> { (it.mimeType ?: it.doc.type) ?: "application/octet-stream" }
+            "Size" -> compareBy<BrowserItem> { it.size }
+            "Modified" -> compareBy<BrowserItem> { it.modified }
+            else -> nameComparator
         }
-        val directed = if (sortAscending) comparator else comparator.reversed()
+        // Direction applies to the primary key only; the natural-name
+        // tie-break always stays ascending so descending lists stay readable.
+        val directed = Comparator<BrowserItem> { a, b ->
+            val primary = primaryComparator.compare(a, b)
+            val directedPrimary = if (sortAscending) primary else -primary
+            if (directedPrimary != 0) directedPrimary else nameComparator.compare(a, b)
+        }
         // Pinned folders always come first in the browsing list itself, then
         // (optionally) the remaining folders, then the chosen sort order.
         // Descending reverses only the sort comparator, never the pinned /
@@ -3428,6 +3651,11 @@ private fun PaneBrowser(
     }
     if (zipCreateOpen) {
         val targetFolder = zipDestination
+        val zipBlockedFolder = zipItems.firstOrNull { item ->
+            item.isDirectory && targetFolder != null &&
+                (uriIsSameOrDescendant(targetFolder.uri, item.doc.uri) ||
+                    zipDestinationStack.any { segment -> segment.uri == item.doc.uri })
+        }
         AlertDialog(
             onDismissRequest = { if (!zipCreating) zipCreateOpen = false },
             title = { Text("Create ZIP inside Pro File Manager") },
@@ -3476,17 +3704,28 @@ private fun PaneBrowser(
                         }
                     }
                     Text("Selected: ${zipItems.size} item(s)", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    if (zipBlockedFolder != null) {
+                        Text(
+                            "Cannot create the ZIP inside \u201c${zipBlockedFolder.name}\u201d because that folder is being zipped. " +
+                                "Tap Up and choose a folder outside it. \u2022 " +
+                                "ZIP လုပ်မည့် folder အတွင်းမှာ ZIP ဖိုင် မဖန်တီးနိုင်ပါ။ Up နှိပ်ပြီး အပြင် folder ကို ရွေးပါ။",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error
+                        )
+                    }
                 }
             },
             confirmButton = {
-                TextButton(enabled = !zipCreating && targetFolder != null, onClick = {
+                TextButton(enabled = !zipCreating && targetFolder != null && zipBlockedFolder == null, onClick = {
                     val cleanName = zipArchiveName.trim().let { if (it.endsWith(".zip", true)) it else "$it.zip" }
                     // Reject a blank stem: ".zip" (or ".ZIP") is not a name.
                     val stem = cleanName.dropLast(4)
                     val valid = stem.isNotBlank() && stem != "." && stem != ".." &&
                         cleanName.length <= 255 &&
                         cleanName.none { it == '/' || it == '\\' || it.isISOControl() }
-                    if (!valid) {
+                    if (zipBlockedFolder != null) {
+                        onMessage("Cannot create the ZIP inside the folder being zipped. Choose a folder outside it. \u2022 ZIP လုပ်မည့် folder အပြင်မှာ ရွေးပါ။")
+                    } else if (!valid) {
                         onMessage("Enter a valid ZIP file name.")
                     } else if (targetFolder == null) {
                         onMessage("Choose a destination folder inside the app.")
@@ -3520,8 +3759,19 @@ private fun PaneBrowser(
     }
     val actionPolicy = selectionActionPolicy(selectedItems.size, selectedItems.count { !it.isDirectory })
     val itemBounds = remember(which, pageIdentity, pane.stack.lastOrNull()?.uri?.toString()) { mutableStateMapOf<String, Rect>() }
+    LaunchedEffect(visible) {
+        val visibleUris = visible.map { it.doc.uri.toString() }.toSet()
+        if (selected.any { it !in visibleUris }) {
+            selected = selected.intersect(visibleUris)
+            if (selected.isEmpty()) anchorIndex = -1
+        }
+        // Drop bounds for items no longer shown so drag-select cannot
+        // resurrect filtered-out or deleted items.
+        itemBounds.keys.filter { it !in visibleUris }.forEach { itemBounds.remove(it) }
+    }
     var gridBounds by remember(which, pane.stack.lastOrNull()?.uri?.toString()) { mutableStateOf(Rect.Zero) }
     fun selectAt(point: Offset) {
+        onActivate()
         val absolute = point + gridBounds.topLeft
         itemBounds.entries.firstOrNull { it.value.contains(absolute) }?.key?.let { selected = selected + it }
     }
@@ -3534,7 +3784,10 @@ private fun PaneBrowser(
     }
     Column(modifier.fillMaxSize().animateContentSize(tween(220))) {
         if (pane.loading) LinearProgressIndicator(Modifier.fillMaxWidth())
-        if (visible.isEmpty()) {
+        if (visible.isEmpty() && !showEmptyState) {
+            // Grant / no-drive card above already explains this state.
+            Box(Modifier.weight(1f).fillMaxWidth())
+        } else if (visible.isEmpty()) {
             Box(Modifier.weight(1f).fillMaxWidth().padding(24.dp), contentAlignment = Alignment.Center) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Icon(
@@ -3598,12 +3851,14 @@ private fun PaneBrowser(
                             .background(selectionColor, MaterialTheme.shapes.medium).animateContentSize(tween(180))
                             .combinedClickable(
                                 onClick = {
+                                    onActivate()
                                     if (selected.isNotEmpty()) {
                                         selected = if (checked) selected - item.doc.uri.toString() else selected + item.doc.uri.toString()
                                         anchorIndex = index
                                     } else if (item.isDirectory) onOpen(item.doc) else openPreview(item)
                                 },
                                 onLongClick = {
+                                    onActivate()
                                     selected = selected + item.doc.uri.toString()
                                     anchorIndex = index
                                 }
@@ -3673,11 +3928,12 @@ private fun PaneBrowser(
                         .background(selectionColor).animateContentSize(tween(180))
                         .combinedClickable(
                             onClick = {
+                                onActivate()
                                 if (selected.isNotEmpty()) selected = if (checked) selected - item.doc.uri.toString() else selected + item.doc.uri.toString()
                                 else if (item.isDirectory) onOpen(item.doc) else openPreview(item)
                                 anchorIndex = index
                             },
-                            onLongClick = { selected = selected + item.doc.uri.toString(); anchorIndex = index }
+                            onLongClick = { onActivate(); selected = selected + item.doc.uri.toString(); anchorIndex = index }
                         ).padding(horizontal = 14.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
                         if (!item.isDirectory && showThumbnails && ((item.mimeType ?: item.doc.type)?.startsWith("video/") == true || (item.mimeType ?: item.doc.type)?.startsWith("image/") == true)) MediaFileThumbnail(item.doc.uri, Modifier.size(52.dp), (item.mimeType ?: item.doc.type).orEmpty())
                         else {
@@ -3714,19 +3970,19 @@ private fun PaneBrowser(
             Surface(Modifier.fillMaxWidth(), color = MaterialTheme.colorScheme.primary, shadowElevation = 5.dp) {
                 Row(Modifier.fillMaxWidth().height(58.dp).padding(horizontal = 10.dp), verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
-                        Text("${selectedItems.size} selected", color = Color.White, style = MaterialTheme.typography.titleMedium,
+                        Text("${selectedItems.size} selected \u2022 ရွေးထားသည်", color = MaterialTheme.colorScheme.onPrimary, style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         Text("${formatBytes(selectedItems.filterNot { it.isDirectory }.sumOf { it.size })} \u2022 ${selectedItems.count { it.isDirectory }} folders",
-                            color = Color.White.copy(alpha = 0.85f), style = MaterialTheme.typography.labelSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            color = MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.85f), style = MaterialTheme.typography.labelSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                     TextButton(onClick = { selected = visible.map { it.doc.uri.toString() }.toSet() }) {
-                        Icon(Icons.Default.SelectAll, null, tint = Color.White); Spacer(Modifier.width(4.dp)); Text("All", color = Color.White)
+                        Icon(Icons.Default.SelectAll, null, tint = MaterialTheme.colorScheme.onPrimary); Spacer(Modifier.width(4.dp)); Text("All \u2022 အားလုံး", color = MaterialTheme.colorScheme.onPrimary)
                     }
                     TextButton(onClick = { selectInterval() }, enabled = selected.size > 1) {
-                        Icon(Icons.Default.SwapHoriz, null, tint = Color.White); Spacer(Modifier.width(4.dp)); Text("Range", color = Color.White)
+                        Icon(Icons.Default.SwapHoriz, null, tint = MaterialTheme.colorScheme.onPrimary); Spacer(Modifier.width(4.dp)); Text("Range", color = MaterialTheme.colorScheme.onPrimary)
                     }
                     IconButton(onClick = { selected = emptySet(); anchorIndex = -1; selectedMoreExpanded = false }) {
-                        Icon(Icons.Default.Close, "Cancel selection", tint = Color.White)
+                        Icon(Icons.Default.Close, "Cancel selection", tint = MaterialTheme.colorScheme.onPrimary)
                     }
                 }
             }
@@ -3742,14 +3998,15 @@ private fun PaneBrowser(
                                 color = if (enabled) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f))
                         }
                     }
-                    SelectionAction(Icons.Default.ContentCopy, "Copy") { onCopy(selectedItems.map { it.doc.uri }) }
-                    SelectionAction(Icons.Default.ContentCut, "Cut") { onCut(selectedItems.map { it.doc.uri }) }
-                    SelectionAction(Icons.Default.DeleteOutline, "Delete", selectedItems.isNotEmpty()) {
-                        val targets = selectedItems
-                        selected = emptySet(); anchorIndex = -1
-                        onDeleteSelection(targets)
+                    SelectionAction(Icons.Default.ContentCopy, "Copy \u2022 ကူး", selectedItems.isNotEmpty()) { onCopy(selectedItems.map { it.doc.uri }) }
+                    SelectionAction(Icons.Default.ContentCut, "Cut \u2022 ဖြတ်", selectedItems.isNotEmpty()) { onCut(selectedItems.map { it.doc.uri }) }
+                    SelectionAction(Icons.Default.DeleteOutline, "Delete \u2022 ဖျက်", selectedItems.isNotEmpty()) {
+                        // Keep selection until delete actually runs; cancelling
+                        // the confirmation must not lose it. Deleted items are
+                        // pruned from selection when the listing refreshes.
+                        onDeleteSelection(selectedItems)
                     }
-                    SelectionAction(Icons.Default.DriveFileRenameOutline, "Rename", actionPolicy.canManageSingleItem) {
+                    SelectionAction(Icons.Default.DriveFileRenameOutline, "Rename \u2022 ပြောင်း", actionPolicy.canManageSingleItem) {
                         selectedItems.singleOrNull()?.let(onManage)
                     }
                     if (selectedItems.size == 1 && selectedItems.single().isDirectory) {
@@ -3767,7 +4024,7 @@ private fun PaneBrowser(
                             horizontalAlignment = Alignment.CenterHorizontally) {
                             Icon(Icons.Default.MoreVert, null, modifier = Modifier.size(23.dp))
                             Spacer(Modifier.height(3.dp))
-                            Text("More", style = MaterialTheme.typography.labelSmall, maxLines = 1, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text("More \u2022 နောက်ထပ်", style = MaterialTheme.typography.labelSmall, maxLines = 1, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                         DropdownMenu(expanded = selectedMoreExpanded, onDismissRequest = { selectedMoreExpanded = false }) {
                             if (selectedItems.size == 1 && selectedItems.single().isDirectory) {
@@ -3783,10 +4040,23 @@ private fun PaneBrowser(
                                     }
                                 )
                             }
-                            DropdownMenuItem(text = { Text("Share") }, leadingIcon = { Icon(Icons.Default.Share, null) }, enabled = actionPolicy.canShare, onClick = {
+                            DropdownMenuItem(text = { Text("Share \u2022 မျှဝေရန်") }, leadingIcon = { Icon(Icons.Default.Share, null) }, enabled = actionPolicy.canShare && selectedItems.isNotEmpty(), onClick = {
                                 selectedMoreExpanded = false
-                                val uris = selectedItems.map { it.doc.uri }
                                 runCatching {
+                                    // file:// URIs are rejected by other apps
+                                    // (FileUriExposedException); hand out a
+                                    // FileProvider content:// URI instead.
+                                    // content:// (SAF) URIs pass through as-is.
+                                    val uris = selectedItems.map { item ->
+                                        val uri = item.doc.uri
+                                        if (uri.scheme == "file") {
+                                            FileProvider.getUriForFile(
+                                                context,
+                                                context.packageName + ".fileprovider",
+                                                File(uri.path ?: error("Invalid file path"))
+                                            )
+                                        } else uri
+                                    }
                                     val shareIntent = Intent(Intent.ACTION_SEND_MULTIPLE).apply {
                                         type = "*/*"
                                         putParcelableArrayListExtra(Intent.EXTRA_STREAM, ArrayList(uris))
@@ -3817,14 +4087,12 @@ private fun PaneBrowser(
                             DropdownMenuItem(text = { Text("Rename") }, leadingIcon = { Icon(Icons.Default.DriveFileRenameOutline, null) }, enabled = selectedItems.size == 1, onClick = {
                                 selectedMoreExpanded = false; selectedItems.singleOrNull()?.let(onManage)
                             })
-                            DropdownMenuItem(text = { Text("Delete") }, leadingIcon = { Icon(Icons.Default.DeleteOutline, null, tint = MaterialTheme.colorScheme.error) }, enabled = selectedItems.isNotEmpty(), onClick = {
+                            DropdownMenuItem(text = { Text("Delete \u2022 ဖျက်ရန်") }, leadingIcon = { Icon(Icons.Default.DeleteOutline, null, tint = MaterialTheme.colorScheme.error) }, enabled = selectedItems.isNotEmpty(), onClick = {
                                 selectedMoreExpanded = false
-                                val targets = selectedItems
-                                selected = emptySet(); anchorIndex = -1
-                                onDeleteSelection(targets)
+                                onDeleteSelection(selectedItems)
                             })
-                            DropdownMenuItem(text = { Text("Copy to clipboard") }, leadingIcon = { Icon(Icons.Default.ContentCopy, null) }, onClick = { selectedMoreExpanded = false; onCopy(selectedItems.map { it.doc.uri }) })
-                            DropdownMenuItem(text = { Text("Move to clipboard") }, leadingIcon = { Icon(Icons.Default.DriveFileMove, null) }, onClick = { selectedMoreExpanded = false; onCut(selectedItems.map { it.doc.uri }) })
+                            DropdownMenuItem(text = { Text("Copy to clipboard \u2022 ကူးရန်") }, leadingIcon = { Icon(Icons.Default.ContentCopy, null) }, enabled = selectedItems.isNotEmpty(), onClick = { selectedMoreExpanded = false; onCopy(selectedItems.map { it.doc.uri }) })
+                            DropdownMenuItem(text = { Text("Move to clipboard \u2022 ရွှေ့ရန်") }, leadingIcon = { Icon(Icons.Default.DriveFileMove, null) }, enabled = selectedItems.isNotEmpty(), onClick = { selectedMoreExpanded = false; onCut(selectedItems.map { it.doc.uri }) })
                             DropdownMenuItem(text = { Text("Invert selection") }, leadingIcon = { Icon(Icons.Default.Flip, null) }, onClick = {
                                 selectedMoreExpanded = false
                                 selected = visible.map { it.doc.uri.toString() }.filterNot { it in selected }.toSet()

@@ -54,7 +54,11 @@ private data class StorageAnalysis(
     val duplicateCheckCapped: Boolean
 )
 
-private fun analyzeStorage(root: File, isCancelled: () -> Boolean): StorageAnalysis {
+private fun analyzeStorage(
+    root: File,
+    isCancelled: () -> Boolean,
+    onProgress: (scanned: Int, files: Int) -> Unit = { _, _ -> }
+): StorageAnalysis {
     val canonicalRoot = root.canonicalFile
     val stack = ArrayDeque<File>().apply { add(canonicalRoot) }
     val visitedDirectories = hashSetOf(canonicalRoot.path)
@@ -68,7 +72,10 @@ private fun analyzeStorage(root: File, isCancelled: () -> Boolean): StorageAnaly
     while (stack.isNotEmpty() && scanned < maxEntries) {
         if (isCancelled()) throw CancellationException("Scan cancelled")
         val current = stack.removeLast()
-        val children = runCatching { current.listFiles() }.getOrElse { errors++; null } ?: continue
+        // A null listing (unreadable folder) is an error, not an empty
+        // folder: count it so partial results are reported honestly.
+        val children = runCatching { current.listFiles() }.getOrNull()
+        if (children == null) { errors++; continue }
         for (child in children) {
             if (scanned >= maxEntries) {
                 // Unprocessed children remain in this folder, even when the
@@ -77,6 +84,7 @@ private fun analyzeStorage(root: File, isCancelled: () -> Boolean): StorageAnaly
                 break
             }
             scanned++
+            if (scanned % 500 == 0) onProgress(scanned, files.size)
             val path = try { child.canonicalFile } catch (_: Exception) { errors++; continue }
             if (!path.toPath().startsWith(canonicalRoot.toPath())) continue
             val relative = runCatching { canonicalRoot.toPath().relativize(path.toPath()).toString() }.getOrDefault("")
@@ -98,25 +106,51 @@ private fun analyzeStorage(root: File, isCancelled: () -> Boolean): StorageAnaly
         }
     }
     val duplicateCandidateGroups = sizeCandidates.values.filter { it.size > 1 }
+    // Partial-hash prefilter: same-size files are first grouped by a hash
+    // of their first+last 64KB; only partial matches pay for a full
+    // SHA-256. Exactness is unchanged (full hash still decides).
+    fun partialHash(file: File): String? = runCatching {
+        val digest = MessageDigest.getInstance("SHA-256")
+        val length = file.length()
+        java.io.RandomAccessFile(file, "r").use { raf ->
+            val head = ByteArray(minOf(64 * 1024L, length).toInt())
+            raf.readFully(head); digest.update(head)
+            if (length > 64 * 1024L) {
+                val tail = ByteArray(64 * 1024)
+                raf.seek(length - tail.size); raf.readFully(tail); digest.update(tail)
+            }
+        }
+        digest.digest().joinToString("") { "%02x".format(it) }
+    }.getOrNull()
     val duplicateGroups = duplicateCandidateGroups
         .take(250)
         .flatMap { sameSize ->
             sameSize.groupBy { file ->
                 if (isCancelled()) throw CancellationException("Scan cancelled")
-                runCatching {
-                    val digest = MessageDigest.getInstance("SHA-256")
-                    FileInputStream(file).use { input ->
-                        val buffer = ByteArray(256 * 1024)
-                        while (true) {
-                            if (isCancelled()) throw CancellationException("Scan cancelled")
-                            val n = input.read(buffer); if (n < 0) break; digest.update(buffer, 0, n)
-                        }
+                partialHash(file)
+            }.filterKeys { it != null }.values.filter { it.size > 1 }
+                .flatMap { partialMatches ->
+                    partialMatches.groupBy { file ->
+                        if (isCancelled()) throw CancellationException("Scan cancelled")
+                        runCatching {
+                            val digest = MessageDigest.getInstance("SHA-256")
+                            FileInputStream(file).use { input ->
+                                val buffer = ByteArray(256 * 1024)
+                                while (true) {
+                                    if (isCancelled()) throw CancellationException("Scan cancelled")
+                                    val n = input.read(buffer); if (n < 0) break; digest.update(buffer, 0, n)
+                                }
+                            }
+                            digest.digest().joinToString("") { "%02x".format(it) }
+                        }.getOrNull()
+                    }.filterKeys { it != null }.values.filter { it.size > 1 }.map { group ->
+                        group.map { file -> AnalyzedFile(file, file.length()) }
                     }
-                    digest.digest().joinToString("") { "%02x".format(it) }
-                }.getOrNull()
-            }.filterKeys { it != null }.values.filter { it.size > 1 }.map { group ->
-                group.map { file -> AnalyzedFile(file, file.length()) }
-            }
+                }
+        }
+        // Most reclaimable space first.
+        .sortedByDescending { group ->
+            (group.firstOrNull()?.size ?: 0L) * (group.size - 1).coerceAtLeast(0)
         }
     return StorageAnalysis(
         files.sortedByDescending { it.size }, total, scanned, duplicateGroups, errors,
@@ -228,13 +262,19 @@ fun StorageAnalyzerScreen(modifier: Modifier = Modifier) {
         scanJob = scope.launch {
             try {
                 val result = withContext(Dispatchers.IO) {
-                    analyzeStorage(android.os.Environment.getExternalStorageDirectory()) {
-                        scanJob?.isCancelled == true
-                    }
+                    analyzeStorage(
+                        android.os.Environment.getExternalStorageDirectory(),
+                        isCancelled = { scanJob?.isCancelled == true },
+                        onProgress = { scannedCount, fileCount ->
+                            status = "Scanning storage… $scannedCount entries checked • " +
+                                "$fileCount files found • စစ်ဆေးနေသည်…"
+                        }
+                    )
                 }
                 analysis = result
                 status = buildString {
-                    append("Scanned ${result.scannedCount} entries")
+                    append("Scanned ${result.scannedCount} entries • ${result.files.size} files • " +
+                        "${result.duplicateGroups.size} duplicate group(s)")
                     if (result.errors > 0) append(" • ${result.errors} unreadable")
                     if (result.entryLimitHit) append(" • stopped at the 50,000-entry safety limit, results are partial")
                     if (result.duplicateCheckCapped) append(" • duplicate check capped at 250 same-size groups")
@@ -252,13 +292,13 @@ fun StorageAnalyzerScreen(modifier: Modifier = Modifier) {
     }
 
     Column(modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        Card(Modifier.fillMaxWidth()) {
+        Card(Modifier.fillMaxWidth(), shape = RoundedCornerShape(20.dp)) {
             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Icon(Icons.Default.Analytics, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(30.dp))
                     Spacer(Modifier.width(10.dp))
                     Column(Modifier.weight(1f)) {
-                        Text("Storage Analyzer", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                        Text("Storage Analyzer • သိုလှောင်မှု စစ်ဆေးရန်", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
                         Text("Large files • Exact duplicates • သိုလှောင်မှု စစ်ဆေးရန်", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
@@ -272,7 +312,7 @@ fun StorageAnalyzerScreen(modifier: Modifier = Modifier) {
                     val usedFraction = if (totalBytes > 0) 1f - freeBytes.toFloat() / totalBytes.toFloat() else 0f
                     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Row(Modifier.fillMaxWidth()) {
-                            Text("Internal storage", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                            Text("Internal storage • ဖုန်းသိုလှောင်မှု", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
                             Text("${analyzerBytes(freeBytes)} free of ${analyzerBytes(totalBytes)}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                         LinearProgressIndicator(progress = { usedFraction.coerceIn(0f, 1f) }, modifier = Modifier.fillMaxWidth())
@@ -290,7 +330,7 @@ fun StorageAnalyzerScreen(modifier: Modifier = Modifier) {
                             verticalArrangement = Arrangement.spacedBy(9.dp)
                         ) {
                             StorageScanVisual()
-                            Text("Analyzing your storage", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                            Text("Analyzing your storage • စစ်ဆေးနေသည်", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                             Text("Discovering files and calculating storage usage", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             LinearProgressIndicator(Modifier.fillMaxWidth(0.78f))
                             Text("Scanning folders  •  Checking file sizes  •  Verifying duplicates (SHA-256)", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center)
@@ -305,7 +345,7 @@ fun StorageAnalyzerScreen(modifier: Modifier = Modifier) {
                     Button(onClick = { startScan() }, enabled = !scanning, modifier = Modifier.fillMaxWidth()) {
                         Icon(Icons.Default.Refresh, null)
                         Spacer(Modifier.width(8.dp))
-                        Text(if (analysis == null) "Scan storage" else "Scan again")
+                        Text(if (analysis == null) "Scan storage • စစ်ဆေးရန်" else "Scan again • ပြန်စစ်ရန်")
                     }
                     Text(status, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     Text(
@@ -331,7 +371,7 @@ fun StorageAnalyzerScreen(modifier: Modifier = Modifier) {
                                 android.net.Uri.parse("package:" + context.packageName)
                             ))
                         }
-                    }, modifier = Modifier.fillMaxWidth()) { Text("Grant storage access") }
+                    }, modifier = Modifier.fillMaxWidth()) { Text("Grant storage access • ခွင့်ပြုရန်") }
                 }
             }
         }
@@ -340,12 +380,12 @@ fun StorageAnalyzerScreen(modifier: Modifier = Modifier) {
                 Card(Modifier.weight(1f)) { Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Icon(Icons.Default.Storage, null, tint = MaterialTheme.colorScheme.primary)
                     Text(analyzerBytes(result.totalBytes), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Text("Scanned file size", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2)
+                    Text("Scanned file size • စစ်ပြီး အရွယ်အစား", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2)
                 } }
                 Card(Modifier.weight(1f)) { Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Icon(Icons.Default.Folder, null, tint = MaterialTheme.colorScheme.primary)
                     Text("${result.files.size}", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Text("Files found", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2)
+                    Text("Files found • တွေ့သော file", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2)
                 } }
                 Card(Modifier.weight(1f)) { Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Icon(Icons.Default.WarningAmber, null, tint = MaterialTheme.colorScheme.tertiary)
@@ -357,13 +397,14 @@ fun StorageAnalyzerScreen(modifier: Modifier = Modifier) {
                 } }
             }
             SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
-                listOf("Large files", "Duplicates").forEachIndexed { index, label ->
-                    SegmentedButton(selected = selectedSection == label, onClick = { selectedSection = label },
-                        shape = SegmentedButtonDefaults.itemShape(index, 2)) { Text(label) }
-                }
+                listOf("Large files" to "Large files • file ကြီးများ", "Duplicates" to "Duplicates • ထပ်တူများ")
+                    .forEachIndexed { index, (value, label) ->
+                        SegmentedButton(selected = selectedSection == value, onClick = { selectedSection = value },
+                            shape = SegmentedButtonDefaults.itemShape(index, 2)) { Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+                    }
             }
             if (selectedSection == "Large files") {
-                Text("Minimum file size", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+                Text("Minimum file size • အနည်းဆုံး အရွယ်အစား", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
                 SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
                     listOf("100 MB" to 100L, "500 MB" to 500L, "1 GB" to 1024L, "All" to 0L).forEachIndexed { index, option ->
                         SegmentedButton(

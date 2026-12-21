@@ -5,6 +5,9 @@ import android.content.Intent
 import android.content.Context
 import android.media.AudioManager
 import android.media.audiofx.Equalizer
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.exoplayer.ExoPlayer
@@ -20,6 +23,20 @@ class PlaybackService : MediaSessionService() {
     private var player: ExoPlayer? = null
     private var mediaSession: MediaSession? = null
     private var audioEqualizer: Equalizer? = null
+    private val sleepHandler = Handler(Looper.getMainLooper())
+    // The deadline lives in the companion (below), so closing the player
+    // screen does not cancel it: this service keeps checking and pauses
+    // playback when it passes, even with no UI composed.
+    private val sleepCheck = object : Runnable {
+        override fun run() {
+            val deadline = sleepDeadlineElapsedMs
+            if (deadline > 0L && SystemClock.elapsedRealtime() >= deadline) {
+                sleepDeadlineElapsedMs = 0L
+                player?.pause()
+            }
+            sleepHandler.postDelayed(this, 500L)
+        }
+    }
 
     override fun onCreate() {
         super.onCreate()
@@ -51,6 +68,9 @@ class PlaybackService : MediaSessionService() {
             .build()
 
         player = exoPlayer
+        activePlayer = exoPlayer
+        sleepHandler.removeCallbacks(sleepCheck)
+        sleepHandler.postDelayed(sleepCheck, 500L)
         val audioManager = getSystemService(Context.AUDIO_SERVICE) as AudioManager
         val audioSessionId = audioManager.generateAudioSessionId()
         if (audioSessionId > 0) {
@@ -82,6 +102,29 @@ class PlaybackService : MediaSessionService() {
     companion object {
         @Volatile private var activeEqualizer: Equalizer? = null
         @Volatile private var appContext: Context? = null
+        @Volatile private var activePlayer: ExoPlayer? = null
+        // Sleep-timer deadline (elapsedRealtime clock). Held here, not in
+        // the player UI, so it survives the player screen closing; the
+        // running service pauses playback when it passes.
+        @Volatile private var sleepDeadlineElapsedMs: Long = 0L
+        // Manual band edits must report/persist preset -1 even on devices
+        // whose Equalizer keeps returning the last preset after a band
+        // change (otherwise restore would re-apply that preset and wipe
+        // the manual bands).
+        @Volatile private var eqPresetOverride: Int? = null
+
+        fun setSleepTimerMinutes(minutes: Int) {
+            sleepDeadlineElapsedMs = if (minutes <= 0) 0L
+                else SystemClock.elapsedRealtime() + minutes * 60_000L
+        }
+
+        fun clearSleepTimer() { sleepDeadlineElapsedMs = 0L }
+
+        fun sleepRemainingMs(): Long {
+            val deadline = sleepDeadlineElapsedMs
+            if (deadline <= 0L) return 0L
+            return (deadline - SystemClock.elapsedRealtime()).coerceAtLeast(0L)
+        }
 
         // Equalizer settings survive process death / service restart.
         private fun persistEqualizer() {
@@ -92,7 +135,7 @@ class PlaybackService : MediaSessionService() {
                     .joinToString(",") { effect.getBandLevel(it.toShort()).toString() }
                 context.getSharedPreferences("media_player_settings", Context.MODE_PRIVATE).edit()
                     .putBoolean("eq_enabled", effect.enabled)
-                    .putInt("eq_preset", effect.currentPreset.toInt())
+                    .putInt("eq_preset", eqPresetOverride ?: effect.currentPreset.toInt())
                     .putString("eq_bands", bands)
                     .apply()
             }
@@ -104,6 +147,7 @@ class PlaybackService : MediaSessionService() {
             runCatching {
                 val prefs = context.getSharedPreferences("media_player_settings", Context.MODE_PRIVATE)
                 val preset = prefs.getInt("eq_preset", -1)
+                eqPresetOverride = if (preset in 0 until effect.numberOfPresets.toInt()) preset else -1
                 if (preset in 0 until effect.numberOfPresets.toInt()) {
                     effect.usePreset(preset.toShort())
                 } else {
@@ -134,25 +178,33 @@ class PlaybackService : MediaSessionService() {
                 range[0].toInt(),
                 range[1].toInt(),
                 (0 until effect.numberOfPresets.toInt()).map { effect.getPresetName(it.toShort()) },
-                effect.currentPreset.toInt()
+                eqPresetOverride ?: effect.currentPreset.toInt()
             )
         }.getOrNull()
 
         fun setEqualizerEnabled(enabled: Boolean) { runCatching { activeEqualizer?.enabled = enabled }; persistEqualizer() }
-        fun setEqualizerBand(band: Int, level: Int) {
+        fun setEqualizerBand(band: Int, level: Int, persist: Boolean = true) {
             runCatching {
                 val effect = activeEqualizer ?: return
                 if (band in 0 until effect.numberOfBands.toInt()) {
                     val range = effect.bandLevelRange
                     effect.setBandLevel(band.toShort(), level.coerceIn(range[0].toInt(), range[1].toInt()).toShort())
+                    // A manual band change is no longer any preset.
+                    eqPresetOverride = -1
                 }
             }
-            persistEqualizer()
+            if (persist) persistEqualizer()
         }
+
+        /** Persist current EQ state (call when a slider drag finishes). */
+        fun persistEqualizerSettings() { persistEqualizer() }
         fun useEqualizerPreset(preset: Int) {
             runCatching {
                 val effect = activeEqualizer ?: return
-                if (preset in 0 until effect.numberOfPresets.toInt()) effect.usePreset(preset.toShort())
+                if (preset in 0 until effect.numberOfPresets.toInt()) {
+                    effect.usePreset(preset.toShort())
+                    eqPresetOverride = preset
+                }
             }
             persistEqualizer()
         }
@@ -167,6 +219,8 @@ class PlaybackService : MediaSessionService() {
     }
 
     override fun onDestroy() {
+        sleepHandler.removeCallbacks(sleepCheck)
+        if (activePlayer === player) activePlayer = null
         // Release the session before its player so no controller can dispatch new commands.
         runCatching { audioEqualizer?.release() }
         audioEqualizer = null

@@ -1,5 +1,6 @@
 package com.profilemanager
 
+import android.app.Activity
 import android.content.ClipData
 import android.content.ContentUris
 import android.content.Context
@@ -10,6 +11,9 @@ import android.os.Environment
 import android.provider.DocumentsContract
 import android.provider.MediaStore
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.IntentSenderRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -33,6 +37,7 @@ import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.FolderZip
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Movie
@@ -56,6 +61,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -158,7 +164,8 @@ internal data class ExportFile(
     val category: String
 )
 
-internal suspend fun loadExportFiles(context: Context): List<ExportFile> = withContext(Dispatchers.IO) {
+/** Null on failure (query/provider error) — never confused with empty. */
+internal suspend fun loadExportFiles(context: Context): List<ExportFile>? = withContext(Dispatchers.IO) {
     runCatching {
         val collection = MediaStore.Files.getContentUri("external")
         val hasRelativePath = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
@@ -210,7 +217,7 @@ internal suspend fun loadExportFiles(context: Context): List<ExportFile> = withC
             }
         }
         found
-    }.getOrDefault(emptyList())
+    }.getOrNull()
 }
 
 /** "Download/Pro File Manager/Converted Images/" -> "Converted Images". */
@@ -333,6 +340,7 @@ internal fun ExportsHubScreen(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var files by remember { mutableStateOf<List<ExportFile>?>(null) }
+    var loadError by remember { mutableStateOf(false) }
     var openCategory by remember { mutableStateOf<String?>(null) }
     var deleteTarget by remember { mutableStateOf<ExportFile?>(null) }
     var refreshToken by remember { mutableStateOf(0) }
@@ -340,8 +348,50 @@ internal fun ExportsHubScreen(
 
     LaunchedEffect(refreshToken) {
         loading = true
-        files = loadExportFiles(context)
+        val result = loadExportFiles(context)
+        if (result != null) {
+            files = result
+            loadError = false
+        } else {
+            // Keep any previously loaded list visible behind the error.
+            loadError = true
+        }
         loading = false
+    }
+
+    // (11) Exports can appear/change while this screen is covered or the
+    // app is backgrounded (converter, share targets, Files app): refresh
+    // whenever the screen resumes.
+    val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
+                refreshToken++
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    // (13) Delete consent (API 30+ MediaStore.createDeleteRequest): when a
+    // direct delete is refused (e.g. file not owned by this app), the
+    // system asks the user instead of the delete just failing.
+    var consentDeleteName by remember { mutableStateOf<String?>(null) }
+    val deleteConsentLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartIntentSenderForResult()
+    ) { result ->
+        val name = consentDeleteName
+        consentDeleteName = null
+        android.widget.Toast.makeText(
+            context,
+            if (result.resultCode == Activity.RESULT_OK) {
+                "Deleted ${name ?: "file"}"
+            } else {
+                "Not deleted — permission was not granted. • ခွင့်ပြုချက် မရသောကြောင့် မဖျက်ပါ။"
+            },
+            android.widget.Toast.LENGTH_SHORT
+        ).show()
+        refreshToken++
     }
 
     // Back from a category returns to the Exports list, not out of the tab.
@@ -382,7 +432,58 @@ internal fun ExportsHubScreen(
                 }
             }
             Spacer(Modifier.height(12.dp))
-            if (all == null) {
+            if (loadError && all != null) {
+                Card(
+                    Modifier.fillMaxWidth(),
+                    colors = CardDefaults.cardColors(
+                        containerColor = MaterialTheme.colorScheme.errorContainer
+                    )
+                ) {
+                    Row(
+                        Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            Icons.Default.ErrorOutline, null,
+                            tint = MaterialTheme.colorScheme.onErrorContainer
+                        )
+                        Spacer(Modifier.width(10.dp))
+                        Text(
+                            "Could not refresh exports — showing the last loaded list. • ပြန်ဖတ်၍မရပါ။",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onErrorContainer,
+                            modifier = Modifier.weight(1f)
+                        )
+                        TextButton(onClick = { refreshToken++ }, enabled = !loading) {
+                            Text("Retry • ပြန်ကြိုးစားရန်")
+                        }
+                    }
+                }
+                Spacer(Modifier.height(12.dp))
+            }
+            if (all == null && loadError && !loading) {
+                Column(
+                    Modifier.fillMaxWidth().padding(32.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Icon(
+                        Icons.Default.ErrorOutline, null,
+                        tint = MaterialTheme.colorScheme.error,
+                        modifier = Modifier.size(48.dp)
+                    )
+                    Text(
+                        "Could not load exports. This is a loading failure, " +
+                            "not an empty Exports hub.\nထုတ်ထားသောဖိုင်များ ဖတ်၍မရပါ။",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        textAlign = TextAlign.Center
+                    )
+                    TextButton(onClick = { refreshToken++ }) {
+                        Text("Retry • ပြန်ကြိုးစားရန်")
+                    }
+                }
+            } else if (all == null) {
                 Column(
                     Modifier.fillMaxWidth().padding(32.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
@@ -469,7 +570,28 @@ internal fun ExportsHubScreen(
                 }
             }
             Spacer(Modifier.height(8.dp))
-            if (categoryFiles.isEmpty()) {
+            if (categoryFiles.isEmpty() && loadError && all == null) {
+                Column(
+                    Modifier.fillMaxWidth().padding(32.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Icon(
+                        Icons.Default.ErrorOutline, null,
+                        tint = MaterialTheme.colorScheme.error,
+                        modifier = Modifier.size(48.dp)
+                    )
+                    Text(
+                        "Could not load exports.\nထုတ်ထားသောဖိုင်များ ဖတ်၍မရပါ။",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        textAlign = TextAlign.Center
+                    )
+                    TextButton(onClick = { refreshToken++ }, enabled = !loading) {
+                        Text("Retry • ပြန်ကြိုးစားရန်")
+                    }
+                }
+            } else if (categoryFiles.isEmpty()) {
                 Column(
                     Modifier.fillMaxWidth().padding(32.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
@@ -556,14 +678,48 @@ internal fun ExportsHubScreen(
                     deleteTarget = null
                     scope.launch {
                         val deleted = withContext(Dispatchers.IO) {
-                            runCatching { context.contentResolver.delete(file.uri, null, null) > 0 }.getOrDefault(false)
+                            runCatching {
+                                context.contentResolver.delete(file.uri, null, null) > 0
+                            }.getOrDefault(false)
                         }
-                        android.widget.Toast.makeText(
-                            context,
-                            if (deleted) "Deleted ${file.name}" else "Could not delete this file.",
-                            android.widget.Toast.LENGTH_SHORT
-                        ).show()
-                        refreshToken++
+                        if (deleted) {
+                            android.widget.Toast.makeText(
+                                context, "Deleted ${file.name}",
+                                android.widget.Toast.LENGTH_SHORT
+                            ).show()
+                            refreshToken++
+                        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                            // Refused (RecoverableSecurityException-style
+                            // ownership block): ask the user via the
+                            // system delete-consent dialog.
+                            val launched = runCatching {
+                                val request = MediaStore.createDeleteRequest(
+                                    context.contentResolver, listOf(file.uri)
+                                )
+                                consentDeleteName = file.name
+                                deleteConsentLauncher.launch(
+                                    IntentSenderRequest.Builder(request.intentSender).build()
+                                )
+                            }.isSuccess
+                            if (!launched) {
+                                consentDeleteName = null
+                                android.widget.Toast.makeText(
+                                    context,
+                                    "Could not delete — permission needed. " +
+                                        "Delete it from the Files app. • ခွင့်ပြုချက် လိုအပ်သည်။",
+                                    android.widget.Toast.LENGTH_LONG
+                                ).show()
+                                refreshToken++
+                            }
+                        } else {
+                            android.widget.Toast.makeText(
+                                context,
+                                "Could not delete — permission needed. " +
+                                    "Delete it from the Files app. • ခွင့်ပြုချက် လိုအပ်သည်။",
+                                android.widget.Toast.LENGTH_LONG
+                            ).show()
+                            refreshToken++
+                        }
                     }
                 }) { Text("Delete", color = MaterialTheme.colorScheme.error) }
             },

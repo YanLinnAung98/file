@@ -9,6 +9,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
@@ -67,7 +68,7 @@ internal fun AppSettingsScreen(
         }
 
         SettingsSection(title = "Appearance • အသွင်အပြင်", icon = Icons.Default.Palette) {
-            Text("Theme", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+            Text("Theme • အသွင်အပြင်", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
             Text("Follow your device or choose a fixed appearance.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 listOf("System", "Light", "Dark").forEach { option ->
@@ -89,7 +90,7 @@ internal fun AppSettingsScreen(
                 }
             }
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-            Text("Accent color", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+            Text("Accent color • အရောင်", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
             Text("Changes the app bar and primary action colors.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
                 appAccentOptions.entries.toList().chunked(4).forEach { rowOptions ->
@@ -119,7 +120,7 @@ internal fun AppSettingsScreen(
 
         SettingsSection(title = "File browsing • ဖိုင်ကြည့်ရှုမှု", icon = Icons.Default.FolderOpen) {
             SettingsSwitchRow(
-                title = "Default grid view",
+                title = "Default grid view • ကွက်ပုံစံ",
                 description = "Show files as icon tiles instead of a list.",
                 checked = gridMode,
                 onCheckedChange = onGridModeChange,
@@ -127,7 +128,7 @@ internal fun AppSettingsScreen(
             )
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
             SettingsSwitchRow(
-                title = "Video thumbnails",
+                title = "Video thumbnails • ဗီဒီယို ပုံငယ်",
                 description = "Display thumbnail previews where available.",
                 checked = showThumbnails,
                 onCheckedChange = onThumbnailsChange,
@@ -135,7 +136,7 @@ internal fun AppSettingsScreen(
             )
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
             SettingsSwitchRow(
-                title = "Show hidden and system files",
+                title = "Show hidden and system files • ဖုံးထားသော file များ",
                 description = "Include hidden entries while browsing folders.",
                 checked = showHiddenFiles,
                 onCheckedChange = onShowHiddenFilesChange,
@@ -147,21 +148,31 @@ internal fun AppSettingsScreen(
 
         SettingsSection(title = "Safety • လုံခြုံရေး", icon = Icons.Default.Security) {
             SettingsSwitchRow(
-                title = "Confirm before deleting",
+                title = "Confirm before deleting • ဖျက်ခင် အတည်ပြုရန်",
                 description = "Ask for confirmation before files are deleted. Phone files go to the Recycle Bin; USB/SD deletes are permanent.",
                 checked = confirmBeforeDelete,
                 onCheckedChange = onConfirmBeforeDeleteChange,
                 icon = Icons.Default.DeleteOutline
             )
+            if (!confirmBeforeDelete) {
+                Text(
+                    "Warning: confirmation is OFF: deletes happen immediately with no warning. " +
+                        "USB/SD (stick) deletes are PERMANENT and never enter the Recycle Bin — " +
+                        "they cannot be undone. • အတည်ပြုမှု ပိတ်ထားသည် — Stick က ဖျက်တာတွေ အပြီးဖျက်ပြီး ပြန်ယူ၍ မရပါ။",
+                    style = MaterialTheme.typography.bodySmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.error
+                )
+            }
         }
 
         RecycleBinSettingsSection()
 
-        Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)) {
-            Row(Modifier.fillMaxWidth().padding(14.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        Card(shape = RoundedCornerShape(16.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)) {
+            Row(Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 Icon(Icons.Default.OfflineBolt, null, tint = MaterialTheme.colorScheme.primary)
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text("Private and offline", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                    Text("Private and offline • ကိုယ်ပိုင်၊ အင်တာနက်မလို", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
                     Text("Appearance and browsing preferences are stored on this device.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
@@ -178,10 +189,11 @@ private fun SettingsSection(
 ) {
     Card(
         Modifier.animateContentSize(tween(220)),
+        shape = RoundedCornerShape(16.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
     ) {
-        Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 Surface(shape = CircleShape, color = MaterialTheme.colorScheme.primaryContainer) {
                     Icon(icon, null, tint = MaterialTheme.colorScheme.onPrimaryContainer, modifier = Modifier.padding(7.dp).size(19.dp))
@@ -256,7 +268,9 @@ private fun CopyVerifyModeSection() {
             onClick = { select(DurableTransferWorker.COPY_MODE_FAST) }
         )
         Text(
-            "Applies to copy jobs that have not started yet. Existing files are always skipped, never overwritten.",
+            "Applies to copy jobs that have not started yet. If a destination file already exists, " +
+                "you choose at paste time whether to skip it or replace it — nothing is overwritten " +
+                "without that choice. • နာမည်တူ ရှိရင် paste လုပ်ချိန်မှာ ကျော်မလား အစားထိုးမလား ရွေးရသည်။",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )

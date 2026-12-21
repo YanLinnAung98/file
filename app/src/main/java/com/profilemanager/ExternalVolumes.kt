@@ -40,6 +40,9 @@ internal data class ExternalVolumeInfo(
         get() = state == Environment.MEDIA_MOUNTED || state == Environment.MEDIA_MOUNTED_READ_ONLY
     val readOnly: Boolean
         get() = state == Environment.MEDIA_MOUNTED_READ_ONLY
+    /** True only when mounted read-write; destinations must check this. */
+    val writable: Boolean
+        get() = state == Environment.MEDIA_MOUNTED
 
     /** Stable identity for matching panes/grants to this volume. */
     val key: String get() = (uuid ?: path ?: description).lowercase()
@@ -53,6 +56,9 @@ internal object ExternalVolumes {
             val manager = context.getSystemService(StorageManager::class.java)
             manager?.storageVolumes.orEmpty().forEach { volume ->
                 if (volume.isPrimary) return@forEach
+                // Only removable media belongs in the USB/SD pane; adopted/
+                // internal extra volumes must not masquerade as a stick.
+                if (!runCatching { volume.isRemovable }.getOrDefault(false)) return@forEach
                 val uuid = runCatching { volume.uuid }.getOrNull()?.takeIf { it.isNotBlank() }
                 val directory: File? = when {
                     Build.VERSION.SDK_INT >= Build.VERSION_CODES.R ->
@@ -67,15 +73,19 @@ internal object ExternalVolumes {
                     }.getOrDefault(Environment.MEDIA_UNKNOWN)
                     else -> Environment.MEDIA_UNKNOWN
                 }
-                // A volume Android lists but reports unmounted/ejected is not
-                // shown as connected; it reappears here once truly mounted.
-                if (state != Environment.MEDIA_MOUNTED &&
-                    state != Environment.MEDIA_MOUNTED_READ_ONLY &&
-                    state != Environment.MEDIA_UNKNOWN
-                ) return@forEach
-                val description = runCatching { volume.getDescription(context) }.getOrNull()
+                val label = runCatching { volume.getDescription(context) }.getOrNull()
                     ?.takeIf { it.isNotBlank() }
-                    ?: "USB / SD Storage"
+                // Require a truly mounted volume. The one exception: some
+                // OEMs report MEDIA_UNKNOWN for a mounted stick — accept it
+                // only with a real label AND an existing, listable mount
+                // directory, never on the volume entry alone.
+                val mountedState = state == Environment.MEDIA_MOUNTED ||
+                    state == Environment.MEDIA_MOUNTED_READ_ONLY
+                val unknownButPresent = state == Environment.MEDIA_UNKNOWN &&
+                    label != null && directory?.isDirectory == true &&
+                    runCatching { directory?.listFiles() != null }.getOrDefault(false)
+                if (!mountedState && !unknownButPresent) return@forEach
+                val description = label ?: "USB / SD Storage"
                 val (total, free) = capacityOf(path)
                 val info = ExternalVolumeInfo(
                     uuid = uuid,
@@ -83,9 +93,9 @@ internal object ExternalVolumes {
                     path = path,
                     totalBytes = total,
                     freeBytes = free,
-                    state = if (state == Environment.MEDIA_UNKNOWN && directory?.exists() == true) {
-                        Environment.MEDIA_MOUNTED
-                    } else state,
+                    // Unknown-but-present stays UNKNOWN (mounted=false):
+                    // shown for browsing via SAF, never assumed writable.
+                    state = state,
                     isRemovable = runCatching { volume.isRemovable }.getOrDefault(true)
                 )
                 found[info.key] = info
@@ -146,11 +156,27 @@ internal object ExternalVolumes {
         val legacy = Build.VERSION.SDK_INT <= Build.VERSION_CODES.P &&
             context.checkSelfPermission(android.Manifest.permission.READ_EXTERNAL_STORAGE) ==
             PackageManager.PERMISSION_GRANTED
-        if (allFiles || legacy) return root
+        if (allFiles || legacy) {
+            // Verify the mount is actually readable right now (it may have
+            // been ejected between listing and opening).
+            val readableNow = runCatching { root.canRead() && root.listFiles() != null }
+                .getOrDefault(false)
+            return if (readableNow) root else null
+        }
         // A few OEMs expose a readable OTG mount without either grant.
         val readable = runCatching { root.canRead() && root.listFiles() != null }
             .getOrDefault(false)
         return if (readable) root else null
+    }
+
+    /**
+     * Direct root verified writable RIGHT NOW, for use as a copy
+     * destination. Null for read-only mounts or when SAF is the only route.
+     */
+    fun directWritableRootFile(context: Context, volume: ExternalVolumeInfo): File? {
+        if (!volume.writable) return null
+        val root = directRootFile(context, volume) ?: return null
+        return if (runCatching { root.canWrite() }.getOrDefault(false)) root else null
     }
 
     /** Persisted SAF tree grant for this exact volume, if the user allowed it before. */

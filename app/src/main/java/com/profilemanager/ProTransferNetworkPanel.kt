@@ -57,6 +57,9 @@ fun ProTransferNetworkPanel() {
     var status by remember { mutableStateOf("ဖိုင်ပို့ရန် Send ကိုရွေးပြီး အနီးအနား Device ကိုရှာပါ။") }
     var busy by remember { mutableStateOf(false) }
     var scanning by remember { mutableStateOf(false) }
+    // Scan generation: stale discovery callbacks/timeouts from a previous
+    // scan must not touch the current scan's state.
+    var scanGeneration by remember { mutableStateOf(0) }
     var hosting by remember { mutableStateOf(false) }
     var records by remember { mutableStateOf(network.history()) }
     var activeRecord by remember { mutableStateOf<ProTransferNetwork.TransferRecord?>(null) }
@@ -97,9 +100,15 @@ fun ProTransferNetworkPanel() {
         scope.launch {
             try {
                 withContext(Dispatchers.IO) {
+                    var lastPersistAtMs = 0L
                     network.sendFile(active, uri, id) { done, size ->
                         val item = ProTransferNetwork.TransferRecord(id, active.peer.deviceId, sourceName, size, done, "Transferring", System.currentTimeMillis(), uri.toString())
-                        network.persistRecord(item)
+                        // Persist at most ~2x/second, not per 256KB chunk.
+                        val nowMs = System.currentTimeMillis()
+                        if (done >= size || nowMs - lastPersistAtMs >= 500L) {
+                            lastPersistAtMs = nowMs
+                            network.persistRecord(item)
+                        }
                         main.post { activeRecord = item; progress = done; total = size; status = "ပို့နေသည် • ${done} / ${size} bytes" }
                     }
                 }
@@ -235,7 +244,7 @@ fun ProTransferNetworkPanel() {
                                 Row(Modifier.fillMaxWidth().clickable {
                                     if (doc.isDirectory) pickerFolder = doc else beginSend(doc.uri, doc)
                                 }.padding(vertical = 10.dp, horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                                    Surface(shape = RoundedCornerShape(10.dp),
+                                    Surface(shape = RoundedCornerShape(12.dp),
                                         color = if (doc.isDirectory) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant,
                                         modifier = Modifier.size(40.dp)) {
                                         Box(contentAlignment = Alignment.Center) {
@@ -277,13 +286,13 @@ fun ProTransferNetworkPanel() {
     Column(Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
       Card(
         Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(26.dp),
+        shape = RoundedCornerShape(20.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primary),
         elevation = CardDefaults.cardElevation(defaultElevation = 5.dp)
       ) {
         Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Surface(shape = RoundedCornerShape(17.dp), color = MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.14f), modifier = Modifier.size(54.dp)) {
+                Surface(shape = RoundedCornerShape(16.dp), color = MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.14f), modifier = Modifier.size(54.dp)) {
                     Box(contentAlignment = Alignment.Center) {
                         Icon(Icons.Default.FlashOn, null, tint = MaterialTheme.colorScheme.onPrimary, modifier = Modifier.size(30.dp))
                     }
@@ -315,7 +324,7 @@ fun ProTransferNetworkPanel() {
         Row(Modifier.fillMaxWidth().padding(6.dp), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
           listOf("Send" to Icons.Default.Send, "Receive" to Icons.Default.Download, "History" to Icons.Default.History, "Security" to Icons.Default.Shield).forEach { (tab, icon) ->
             val selected = selectedPanel == tab
-            Surface(onClick = { selectedPanel = tab }, modifier = Modifier.weight(1f), shape = RoundedCornerShape(13.dp),
+            Surface(onClick = { selectedPanel = tab }, modifier = Modifier.weight(1f), shape = RoundedCornerShape(12.dp),
               color = if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface) {
               Column(Modifier.padding(vertical = 10.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Icon(icon, null, tint = if (selected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant)
@@ -326,8 +335,8 @@ fun ProTransferNetworkPanel() {
         }
       }
       if (selectedPanel == "Send" || selectedPanel == "Receive") {
-      ElevatedCard(Modifier.fillMaxWidth(), shape = RoundedCornerShape(24.dp), elevation = CardDefaults.elevatedCardElevation(defaultElevation = 2.dp)) {
-        Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+      ElevatedCard(Modifier.fillMaxWidth(), shape = RoundedCornerShape(20.dp), elevation = CardDefaults.elevatedCardElevation(defaultElevation = 2.dp)) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
             if (selectedPanel == "Send") {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Button(enabled = !busy && !scanning, onClick = {
@@ -337,12 +346,21 @@ fun ProTransferNetworkPanel() {
                         } else {
                             peers = emptyList()
                             scanning = true
+                            val generation = ++scanGeneration
                             status = "အနီးအနား Device များကို ရှာဖွေနေသည်…"
                             network.discover({ peer -> main.post {
-                                if (peers.none { it.deviceId == peer.deviceId || (it.host == peer.host && it.port == peer.port) }) peers = peers + peer
-                            } }, { error -> main.post { scanning = false; status = error } })
+                                if (generation == scanGeneration &&
+                                    peers.none { it.deviceId == peer.deviceId || (it.host == peer.host && it.port == peer.port) }) peers = peers + peer
+                            } }, { error -> main.post {
+                                if (generation == scanGeneration) {
+                                    // Never leave discovery running behind an
+                                    // error state.
+                                    network.stopDiscovery()
+                                    scanning = false; status = error
+                                }
+                            } })
                             main.postDelayed({
-                                if (scanning) {
+                                if (generation == scanGeneration && scanning) {
                                     network.stopDiscovery()
                                     scanning = false
                                     if (peers.isEmpty()) status = "Device မတွေ့ပါ။ ဖုန်းနှစ်လုံး Wi-Fi တစ်ခုတည်းသို့ ချိတ်ထားပြီး Receiver ကိုဖွင့်ထားကြောင်း စစ်ဆေးပါ။"
@@ -354,6 +372,7 @@ fun ProTransferNetworkPanel() {
                         Icon(Icons.Default.Radar, null); Spacer(Modifier.width(7.dp)); Text(if (scanning) "Searching…" else "Find devices")
                     }
                     OutlinedButton(enabled = !busy, onClick = {
+                        scanGeneration++
                         network.stopDiscovery()
                         scanning = false
                         peers = emptyList()
@@ -364,7 +383,7 @@ fun ProTransferNetworkPanel() {
                 }
                 if (peers.isEmpty()) {
                     Surface(color = MaterialTheme.colorScheme.surfaceVariant, shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth()) {
-                        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                             Icon(Icons.Default.Devices, null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(28.dp))
                             Text("Nearby devices မတွေ့သေးပါ", fontWeight = FontWeight.SemiBold)
                             Text("လက်ခံမည့်ဖုန်းတွင် Receive ကိုဖွင့်ပြီး Host လုပ်ပါ။", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -374,7 +393,7 @@ fun ProTransferNetworkPanel() {
                     Text("NEARBY DEVICES", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, fontWeight = FontWeight.Bold)
                     Text("${peers.size} device${if (peers.size == 1) "" else "s"} found", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     peers.forEach { peer ->
-                        Card(shape = RoundedCornerShape(18.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant), elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)) {
+                        Card(shape = RoundedCornerShape(16.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant), elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)) {
                             Row(Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
                                 Icon(Icons.Default.PhoneAndroid, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(26.dp))
                                 Spacer(Modifier.width(10.dp))
@@ -509,8 +528,8 @@ fun ProTransferNetworkPanel() {
         }
       }
       } else if (selectedPanel == "History") {
-        ElevatedCard(Modifier.fillMaxWidth(), shape = RoundedCornerShape(24.dp)) {
-          Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        ElevatedCard(Modifier.fillMaxWidth(), shape = RoundedCornerShape(20.dp)) {
+          Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
               Column(Modifier.weight(1f)) {
                 Text("Transfer history", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
@@ -534,8 +553,8 @@ fun ProTransferNetworkPanel() {
           }
         }
       } else {
-        ElevatedCard(Modifier.fillMaxWidth(), shape = RoundedCornerShape(24.dp)) {
-          Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+        ElevatedCard(Modifier.fillMaxWidth(), shape = RoundedCornerShape(20.dp)) {
+          Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
               Icon(Icons.Default.Shield, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(28.dp))
               Spacer(Modifier.width(10.dp))

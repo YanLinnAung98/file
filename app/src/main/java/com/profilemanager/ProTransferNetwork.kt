@@ -70,21 +70,32 @@ class ProTransferNetwork(private val context: Context) {
         sockets.entries.removeAll { it.value === session.socket }
     }
     @Volatile private var discoveryListener: NsdManager.DiscoveryListener? = null
+    // Generation token: callbacks from a superseded/stopped scan are ignored
+    // so a late onError/onPeer can never leak into (or kill) a newer scan.
+    @Volatile private var discoveryGeneration = 0
     @Volatile private var registrationListener: NsdManager.RegistrationListener? = null
     @Volatile private var server: ServerSocket? = null
 
     fun discover(onPeer: (Peer) -> Unit, onError: (String) -> Unit = {}) {
         stopDiscovery()
         acquireMulticastLock()
+        val generation = ++discoveryGeneration
+        fun current() = generation == discoveryGeneration
         val listener = object : NsdManager.DiscoveryListener {
             override fun onDiscoveryStarted(serviceType: String) {}
             override fun onServiceFound(info: NsdServiceInfo) {
+                if (!current()) return
                 if (info.serviceType.trimEnd('.') != SERVICE_TYPE.trimEnd('.')) return
                 nsd.resolveService(info, object : NsdManager.ResolveListener {
                     override fun onResolveFailed(serviceInfo: NsdServiceInfo, errorCode: Int) {
+                        if (!current()) return
+                        // An error must not leak a running discovery behind
+                        // a UI that already reported failure: stop fully.
+                        stopDiscovery()
                         onError("Peer resolve failed: $errorCode")
                     }
                     override fun onServiceResolved(serviceInfo: NsdServiceInfo) {
+                        if (!current()) return
                         val host = serviceInfo.host?.hostAddress ?: return
                         val id = serviceInfo.serviceName.substringAfterLast('-')
                         onPeer(Peer(serviceInfo.serviceName, host, serviceInfo.port, id))
@@ -94,13 +105,14 @@ class ProTransferNetwork(private val context: Context) {
             override fun onServiceLost(serviceInfo: NsdServiceInfo) {}
             override fun onDiscoveryStopped(serviceType: String) {}
             override fun onStartDiscoveryFailed(serviceType: String, errorCode: Int) {
+                if (!current()) return
+                stopDiscovery()
                 onError("Discovery start failed: $errorCode")
-                runCatching { nsd.stopServiceDiscovery(this) }
-                discoveryListener = null
-                releaseMulticastLockIfIdle()
             }
             override fun onStopDiscoveryFailed(serviceType: String, errorCode: Int) {
                 runCatching { nsd.stopServiceDiscovery(this) }
+                if (discoveryListener === this) discoveryListener = null
+                releaseMulticastLockIfIdle()
             }
         }
         discoveryListener = listener
@@ -108,6 +120,7 @@ class ProTransferNetwork(private val context: Context) {
     }
 
     fun stopDiscovery() {
+        discoveryGeneration++
         discoveryListener?.let { runCatching { nsd.stopServiceDiscovery(it) } }
         discoveryListener = null
         releaseMulticastLockIfIdle()
@@ -328,6 +341,7 @@ class ProTransferNetwork(private val context: Context) {
             skipFully(file, offset)
             var sent = offset
             var lastPersisted = offset
+            var lastPersistAtMs = 0L
             var index = offset / CHUNK_SIZE
             val buffer = ByteArray(CHUNK_SIZE)
             while (sent < size) {
@@ -343,7 +357,11 @@ class ProTransferNetwork(private val context: Context) {
                 out.writeLong(index); out.writeLong(sent); out.writeInt(count)
                 writeFrame(out, sealed.nonce); writeFrame(out, sealed.ciphertext); out.flush()
                 sent += count; index++
-                if (sent - lastPersisted >= 8L * 1024L * 1024L || sent == size) {
+                // Persist at most ~2x/second (whole-history JSON commit per
+                // chunk measurably slows the transfer); final state always.
+                val nowMs = System.currentTimeMillis()
+                if (sent == size || nowMs - lastPersistAtMs >= 500L) {
+                    lastPersistAtMs = nowMs
                     lastPersisted = sent
                     persistRecord(TransferRecord(transferId, session.peer.deviceId, name, size, sent, "Transferring", System.currentTimeMillis(), savedSourceUri))
                 }
@@ -352,6 +370,10 @@ class ProTransferNetwork(private val context: Context) {
         }
         writeFrame(out, "FILE_END".toByteArray()); out.flush()
         val result = String(readFrame(input), Charsets.UTF_8)
+        if (result.startsWith("ERROR:")) {
+            throw IllegalStateException("Receiver could not save the file: " +
+                result.removePrefix("ERROR:").trim())
+        }
         require(result == digest) { "Receiver SHA-256 mismatch" }
         persistRecord(TransferRecord(transferId, session.peer.deviceId, name, size, size, "Completed", System.currentTimeMillis(), savedSourceUri))
         return digest
@@ -395,7 +417,9 @@ class ProTransferNetwork(private val context: Context) {
             offset = if (part.exists()) part.length() else 0L
             require(offset <= size) { "Partial file is larger than source" }
             val available = StatFs(destinationDirectory.absolutePath).availableBytes
-            require(size - offset <= (available - 128L * 1024L * 1024L).coerceAtLeast(0L)) {
+            val reserve = minOf(128L * 1024L * 1024L,
+                maxOf(8L * 1024L * 1024L, size / 10L))
+            require(size - offset <= (available - reserve).coerceAtLeast(0L)) {
                 "Not enough free space on the receiving phone"
             }
         } catch (refusal: Throwable) {
@@ -411,6 +435,7 @@ class ProTransferNetwork(private val context: Context) {
         RandomAccessFileOutput(part, offset).use { file ->
             var received = offset
             var lastPersisted = offset
+            var lastPersistAtMs = 0L
             var index = offset / CHUNK_SIZE
             while (received < size) {
                 val remoteIndex = input.readLong()
@@ -425,7 +450,9 @@ class ProTransferNetwork(private val context: Context) {
                 require(plain.size == plainSize) { "Chunk length mismatch" }
                 file.write(plain)
                 received += plain.size; index++
-                if (received - lastPersisted >= 8L * 1024L * 1024L || received == size) {
+                val nowMs = System.currentTimeMillis()
+                if (received == size || nowMs - lastPersistAtMs >= 500L) {
+                    lastPersistAtMs = nowMs
                     lastPersisted = received
                     persistRecord(TransferRecord(id, session.peer.deviceId, name, size, received, "Transferring", System.currentTimeMillis()))
                 }
@@ -451,8 +478,20 @@ class ProTransferNetwork(private val context: Context) {
             throw IllegalStateException("File integrity check failed; partial data discarded, please send again")
         }
         val record = TransferRecord(id, session.peer.deviceId, name, size, size, "Completed", System.currentTimeMillis())
-        // Commit to the user-selected SAF destination before acknowledging the sender.
-        finalizeDestination(part, record, actualHash)
+        // Commit to the user-selected SAF destination before acknowledging
+        // the sender. On failure the sender gets an explicit ERROR frame
+        // (not a hung/reset socket) before the exception propagates; the
+        // verified .part is kept so a retry can resume/finalize.
+        try {
+            finalizeDestination(part, record, actualHash)
+        } catch (failure: Throwable) {
+            runCatching {
+                writeFrame(out, ("ERROR: Could not save to the chosen folder: " +
+                    (failure.message ?: "finalize failed")).toByteArray(Charsets.UTF_8))
+                out.flush()
+            }
+            throw failure
+        }
         persistRecord(record)
         writeFrame(out, actualHash.toByteArray()); out.flush()
         part.delete()

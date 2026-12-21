@@ -12,6 +12,8 @@ import android.content.pm.PackageManager
 import android.os.Build
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
+import androidx.work.CoroutineWorker
+import androidx.work.WorkerParameters
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -43,7 +45,7 @@ data class CopyReport(
     val skippedNames: List<String>
 ) {
     val elapsedMs: Long get() = (finishedAt - startedAt).coerceAtLeast(0L)
-    val allSucceeded: Boolean get() = failed == 0 && cancelled == 0
+    val allSucceeded: Boolean get() = total > 0 && succeeded == total
 }
 
 object CopyReports {
@@ -127,6 +129,12 @@ object CopyReports {
             .forEach { (batchId, batchJobs) ->
                 if (batchId in reportedBatchIds) return@forEach
                 if (batchJobs.any { !it.isTerminal }) return@forEach
+                // Never finalize a partial batch: the batch must be sealed
+                // (no jobs added for the quiet period, or a known total
+                // from the retry paths) and every expected job present.
+                val expected = TransferQueue.batchSealedExpected(
+                    context, batchId, batchJobs.size) ?: return@forEach
+                if (batchJobs.size != expected) return@forEach
                 val report = CopyReport(
                     batchId = batchId,
                     destinationLabel = batchJobs.firstOrNull { it.batchLabel.isNotBlank() }
@@ -241,6 +249,13 @@ object CopyReports {
     }
 
     /** Tap target: opens File Console showing this batch's report. */
+    // Full-hash notification IDs: truncated hashes made different
+    // jobs/batches overwrite each other's notifications.
+    fun reportNotificationId(batchId: String): Int =
+        0x20000000 or (batchId.hashCode() and 0x0FFFFFFF)
+    fun pausedNotificationId(jobId: String): Int =
+        0x10000000 or (jobId.hashCode() and 0x0FFFFFFF)
+
     fun openReportPendingIntent(context: Context, batchId: String): PendingIntent {
         val intent = Intent(context, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
@@ -248,7 +263,7 @@ object CopyReports {
             if (batchId.isNotBlank()) putExtra(EXTRA_REPORT_BATCH_ID, batchId)
         }
         return PendingIntent.getActivity(
-            context, 6200 + (batchId.hashCode() and 0x3FF), intent,
+            context, batchId.hashCode(), intent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
     }
@@ -259,7 +274,7 @@ object CopyReports {
             putExtra(TransferActionReceiver.EXTRA_JOB_ID, jobId)
         }
         return PendingIntent.getBroadcast(
-            context, 6300 + (action.hashCode() and 0xFF) + (jobId.hashCode() and 0x3FF), intent,
+            context, (action + jobId).hashCode(), intent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
     }
@@ -295,7 +310,7 @@ object CopyReports {
             .build()
         runCatching {
             NotificationManagerCompat.from(context)
-                .notify(NOTIFICATION_ID_REPORT, notification)
+                .notify(reportNotificationId(report.batchId), notification)
         }
     }
 
@@ -321,13 +336,22 @@ object CopyReports {
             .build()
         runCatching {
             NotificationManagerCompat.from(context)
-                .notify(NOTIFICATION_ID_PAUSED, notification)
+                .notify(pausedNotificationId(job.id), notification)
         }
     }
 
+    fun cancelPausedNotification(context: Context, jobId: String) {
+        runCatching {
+            NotificationManagerCompat.from(context).cancel(pausedNotificationId(jobId))
+        }
+    }
+
+    /** Legacy no-arg form (MainActivity): clear every paused notification. */
     fun cancelPausedNotification(context: Context) {
         runCatching {
-            NotificationManagerCompat.from(context).cancel(NOTIFICATION_ID_PAUSED)
+            val manager = NotificationManagerCompat.from(context)
+            manager.cancel(NOTIFICATION_ID_PAUSED)
+            TransferQueue.all(context).forEach { manager.cancel(pausedNotificationId(it.id)) }
         }
     }
 }
@@ -358,15 +382,36 @@ class TransferActionReceiver : BroadcastReceiver() {
             }
             ACTION_RESUME -> {
                 if (TransferQueue.resume(context, job)) {
-                    CopyReports.cancelPausedNotification(context)
+                    CopyReports.cancelPausedNotification(context, jobId)
                 }
             }
             ACTION_CANCEL -> {
                 if (TransferQueue.cancel(context, job)) {
-                    CopyReports.cancelPausedNotification(context)
+                    CopyReports.cancelPausedNotification(context, jobId)
                     CopyReports.maybeFinalize(context)
                 }
             }
         }
+    }
+}
+
+/**
+ * Delayed batch sealer scheduled (debounced) by every enqueue. Seals the
+ * batch once no job has been added for the quiet period, then finalizes
+ * its report — this is what guarantees a report for a batch whose jobs all
+ * finished before the paste loop had queued the last file.
+ */
+class BatchFinalizeWorker(
+    appContext: Context, params: WorkerParameters
+) : CoroutineWorker(appContext, params) {
+    companion object { const val KEY_BATCH_ID = "batch_id" }
+
+    override suspend fun doWork(): Result {
+        val batchId = inputData.getString(KEY_BATCH_ID) ?: return Result.success()
+        if (TransferQueue.sealBatchIfQuiet(applicationContext, batchId)) {
+            runCatching { CopyReports.maybeFinalize(applicationContext) }
+        }
+        // If not quiet yet, sealBatchIfQuiet already rescheduled us.
+        return Result.success()
     }
 }

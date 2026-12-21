@@ -6,6 +6,7 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
+import android.provider.DocumentsContract
 import android.provider.MediaStore
 import android.provider.OpenableColumns
 import androidx.activity.compose.BackHandler
@@ -232,7 +233,14 @@ fun textFileNameError(rawName: String): String? {
     val name = rawName.trim()
     if (name.isEmpty()) return "Enter a file name. • ဖိုင်အမည် ရိုက်ထည့်ပါ။"
     if (name.length > 120) return "Name is too long (max 120 characters). • အမည် ရှည်လွန်းသည်။"
-    if (name.startsWith(".")) return "Name must not start with a dot. • အမည်ကို အစက်ဖြင့် မစရပါ။"
+    // Known text dotfiles are legitimate names (.env, .gitignore, ...).
+    val lowerName = name.lowercase()
+    val isAllowedDotfile = lowerName in setOf(".env", ".gitignore", ".gitattributes") ||
+        Regex("^\\.env(\\.[a-z0-9_-]+)?$").matches(lowerName)
+    if (name.startsWith(".") && !isAllowedDotfile) {
+        return "Only .env / .gitignore style dotfiles can start with a dot. • " +
+            ".env / .gitignore ကဲ့သို့ အမည်များသာ အစက်ဖြင့် စနိုင်သည်။"
+    }
     if (name.endsWith(".") || name.endsWith(" ")) {
         return "Name must not end with a dot or space. • အမည်အဆုံးတွင် အစက်/နေရာ မထားရပါ။"
     }
@@ -245,7 +253,9 @@ fun textFileNameError(rawName: String): String? {
         return "That name is reserved. • ထိုအမည်ကို သုံး၍မရပါ။"
     }
     val ext = name.substringAfterLast('.', "").lowercase()
-    if (ext.isNotEmpty() && ext != name.lowercase() && ext !in editableTextExtensions) {
+    if (!isAllowedDotfile && ext.isNotEmpty() && ext != name.lowercase() &&
+        ext !in editableTextExtensions
+    ) {
         return "Only text file types can be created here (.$ext is not one). • စာသားဖိုင်အမျိုးအစားသာ ဖန်တီးနိုင်သည်။"
     }
     return null
@@ -453,11 +463,165 @@ private fun verifyWrittenSize(context: Context, uri: Uri, expectedBytes: Int) {
 }
 
 /**
+ * Best-effort one-time backup of the current content of [uri] as a ".bak"
+ * sibling, taken before a truncating save-back. Returns true when a new
+ * backup was created (an existing .bak is kept — one-time means the first
+ * pre-edit original, never overwritten by later saves).
+ *
+ * Honest limits: this only works where the provider lets us create a
+ * sibling — a plain file path, a DocumentsContract tree/document whose
+ * parent we can derive, or a MediaStore item with a relative path. A
+ * single-document grant with no parent access cannot be backed up this
+ * way; every failure is swallowed and the save proceeds without a backup
+ * rather than being blocked.
+ */
+private fun backupOriginalOnce(context: Context, uri: Uri): Boolean = runCatching {
+    val resolver = context.contentResolver
+    val displayName = resolver.query(
+        uri, arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE), null, null, null
+    )?.use { cursor ->
+        if (cursor.moveToFirst()) {
+            val name = if (cursor.isNull(0)) null else cursor.getString(0)
+            val size = if (cursor.isNull(1)) -1L else cursor.getLong(1)
+            name to size
+        } else {
+            null
+        }
+    }
+    val originalName = displayName?.first?.substringAfterLast('/')
+        ?.takeIf { it.isNotBlank() } ?: return false
+    // Editable files are capped at 2 MB; refuse absurd backups.
+    val knownSize = displayName?.second ?: -1L
+    if (knownSize > 16_000_000L) return false
+    val backupName = "$originalName.bak"
+
+    fun copyOriginalTo(openTarget: () -> java.io.OutputStream?): Boolean {
+        val input = resolver.openInputStream(uri) ?: return false
+        val output = openTarget() ?: run { input.close(); return false }
+        input.use { source ->
+            output.use { sink ->
+                source.copyTo(sink)
+                sink.flush()
+                runCatching { (sink as? java.io.FileOutputStream)?.fd?.sync() }
+            }
+        }
+        return true
+    }
+
+    when {
+        uri.scheme == "file" -> {
+            val file = File(uri.path ?: return false)
+            val backup = File(file.parentFile, backupName)
+            if (!file.isFile || backup.exists()) {
+                false
+            } else {
+                copyOriginalTo { java.io.FileOutputStream(backup) }
+            }
+        }
+        DocumentsContract.isDocumentUri(context, uri) -> {
+            val authority = uri.authority ?: return false
+            val documentId = DocumentsContract.getDocumentId(uri)
+            // External-storage style ids are "volume:relative/path"; the
+            // parent id is the path without its last segment. Providers
+            // with opaque ids simply fail here and no backup is made.
+            val colon = documentId.indexOf(':')
+            if (colon < 0) return false
+            val volume = documentId.substring(0, colon)
+            val path = documentId.substring(colon + 1)
+            if (!path.contains('/')) return false
+            val parentId = volume + ":" + path.substringBeforeLast('/')
+            val parentUri = if (DocumentsContract.isTreeUri(uri)) {
+                DocumentsContract.buildDocumentUriUsingTree(uri, parentId)
+            } else {
+                DocumentsContract.buildDocumentUri(authority, parentId)
+            }
+            // One-time: skip when the .bak sibling already exists.
+            val childrenUri = if (DocumentsContract.isTreeUri(uri)) {
+                DocumentsContract.buildChildDocumentsUriUsingTree(uri, parentId)
+            } else {
+                DocumentsContract.buildChildDocumentsUri(authority, parentId)
+            }
+            val backupExists = runCatching {
+                resolver.query(
+                    childrenUri,
+                    arrayOf(DocumentsContract.Document.COLUMN_DISPLAY_NAME),
+                    null, null, null
+                )?.use { cursor ->
+                    var found = false
+                    while (cursor.moveToNext()) {
+                        if (cursor.getString(0) == backupName) { found = true; break }
+                    }
+                    found
+                } ?: false
+            }.getOrDefault(false)
+            if (backupExists) {
+                false
+            } else {
+                val backupUri = DocumentsContract.createDocument(
+                    resolver, parentUri, "application/octet-stream", backupName
+                ) ?: return false
+                copyOriginalTo { resolver.openOutputStream(backupUri, "wt") }
+            }
+        }
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q &&
+            uri.authority == MediaStore.AUTHORITY -> {
+            val relativePath = resolver.query(
+                uri, arrayOf(MediaStore.MediaColumns.RELATIVE_PATH), null, null, null
+            )?.use { cursor ->
+                if (cursor.moveToFirst() && !cursor.isNull(0)) cursor.getString(0) else null
+            }?.takeIf { it.isNotBlank() } ?: return false
+            // One-time: skip when a same-name .bak already sits alongside.
+            val exists = resolver.query(
+                MediaStore.Files.getContentUri("external"),
+                arrayOf(MediaStore.Files.FileColumns._ID),
+                "${MediaStore.MediaColumns.RELATIVE_PATH} = ? AND " +
+                    "${MediaStore.Files.FileColumns.DISPLAY_NAME} = ?",
+                arrayOf(relativePath, backupName), null
+            )?.use { it.moveToFirst() } ?: false
+            if (exists) {
+                false
+            } else {
+                val values = ContentValues().apply {
+                    put(MediaStore.Downloads.DISPLAY_NAME, backupName)
+                    put(MediaStore.Downloads.MIME_TYPE, "application/octet-stream")
+                    put(MediaStore.Downloads.RELATIVE_PATH, relativePath)
+                    put(MediaStore.Downloads.IS_PENDING, 1)
+                }
+                val backupUri = resolver.insert(
+                    MediaStore.Downloads.EXTERNAL_CONTENT_URI, values
+                ) ?: return false
+                val copied = copyOriginalTo { resolver.openOutputStream(backupUri, "wt") }
+                if (copied) {
+                    resolver.update(
+                        backupUri,
+                        ContentValues().apply { put(MediaStore.Downloads.IS_PENDING, 0) },
+                        null, null
+                    )
+                } else {
+                    runCatching { resolver.delete(backupUri, null, null) }
+                }
+                copied
+            }
+        }
+        else -> false
+    }
+}.getOrDefault(false)
+
+/**
  * Writes [bytes] to [uri], truncating first ("wt"). Some providers reject the
  * "t" flag with IllegalArgumentException; only then fall back to "w" — and
  * the size verification afterwards catches a "w" that did not truncate.
+ * When [backupOriginal] is set (save-back to the user's file), a one-time
+ * ".bak" backup is attempted first (see [backupOriginalOnce]); its failure
+ * never blocks the save. Returns true when a new backup was created.
  */
-private fun writeBytesToUri(context: Context, uri: Uri, bytes: ByteArray) {
+private fun writeBytesToUri(
+    context: Context,
+    uri: Uri,
+    bytes: ByteArray,
+    backupOriginal: Boolean = false
+): Boolean {
+    val backupCreated = if (backupOriginal) backupOriginalOnce(context, uri) else false
     val resolver = context.contentResolver
     val stream = try {
         resolver.openOutputStream(uri, "wt")
@@ -467,8 +631,24 @@ private fun writeBytesToUri(context: Context, uri: Uri, bytes: ByteArray) {
     stream.use { output ->
         output.write(bytes)
         output.flush()
+        // fsync when the stream exposes a file descriptor (plain files and
+        // ParcelFileDescriptor-backed provider streams both do), so a
+        // crash/power loss right after Save cannot leave a torn file.
+        runCatching { (output as? java.io.FileOutputStream)?.fd?.sync() }
     }
     verifyWrittenSize(context, uri, bytes.size)
+    return backupCreated
+}
+
+/** "notes.txt" -> "notes_partial.txt"; ".env" -> ".env_partial". */
+private fun partialCopyName(displayName: String): String {
+    val name = displayName.substringAfterLast('/').ifBlank { "document.txt" }
+    val dot = name.lastIndexOf('.')
+    return if (dot > 0) {
+        name.substring(0, dot) + "_partial" + name.substring(dot)
+    } else {
+        name + "_partial"
+    }
 }
 
 /**
@@ -538,7 +718,11 @@ private fun saveCopyToExports(
             index++
         }
     }
-    target.writeBytes(bytes)
+    java.io.FileOutputStream(target).use { output ->
+        output.write(bytes)
+        output.flush()
+        runCatching { output.fd.sync() }
+    }
     if (target.length() != bytes.size.toLong()) {
         throw IllegalStateException(
             "Save verification failed: wrote ${bytes.size} bytes but the " +
@@ -558,22 +742,38 @@ private fun textDraftKey(uri: Uri): String {
     return "draft_" + digest.joinToString("") { "%02x".format(it) }
 }
 
-private fun readTextDraft(context: Context, uri: Uri): String? = runCatching {
-    context.getSharedPreferences(TEXT_EDITOR_DRAFT_PREFS, Context.MODE_PRIVATE)
-        .getString(textDraftKey(uri), null)
+private data class TextDraft(val text: String, val savedAtMs: Long)
+
+private fun readTextDraft(context: Context, uri: Uri): TextDraft? = runCatching {
+    val prefs = context.getSharedPreferences(TEXT_EDITOR_DRAFT_PREFS, Context.MODE_PRIVATE)
+    val text = prefs.getString(textDraftKey(uri), null) ?: return@runCatching null
+    // Drafts written before timestamps existed report 0 (date unknown).
+    TextDraft(text, prefs.getLong(textDraftKey(uri) + "_ts", 0L))
 }.getOrNull()
 
 private fun writeTextDraft(context: Context, uri: Uri, text: String) {
     runCatching {
         context.getSharedPreferences(TEXT_EDITOR_DRAFT_PREFS, Context.MODE_PRIVATE)
-            .edit().putString(textDraftKey(uri), text).apply()
+            .edit()
+            .putString(textDraftKey(uri), text)
+            .putLong(textDraftKey(uri) + "_ts", System.currentTimeMillis())
+            .apply()
     }
 }
 
+/**
+ * Clears the draft synchronously (commit): discard/save must not leave a
+ * draft that a process death could resurrect as a restore prompt.
+ */
 private fun clearTextDraft(context: Context, uri: Uri) {
     runCatching {
-        context.getSharedPreferences(TEXT_EDITOR_DRAFT_PREFS, Context.MODE_PRIVATE)
-            .edit().remove(textDraftKey(uri)).apply()
+        val prefs = context.getSharedPreferences(TEXT_EDITOR_DRAFT_PREFS, Context.MODE_PRIVATE)
+        if (prefs.contains(textDraftKey(uri)) || prefs.contains(textDraftKey(uri) + "_ts")) {
+            prefs.edit()
+                .remove(textDraftKey(uri))
+                .remove(textDraftKey(uri) + "_ts")
+                .commit()
+        }
     }
 }
 
@@ -964,7 +1164,7 @@ fun TextEditorScreen(
     var charsetName by remember(uri) { mutableStateOf("UTF-8") }
     var hadBom by remember(uri) { mutableStateOf(false) }
     var hadCrlf by remember(uri) { mutableStateOf(false) }
-    var pendingDraft by remember(uri) { mutableStateOf<String?>(null) }
+    var pendingDraft by remember(uri) { mutableStateOf<TextDraft?>(null) }
     var draftChecked by remember(uri) { mutableStateOf(false) }
 
     var wrapText by remember(uri) {
@@ -1052,14 +1252,20 @@ fun TextEditorScreen(
         val textAtSave = text
         scope.launch {
             val result = withContext(Dispatchers.IO) {
-                runCatching { writeBytesToUri(context, uri, bytes) }
+                runCatching { writeBytesToUri(context, uri, bytes, backupOriginal = true) }
             }
             saving = false
-            result.onSuccess {
+            result.onSuccess { backupCreated ->
                 savedText = textAtSave
                 if (value.text == textAtSave) {
                     clearTextDraft(context, uri)
-                    showMessage("Saved • သိမ်းပြီးပါပြီ")
+                    showMessage(
+                        if (backupCreated) {
+                            "Saved • သိမ်းပြီးပါပြီ (one-time .bak backup kept beside the file)"
+                        } else {
+                            "Saved • သိမ်းပြီးပါပြီ"
+                        }
+                    )
                     if (closeAfter) onClose()
                 } else {
                     // Typed during the save: those newer edits are not in
@@ -1086,16 +1292,21 @@ fun TextEditorScreen(
         saving = true
         val bytes = currentBytes()
         val textAtCopy = text
+        val copyName = if (readOnly) partialCopyName(displayName) else displayName
         scope.launch {
             val result = withContext(Dispatchers.IO) {
-                runCatching { saveCopyToExports(context, displayName, bytes) }
+                runCatching { saveCopyToExports(context, copyName, bytes) }
             }
             saving = false
             result.onSuccess { destination ->
                 showMessage(
-                    "Copy saved to $destination" +
-                        if (readOnly) " (shown text only)" else "" +
-                        " • မိတ္တူ သိမ်းပြီးပါပြီ"
+                    if (readOnly) {
+                        "Partial copy saved to $destination — only the shown " +
+                            "text; the original file is unchanged and longer. • " +
+                            "ပြထားသောစာသားသာ ပါဝင်သည်၊ မူရင်းဖိုင် မပြောင်းပါ။"
+                    } else {
+                        "Copy saved to $destination • မိတ္တူ သိမ်းပြီးပါပြီ"
+                    }
                 )
                 if (closeAfter) {
                     if (value.text == textAtCopy) {
@@ -1133,9 +1344,13 @@ fun TextEditorScreen(
             saving = false
             result.onSuccess {
                 showMessage(
-                    "Copy saved" +
-                        if (readOnly) " (shown text only)" else "" +
-                        " • မိတ္တူ သိမ်းပြီးပါပြီ"
+                    if (readOnly) {
+                        "Partial copy saved (_partial) — only the shown text; " +
+                            "the original file is unchanged and longer. • " +
+                            "ပြထားသောစာသားသာ ပါဝင်သည်၊ မူရင်းဖိုင် မပြောင်းပါ။"
+                    } else {
+                        "Copy saved • မိတ္တူ သိမ်းပြီးပါပြီ"
+                    }
                 )
                 if (shouldClose) {
                     if (value.text == textAtCopy) {
@@ -1155,7 +1370,11 @@ fun TextEditorScreen(
         if (saving) return
         saving = true
         closeAfterCopy = closeAfter
-        runCatching { createDocumentLauncher.launch(displayName) }
+        runCatching {
+            createDocumentLauncher.launch(
+                if (readOnly) partialCopyName(displayName) else displayName
+            )
+        }
             .onFailure {
                 saving = false
                 closeAfterCopy = false
@@ -1186,7 +1405,7 @@ fun TextEditorScreen(
                 redoStack.clear()
                 val draft = if (result.truncated || result.decodeWarning) null
                     else withContext(Dispatchers.IO) { readTextDraft(context, uri) }
-                pendingDraft = draft?.takeIf { it != result.text }
+                pendingDraft = draft?.takeIf { it.text != result.text }
                 draftChecked = true
                 loadState = TextEditorLoadState.Ready(result)
             }
@@ -1345,7 +1564,7 @@ fun TextEditorScreen(
                                         fontWeight = FontWeight.SemiBold,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.widthIn(max = 220.dp)
+                                        modifier = Modifier.weight(1f, fill = false)
                                     )
                                     if (dirty) {
                                         Spacer(Modifier.width(6.dp))
@@ -1381,30 +1600,16 @@ fun TextEditorScreen(
                             }
                         },
                         actions = {
+                            // Capped at Search / Save / overflow so the
+                            // title keeps its width on narrow phones;
+                            // undo/redo/preview live in the overflow menu.
                             if (ready != null && !previewMode) {
-                                IconButton(
-                                    onClick = { undo() },
-                                    enabled = undoStack.isNotEmpty() && !readOnly && !saving
-                                ) { Icon(Icons.Default.Undo, "Undo") }
-                                IconButton(
-                                    onClick = { redo() },
-                                    enabled = redoStack.isNotEmpty() && !readOnly && !saving
-                                ) { Icon(Icons.Default.Redo, "Redo") }
                                 IconButton(
                                     onClick = {
                                         showFind = !showFind
                                         if (!showFind) findQuery = ""
                                     }
                                 ) { Icon(Icons.Default.Search, "Find and replace") }
-                            }
-                            if (ready != null && isMarkdown) {
-                                IconButton(onClick = { previewMode = !previewMode }) {
-                                    Icon(
-                                        if (previewMode) Icons.Default.Edit
-                                        else Icons.Default.Preview,
-                                        if (previewMode) "Edit markdown" else "Preview markdown"
-                                    )
-                                }
                             }
                             if (ready != null && !readOnly) {
                                 IconButton(
@@ -1436,6 +1641,21 @@ fun TextEditorScreen(
                                         expanded = menuOpen,
                                         onDismissRequest = { menuOpen = false }
                                     ) {
+                                        if (!previewMode) {
+                                            DropdownMenuItem(
+                                                text = { Text("Undo • နောက်ပြန်") },
+                                                leadingIcon = { Icon(Icons.Default.Undo, null) },
+                                                enabled = undoStack.isNotEmpty() && !readOnly && !saving,
+                                                onClick = { menuOpen = false; undo() }
+                                            )
+                                            DropdownMenuItem(
+                                                text = { Text("Redo • ရှေ့ပြန်") },
+                                                leadingIcon = { Icon(Icons.Default.Redo, null) },
+                                                enabled = redoStack.isNotEmpty() && !readOnly && !saving,
+                                                onClick = { menuOpen = false; redo() }
+                                            )
+                                            HorizontalDivider()
+                                        }
                                         DropdownMenuItem(
                                             text = {
                                                 Text(
@@ -1776,7 +1996,9 @@ fun TextEditorScreen(
                                             Text(
                                                 if (findQuery.isEmpty()) "" else
                                                     "${if (currentMatchIndex >= 0) currentMatchIndex + 1 else 0}" +
-                                                        "/${findMatches.size}",
+                                                        // Search stops at 5,000 matches.
+                                                        if (findMatches.size >= 5000) "/5000+"
+                                                        else "/${findMatches.size}",
                                                 style = MaterialTheme.typography.labelMedium,
                                                 modifier = Modifier.widthIn(min = 44.dp),
                                                 textAlign = TextAlign.Center
@@ -1870,9 +2092,17 @@ fun TextEditorScreen(
             onDismissRequest = { /* must choose */ },
             title = { Text("Unsaved draft found • မသိမ်းရသေးသော မူကြမ်း") },
             text = {
+                val draftDate = if (draft.savedAtMs > 0L) {
+                    java.text.SimpleDateFormat(
+                        "dd MMM yyyy • HH:mm", java.util.Locale.getDefault()
+                    ).format(java.util.Date(draft.savedAtMs))
+                } else {
+                    "date unknown"
+                }
                 Text(
                     "An earlier unsaved version of \"$displayName\" was kept on this " +
-                        "device (${draft.length} characters). Restore it, or discard " +
+                        "device (${draft.text.length} characters, draft saved " +
+                        "$draftDate). Restore it, or discard " +
                         "it and keep the file as saved?\n" +
                         "အရင်က မသိမ်းရသေးသော စာသားကို ပြန်ယူမလား၊ ပယ်ဖျက်မလား။"
                 )
@@ -1881,7 +2111,7 @@ fun TextEditorScreen(
                 TextButton(onClick = {
                     // Force an undo step so restore itself can be undone.
                     applyChange(
-                        TextFieldValue(draft, TextRange(0)),
+                        TextFieldValue(draft.text, TextRange(0)),
                         recordHistory = true, forceHistory = true
                     )
                     lastHistoryPushMs = 0L
@@ -2104,11 +2334,11 @@ private fun TextEditorBody(
                         readOnly = readOnly,
                         textStyle = editorTextStyle,
                         visualTransformation = visualTransformation,
-                        onTextLayout = { result ->
-                                if (layoutResult?.lineCount != result.lineCount ||
-                                    layoutResult?.layoutInput?.text != result.layoutInput.text
-                                ) layoutResult = result
-                            },
+                        // Always keep the latest layout: same line count
+                        // and text can still mean different wrap points
+                        // (font/wrap/width change), and the gutter must
+                        // follow the field exactly.
+                        onTextLayout = { result -> layoutResult = result },
                         cursorBrush = SolidColor(colorScheme.primary),
                         keyboardOptions = KeyboardOptions(
                             capitalization = KeyboardCapitalization.None,

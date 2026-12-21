@@ -104,7 +104,7 @@ internal fun MiniPlayerBar(
 
     val uri = currentUri
     // Keep the bar (and its controls) visible even when metadata has no title.
-    val shownTitle = title ?: "Now playing"
+    val shownTitle = title ?: "ဖွင့်နေသည် • Now playing"
 
     // Real artwork: embedded cover from the session metadata first, then a
     // video frame / MediaStore album art. Falls back to the kind icon.
@@ -218,7 +218,7 @@ internal fun MiniPlayerBar(
                         overflow = TextOverflow.Ellipsis
                     )
                     Text(
-                        (artist ?: if (isVideo) "Video" else "Music") +
+                        (artist ?: if (isVideo) "ဗီဒီယို • Video" else "သီချင်း • Music") +
                             if (durationMs > 0L)
                                 " • " + miniClock(positionMs) + " / " + miniClock(durationMs)
                             else "",
@@ -229,21 +229,37 @@ internal fun MiniPlayerBar(
                     )
                 }
                 IconButton(onClick = { controller?.seekToPreviousMediaItem() }, enabled = hasPrevious) {
-                    Icon(Icons.Default.SkipPrevious, "Previous")
+                    Icon(Icons.Default.SkipPrevious, "အရင် • Previous")
                 }
                 FilledIconButton(onClick = {
-                    controller?.let { if (it.isPlaying) it.pause() else it.play() }
+                    controller?.let { c ->
+                        when {
+                            c.isPlaying -> c.pause()
+                            c.playbackState == Player.STATE_ENDED -> {
+                                c.seekTo(c.currentMediaItemIndex.coerceAtLeast(0), 0L)
+                                c.prepare()
+                                c.play()
+                            }
+                            else -> c.play()
+                        }
+                    }
                 }) {
                     Icon(
                         if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
-                        if (isPlaying) "Pause" else "Play",
+                        if (isPlaying) "ခဏရပ် • Pause" else "ဖွင့် • Play",
                         modifier = Modifier.size(26.dp)
                     )
                 }
                 IconButton(onClick = { controller?.seekToNextMediaItem() }, enabled = hasNext) {
-                    Icon(Icons.Default.SkipNext, "Next")
+                    Icon(Icons.Default.SkipNext, "နောက် • Next")
                 }
                 IconButton(onClick = {
+                    // Explicit stop: forget the resume point for this item.
+                    uri.let { stopped ->
+                        context.getSharedPreferences("media_resume", android.content.Context.MODE_PRIVATE)
+                            .edit().remove("position:" + stopped.toString()).apply()
+                    }
+                    PlaybackService.clearSleepTimer()
                     controller?.let {
                         it.stop()
                         it.clearMediaItems()
@@ -254,7 +270,7 @@ internal fun MiniPlayerBar(
                     artworkData = null
                     progress = 0f
                 }) {
-                    Icon(Icons.Default.Close, "Stop playback")
+                    Icon(Icons.Default.Close, "ရပ်ရန် • Stop playback")
                 }
             }
         }

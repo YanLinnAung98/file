@@ -6,12 +6,22 @@ object InternalStoragePolicy {
     fun validateRenameName(newName: String, currentName: String, siblingNames: List<String>): String? {
         if (newName.isBlank()) return "Name cannot be empty."
         if (newName == "." || newName == "..") return "That name is not allowed."
-        if (newName.length > 255) return "Name is too long (maximum 255 characters)."
+        // Filesystem limit is 255 BYTES (UTF-8), not characters — Burmese
+        // names hit it far earlier than the character count suggests.
+        if (newName.toByteArray(Charsets.UTF_8).size > 255) {
+            return "Name is too long (maximum 255 bytes). • နာမည် ရှည်လွန်းသည်။"
+        }
         if (newName.any { it == '/' || it == 92.toChar() || it == 0.toChar() || it.isISOControl() }) {
             return "Name contains a character that is not allowed."
         }
         if (newName == currentName) return "Enter a different name."
-        if (siblingNames.any { it.equals(newName, ignoreCase = true) }) return "An item with that name already exists."
+        // A case-only rename (Photo.jpg -> photo.jpg) is legitimate: the
+        // only case-insensitive clash is the item's own current name.
+        val caseOnlyRename = newName.equals(currentName, ignoreCase = true)
+        if (siblingNames.any {
+                it.equals(newName, ignoreCase = true) &&
+                    !(caseOnlyRename && it.equals(currentName, ignoreCase = true))
+            }) return "An item with that name already exists."
         return null
     }
 
@@ -28,9 +38,13 @@ object InternalStoragePolicy {
     fun isProtectedPath(path: String): Boolean {
         val normalized = path.replace(92.toChar(), '/').trimEnd('/').lowercase()
         if (!normalized.startsWith("/storage/")) return false
+        // Cover every alias of the same protected folders: removable
+        // volumes, /storage/emulated/<any user id>, and the
+        // /storage/self/primary symlink alias.
         val removableVolumePath = Regex("^/storage/[^/]+/android/(data|obb)(/.*)?$").matches(normalized)
-        val primaryPath = Regex("^/storage/emulated/0/android/(data|obb)(/.*)?$").matches(normalized)
-        return primaryPath || removableVolumePath
+        val emulatedPath = Regex("^/storage/emulated/[^/]+/android/(data|obb)(/.*)?$").matches(normalized)
+        val selfPrimaryPath = Regex("^/storage/self/primary/android/(data|obb)(/.*)?$").matches(normalized)
+        return emulatedPath || selfPrimaryPath || removableVolumePath
     }
 
     fun isChildOf(root: File, candidate: File): Boolean {

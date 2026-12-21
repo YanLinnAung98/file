@@ -39,6 +39,110 @@ data class TransferJob(
 object TransferQueue {
     private const val PREFS = "durable_transfer_queue"
     private const val KEY_JOBS = "jobs"
+    private const val KEY_BATCHES = "batches"
+
+    /**
+     * Batch sealing (defect: report finalizing a partial batch).
+     * MainActivity enqueues a paste as a loop of single [enqueue] calls and
+     * workers start immediately, so the first small file can finish before
+     * the last file is even queued. Without MainActivity changes the queue
+     * layer therefore registers every job against its batch *before*
+     * scheduling it (expected count + last-added time, persisted), and a
+     * batch is only "sealed" once no job has been added for
+     * [BATCH_QUIET_MS]. Each enqueue (re)schedules a delayed
+     * BatchFinalizeWorker (unique work, REPLACE = debounce) that seals the
+     * batch after the quiet period and then finalizes its report, so the
+     * report still appears in the background even if every job finished
+     * long before sealing. [retry]/[retryFailed] know their total up front,
+     * so they register a sealed batch with the exact expected count before
+     * saving/scheduling any job. CopyReports.maybeFinalize requires
+     * sealed && jobCount == expected && all terminal.
+     * Batches with no registry entry predate this fix and are treated as
+     * sealed with expected == current count (see [batchSealedExpected]).
+     */
+    const val BATCH_QUIET_MS = 15_000L
+
+    data class BatchMeta(val expected: Int, val lastAddedAt: Long, val sealed: Boolean)
+
+    @Synchronized
+    fun batchMeta(context: Context, batchId: String): BatchMeta? {
+        val raw = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .getString(KEY_BATCHES, "{}") ?: "{}"
+        return try {
+            val item = JSONObject(raw).optJSONObject(batchId) ?: return null
+            BatchMeta(item.optInt("expected"), item.optLong("lastAddedAt"),
+                item.optBoolean("sealed", false))
+        } catch (_: Exception) { null }
+    }
+
+    /** Expected job count if the batch is sealed, else null (not ready). */
+    @Synchronized
+    fun batchSealedExpected(context: Context, batchId: String, currentCount: Int): Int? {
+        val meta = batchMeta(context, batchId) ?: return currentCount // legacy batch
+        return if (meta.sealed) meta.expected else null
+    }
+
+    @Synchronized
+    private fun saveBatchMeta(context: Context, batchId: String, meta: BatchMeta): Boolean {
+        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val root = try { JSONObject(prefs.getString(KEY_BATCHES, "{}") ?: "{}") }
+            catch (_: Exception) { JSONObject() }
+        // Prune stale entries so the registry cannot grow without bound.
+        val cutoff = System.currentTimeMillis() - 30L * 24 * 3600 * 1000
+        root.keys().asSequence().toList().forEach { key ->
+            if ((root.optJSONObject(key)?.optLong("lastAddedAt") ?: 0L) < cutoff) root.remove(key)
+        }
+        root.put(batchId, JSONObject().put("expected", meta.expected)
+            .put("lastAddedAt", meta.lastAddedAt).put("sealed", meta.sealed))
+        return prefs.edit().putString(KEY_BATCHES, root.toString()).commit()
+    }
+
+    /** Register one more expected job in an unsealed batch (enqueue path). */
+    @Synchronized
+    fun registerBatchJob(context: Context, batchId: String) {
+        if (batchId.isBlank()) return
+        val meta = batchMeta(context, batchId)
+        saveBatchMeta(context, batchId, BatchMeta(
+            expected = (meta?.expected ?: 0) + 1,
+            lastAddedAt = System.currentTimeMillis(), sealed = false))
+        scheduleBatchFinalize(context, batchId)
+    }
+
+    /** Register a batch whose total is already known (retry paths). */
+    @Synchronized
+    fun registerSealedBatch(context: Context, batchId: String, expected: Int) {
+        if (batchId.isBlank() || expected <= 0) return
+        saveBatchMeta(context, batchId, BatchMeta(
+            expected, System.currentTimeMillis(), sealed = true))
+        scheduleBatchFinalize(context, batchId)
+    }
+
+    /**
+     * Seal [batchId] if the quiet period has elapsed. Returns true when the
+     * batch is sealed (caller may then finalize its report).
+     */
+    @Synchronized
+    fun sealBatchIfQuiet(context: Context, batchId: String): Boolean {
+        val meta = batchMeta(context, batchId) ?: return true // legacy
+        if (meta.sealed) return true
+        if (System.currentTimeMillis() - meta.lastAddedAt < BATCH_QUIET_MS) {
+            scheduleBatchFinalize(context, batchId)
+            return false
+        }
+        return saveBatchMeta(context, batchId, meta.copy(sealed = true))
+    }
+
+    private fun scheduleBatchFinalize(context: Context, batchId: String) {
+        val request = OneTimeWorkRequestBuilder<BatchFinalizeWorker>()
+            .setInputData(Data.Builder()
+                .putString(BatchFinalizeWorker.KEY_BATCH_ID, batchId).build())
+            .setInitialDelay(BATCH_QUIET_MS + 1_000L, java.util.concurrent.TimeUnit.MILLISECONDS)
+            .build()
+        // REPLACE = debounce: every new enqueue pushes sealing out.
+        WorkManager.getInstance(context)
+            .beginUniqueWork("batch-finalize-" + batchId, ExistingWorkPolicy.REPLACE, request)
+            .enqueue()
+    }
 
     @Synchronized
     fun all(context: Context): List<TransferJob> {
@@ -142,9 +246,24 @@ object TransferQueue {
         jobs.add(normalized)
         val activeStates = setOf("Queued", "Running", "Paused", "Finalizing", "Interrupted", "DestinationVerified")
         val activeJobs = jobs.filter { it.state in activeStates }
-        val recentHistory = jobs.filter { it.state !in activeStates }
+        // Retain ALL terminal jobs of batches that have no report yet
+        // (a paste can exceed any fixed cap; trimming them silently lost
+        // files from the completion report), plus the newest 500 other
+        // history jobs.
+        val reportedBatchIds = try {
+            val raw = context.getSharedPreferences("copy_reports", Context.MODE_PRIVATE)
+                .getString("reports", "[]") ?: "[]"
+            val array = JSONArray(raw)
+            (0 until array.length()).mapNotNull {
+                array.optJSONObject(it)?.optString("batchId")?.takeIf { id -> id.isNotBlank() }
+            }.toSet()
+        } catch (_: Exception) { emptySet() }
+        val terminalJobs = jobs.filter { it.state !in activeStates }
             .sortedByDescending { it.createdAt }
-            .take(100)
+        val unreported = terminalJobs.filter {
+            it.batchId.isNotBlank() && it.batchId !in reportedBatchIds
+        }
+        val recentHistory = (unreported + terminalJobs.take(500)).distinctBy { it.id }
         val retainedJobs = (activeJobs + recentHistory).distinctBy { it.id }
         val array = JSONArray()
         retainedJobs.sortedByDescending { it.createdAt }.forEach { item ->
@@ -179,7 +298,18 @@ object TransferQueue {
             batchId = batchId.ifBlank { UUID.randomUUID().toString() },
             batchLabel = batchLabel
         )
-        if (!save(context, job)) throw IllegalStateException("Could not save transfer job to local storage")
+        // Register the expected batch size BEFORE scheduling, so a fast
+        // worker can never finalize a partial-batch report.
+        registerBatchJob(context, job.batchId)
+        if (!save(context, job)) {
+            // Roll the expected count back so the batch can still seal
+            // with the jobs that were actually queued.
+            batchMeta(context, job.batchId)?.let { meta ->
+                saveBatchMeta(context, job.batchId,
+                    meta.copy(expected = (meta.expected - 1).coerceAtLeast(0)))
+            }
+            throw IllegalStateException("Could not save transfer job to local storage")
+        }
         schedule(context, job)
     }
 
@@ -192,9 +322,13 @@ object TransferQueue {
         val retry = current.copy(
             state = "Queued", progress = 0, message = "Retry queued",
             attempt = current.attempt + 1, workerId = "", finishedAt = 0L,
+            // Fresh createdAt: report elapsed/ordering must reflect this
+            // attempt, not the original queue time.
+            createdAt = System.currentTimeMillis(),
             batchId = UUID.randomUUID().toString(),
             batchLabel = current.batchLabel.ifBlank { "Retry" }
         )
+        registerSealedBatch(context, retry.batchId, 1)
         if (!save(context, retry)) return
         schedule(context, retry)
     }
@@ -206,13 +340,18 @@ object TransferQueue {
     @Synchronized
     fun retryFailed(context: Context, jobIds: List<String>, batchLabel: String): Int {
         val newBatchId = UUID.randomUUID().toString()
+        // Count eligible jobs and seal the batch with that exact total
+        // BEFORE saving/scheduling any of them, so the first retried file
+        // finishing cannot finalize a partial report.
+        val eligible = jobIds.distinct().mapNotNull { get(context, it) }
+            .filter { it.state in setOf("Failed", "Interrupted", "Cancelled", "Skipped") }
+        registerSealedBatch(context, newBatchId, eligible.size)
         var queued = 0
-        for (id in jobIds.distinct()) {
-            val current = get(context, id) ?: continue
-            if (current.state !in setOf("Failed", "Interrupted", "Cancelled", "Skipped")) continue
+        for (current in eligible) {
             val retry = current.copy(
                 state = "Queued", progress = 0, message = "Retry queued",
                 attempt = current.attempt + 1, workerId = "", finishedAt = 0L,
+                createdAt = System.currentTimeMillis(),
                 batchId = newBatchId,
                 batchLabel = batchLabel.ifBlank { current.batchLabel }
             )
@@ -220,6 +359,11 @@ object TransferQueue {
                 schedule(context, retry)
                 queued++
             }
+        }
+        // If some saves failed, seal with the count actually queued so
+        // the report is not stranded by an expected/actual mismatch.
+        if (queued in 1 until eligible.size) {
+            registerSealedBatch(context, newBatchId, queued)
         }
         return queued
     }
@@ -278,6 +422,16 @@ object TransferQueue {
         // Finalizing is the commit boundary: once verification has passed and
         // the atomic rename begins, cancellation must not report a false cancel.
         if (current.state != "Queued" && current.state != "Running" && current.state != "Paused") return false
-        return save(context, current.copy(state = "Cancelled", message = "Cancelled by user", workerId = ""))
+        val saved = save(context, current.copy(state = "Cancelled", message = "Cancelled by user", workerId = ""))
+        if (saved) {
+            // Also cancel the WorkManager unique work so a queued/paused
+            // job's worker never starts (or stops promptly if running;
+            // the persisted Cancelled state remains the source of truth
+            // and the worker's own checks handle the commit boundary).
+            runCatching {
+                WorkManager.getInstance(context).cancelUniqueWork("transfer-" + job.id)
+            }
+        }
+        return saved
     }
 }

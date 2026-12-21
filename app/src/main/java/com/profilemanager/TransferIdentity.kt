@@ -50,6 +50,7 @@ object TransferIdentityStore {
     private const val ALIAS="pro_file_manager_identity_v1"
     private fun prefs(context:Context)=context.getSharedPreferences(PREFS,Context.MODE_PRIVATE)
     private fun keyStore():KeyStore=KeyStore.getInstance("AndroidKeyStore").apply{load(null)}
+    @Synchronized
     private fun ensureKey() {
         val store=keyStore()
         if(store.containsAlias(ALIAS)) return
@@ -82,6 +83,14 @@ object TransferIdentityStore {
         val keyBytes=Base64.decode(key,Base64.NO_WRAP)
         val actual=MessageDigest.getInstance("SHA-256").digest(keyBytes).joinToString(""){"%02X".format(it)}
         require(actual==json.getString("fingerprint")){"Public-key fingerprint mismatch"}
+        // deviceId is derived from the fingerprint; a payload claiming a
+        // different one is forged/confused and must not be trusted.
+        require(json.getString("deviceId")==actual.take(12)){"Device ID does not match fingerprint"}
+        // The key must actually decode as an EC public key, not just hash
+        // to the claimed fingerprint.
+        val decoded=runCatching{java.security.KeyFactory.getInstance("EC")
+            .generatePublic(java.security.spec.X509EncodedKeySpec(keyBytes))}.getOrNull()
+        require(decoded!=null && decoded.algorithm=="EC"){"Invalid EC public key"}
         return TrustedTransferDevice(json.getString("deviceId"),json.getString("name").take(32),key,actual,System.currentTimeMillis())
     }
     fun trusted(context:Context):List<TrustedTransferDevice> {

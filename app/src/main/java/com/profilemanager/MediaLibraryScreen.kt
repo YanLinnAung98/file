@@ -1,6 +1,9 @@
 package com.profilemanager
 
+import android.Manifest
 import android.content.ContentUris
+import android.content.Context
+import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.media.MediaMetadataRetriever
 import android.os.Build
@@ -35,10 +38,9 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
 import androidx.core.net.toUri
 import coil.compose.AsyncImage
-import java.text.DateFormat
-import java.util.Date
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
@@ -152,6 +154,24 @@ private fun AlbumArtwork(entry: MediaLibraryEntry, modifier: Modifier) {
     }
 }
 
+/**
+ * Library access is granted by all-files access OR the media read
+ * permission for this kind (READ_MEDIA_VIDEO/AUDIO on API 33+,
+ * READ_EXTERNAL_STORAGE below) — checking only isExternalStorageManager
+ * wrongly locked out users who granted the media permission.
+ */
+private fun hasMediaLibraryAccess(context: Context, isVideo: Boolean): Boolean {
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && Environment.isExternalStorageManager()) {
+        return true
+    }
+    val permission = when {
+        Build.VERSION.SDK_INT >= 33 ->
+            if (isVideo) Manifest.permission.READ_MEDIA_VIDEO else Manifest.permission.READ_MEDIA_AUDIO
+        else -> Manifest.permission.READ_EXTERNAL_STORAGE
+    }
+    return ContextCompat.checkSelfPermission(context, permission) == PackageManager.PERMISSION_GRANTED
+}
+
 @Composable
 internal fun MediaLibraryScreen(
     mediaType: MediaLibraryType,
@@ -220,17 +240,14 @@ internal fun MediaLibraryScreen(
         savePlaylists(playlists + (name to current + entry.uri.toString()))
     }
     var refreshKey by remember(mediaType) { mutableIntStateOf(0) }
-    var hasAccess by remember {
-        mutableStateOf(
-            Build.VERSION.SDK_INT < Build.VERSION_CODES.R || Environment.isExternalStorageManager()
-        )
+    var hasAccess by remember(mediaType) {
+        mutableStateOf(hasMediaLibraryAccess(context, isVideo))
     }
     val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner) {
         val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
             if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
-                hasAccess = Build.VERSION.SDK_INT < Build.VERSION_CODES.R ||
-                    Environment.isExternalStorageManager()
+                hasAccess = hasMediaLibraryAccess(context, isVideo)
                 refreshKey++
             }
         }
@@ -242,6 +259,13 @@ internal fun MediaLibraryScreen(
     // so the host signals player close and we refresh Recent / Continue
     // Watching. ON_RESUME above covers returning to the app.
     LaunchedEffect(refreshSignal) { if (refreshSignal > 0) refreshKey++ }
+    // Favourites are also toggled inside the player while this screen is
+    // covered: reload them on every refresh instead of showing (and later
+    // overwriting with) a stale set.
+    LaunchedEffect(refreshKey, mediaType) {
+        favoriteUris = context.getSharedPreferences(favoritesPrefsName, android.content.Context.MODE_PRIVATE)
+            .getStringSet("favorites", emptySet())?.toSet() ?: emptySet()
+    }
 
     // Back from a group/playlist returns to its list, not out of the tab.
     BackHandler(enabled = selectedGroup != null || selectedPlaylist != null) {
@@ -272,7 +296,14 @@ internal fun MediaLibraryScreen(
                     MediaStore.Audio.Media.ALBUM,
                     MediaStore.Audio.Media.ALBUM_ID
                 ) else emptyArray()
-                val selection = if (!isVideo) "${MediaStore.Audio.Media.IS_MUSIC} != 0" else null
+                // All audio (music, podcasts, recordings) except system
+                // ringtones / notifications / alarms. IS_MUSIC hid
+                // podcasts and voice recordings from the library.
+                val selection = if (!isVideo)
+                    "${MediaStore.Audio.Media.IS_RINGTONE} = 0 AND " +
+                        "${MediaStore.Audio.Media.IS_NOTIFICATION} = 0 AND " +
+                        "${MediaStore.Audio.Media.IS_ALARM} = 0"
+                else null
                 val result = mutableListOf<MediaLibraryEntry>()
                 context.contentResolver.query(
                     collection, projection, selection, null,
@@ -402,7 +433,11 @@ internal fun MediaLibraryScreen(
     }
 
     fun toggleFavorite(entry: MediaLibraryEntry) {
-        val updated = favoriteUris.toMutableSet()
+        // Start from the stored set so a change made in the player is
+        // never overwritten by stale in-memory state.
+        val stored = context.getSharedPreferences(favoritesPrefsName, android.content.Context.MODE_PRIVATE)
+            .getStringSet("favorites", emptySet())?.toSet() ?: emptySet()
+        val updated = stored.toMutableSet()
         if (!updated.add(entry.uri.toString())) updated.remove(entry.uri.toString())
         favoriteUris = updated
         context.getSharedPreferences(favoritesPrefsName, android.content.Context.MODE_PRIVATE)
@@ -425,16 +460,16 @@ internal fun MediaLibraryScreen(
                 ) {
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                         Text(
-                            if (isVideo) "Video Library" else "Music Library",
+                            if (isVideo) "ဗီဒီယို • Video Library" else "သီချင်း • Music Library",
                             style = MaterialTheme.typography.titleLarge,
                             fontWeight = FontWeight.Bold,
                             color = MaterialTheme.colorScheme.onSurface
                         )
                         Text(
                             when {
-                                entries == null -> "Loading…"
-                                isVideo -> "${allEntries.size} videos • ${libraryMediaClock(allEntries.sumOf { it.durationMs })} total"
-                                else -> "${allEntries.size} songs • ${libraryMediaClock(allEntries.sumOf { it.durationMs })} total"
+                                entries == null -> "ဖွင့်နေသည်… Loading…"
+                                isVideo -> "${allEntries.size} ဗီဒီယို • ${libraryMediaClock(allEntries.sumOf { it.durationMs })}"
+                                else -> "${allEntries.size} သီချင်း • ${libraryMediaClock(allEntries.sumOf { it.durationMs })}"
                             },
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -456,7 +491,18 @@ internal fun MediaLibraryScreen(
                     FilterChip(
                         selected = libraryTab == tab,
                         onClick = { libraryTab = tab; selectedGroup = null; selectedPlaylist = null },
-                        label = { Text("$tab (${tabCount(tab)})") }
+                        label = { Text(
+                            (when (tab) {
+                                "All" -> "အားလုံး"
+                                "Folders" -> "ဖိုင်တွဲ"
+                                "Recent" -> "မကြာသေး"
+                                "Favorites" -> "အကြိုက်ဆုံး"
+                                "Albums" -> "အယ်လ်ဘမ်"
+                                "Artists" -> "အဆိုတော်"
+                                "Playlists" -> "သီချင်းစာရင်း"
+                                else -> tab
+                            }) + " (" + tabCount(tab) + ")"
+                        ) }
                     )
                 }
             }
@@ -464,11 +510,11 @@ internal fun MediaLibraryScreen(
                 value = query, onValueChange = { query = it },
                 modifier = Modifier.fillMaxWidth(),
                 singleLine = true,
-                placeholder = { Text(if (isVideo) "Search videos" else "Search songs, artists or albums") },
+                placeholder = { Text(if (isVideo) "ဗီဒီယို ရှာ • Search videos" else "သီချင်း ရှာ • Search songs") },
                 leadingIcon = { Icon(Icons.Default.Search, null) },
                 trailingIcon = {
                     if (query.isNotEmpty()) IconButton(onClick = { query = "" }) {
-                        Icon(Icons.Default.Close, "Clear search")
+                        Icon(Icons.Default.Close, "ရှင်း • Clear search")
                     }
                 },
                 shape = RoundedCornerShape(16.dp)
@@ -476,11 +522,11 @@ internal fun MediaLibraryScreen(
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Text(
                     when {
-                        isGroupTab && selectedGroup == null -> "${groups.size} ${libraryTab.lowercase()}"
-                        libraryTab == "Playlists" && selectedPlaylist == null -> "${playlists.size} playlists"
-                        selectedPlaylist != null -> "$selectedPlaylist • ${visible.size} songs"
-                        selectedGroup != null -> "$selectedGroup • ${visible.size} items"
-                        else -> "${visible.size} items"
+                        isGroupTab && selectedGroup == null -> "${groups.size} ခု"
+                        libraryTab == "Playlists" && selectedPlaylist == null -> "${playlists.size} စာရင်း • playlists"
+                        selectedPlaylist != null -> "$selectedPlaylist • ${visible.size} သီချင်း"
+                        selectedGroup != null -> "$selectedGroup • ${visible.size} ခု"
+                        else -> "${visible.size} ခု • items"
                     },
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -488,42 +534,65 @@ internal fun MediaLibraryScreen(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
-                Box {
+                // Sort does not apply to Recent (watch order), Playlists
+                // (own track order) or a group list (grouped order);
+                // grid does not apply to group/playlist lists.
+                val showSort = libraryTab != "Recent" && libraryTab != "Playlists" &&
+                    !(isGroupTab && selectedGroup == null)
+                val showGrid = !(isGroupTab && selectedGroup == null) &&
+                    !(libraryTab == "Playlists" && selectedPlaylist == null)
+                if (showSort) Box {
                     TextButton(onClick = { sortMenu = true }) {
                         Icon(Icons.Default.Sort, null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(4.dp))
-                        Text(sortMode)
+                        Text(
+                            when (sortMode) {
+                                "Newest" -> "အသစ်ဆုံး"
+                                "Oldest" -> "အဟောင်းဆုံး"
+                                "Name" -> "အမည်"
+                                "Duration" -> "အရှည်ဆုံး"
+                                "Size" -> "အကြီးဆုံး"
+                                else -> sortMode
+                            }
+                        )
                     }
                     DropdownMenu(expanded = sortMenu, onDismissRequest = { sortMenu = false }) {
                         listOf("Newest", "Oldest", "Name", "Duration", "Size").forEach { mode ->
                             DropdownMenuItem(
-                                text = { Text(if (mode == "Duration") "Longest first" else if (mode == "Size") "Largest first" else mode) },
+                                text = { Text(when (mode) {
+                                "Newest" -> "အသစ်ဆုံး • Newest"
+                                "Oldest" -> "အဟောင်းဆုံး • Oldest"
+                                "Name" -> "အမည် • Name"
+                                "Duration" -> "အရှည်ဆုံး • Longest first"
+                                "Size" -> "အကြီးဆုံး • Largest first"
+                                else -> mode
+                            }) },
                                 leadingIcon = { if (sortMode == mode) Icon(Icons.Default.Check, null) },
                                 onClick = { sortMode = mode; sortMenu = false }
                             )
                         }
                     }
                 }
-                IconButton(onClick = { gridMode = !gridMode }) {
+                if (showGrid) IconButton(onClick = { gridMode = !gridMode }) {
                     Icon(
                         if (gridMode) Icons.Default.ViewList else Icons.Default.GridView,
-                        if (gridMode) "List view" else "Grid view"
+                        if (gridMode) "စာရင်း • List view" else "ကွက် • Grid view"
                     )
                 }
-                IconButton(onClick = { refreshKey++ }) { Icon(Icons.Default.Refresh, "Refresh library") }
+                IconButton(onClick = { refreshKey++ }) { Icon(Icons.Default.Refresh, "ပြန်ဖတ် • Refresh") }
             }
             if (isGroupTab && selectedGroup != null) {
                 TextButton(onClick = { selectedGroup = null }) {
                     Icon(Icons.Default.ArrowBack, null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(4.dp))
-                    Text("All ${libraryTab.lowercase()}")
+                    Text("အားလုံး • All")
                 }
             }
             if (libraryTab == "Playlists" && selectedPlaylist == null) {
                 Button(onClick = { newPlaylistName = ""; showCreatePlaylist = true }) {
                     Icon(Icons.Default.PlaylistAdd, null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(6.dp))
-                    Text("New playlist")
+                    Text("စာရင်းအသစ် • New playlist")
                 }
             }
             if (libraryTab == "Playlists" && selectedPlaylist != null) {
@@ -531,7 +600,7 @@ internal fun MediaLibraryScreen(
                     TextButton(onClick = { selectedPlaylist = null }) {
                         Icon(Icons.Default.ArrowBack, null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(4.dp))
-                        Text("All playlists")
+                        Text("စာရင်းအားလုံး • All playlists")
                     }
                     Spacer(Modifier.weight(1f))
                     Button(
@@ -540,18 +609,18 @@ internal fun MediaLibraryScreen(
                     ) {
                         Icon(Icons.Default.PlayArrow, null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(4.dp))
-                        Text("Play all")
+                        Text("အားလုံး ဖွင့် • Play all")
                     }
                 }
             }
             if (isVideo && libraryTab == "All" && query.isBlank() && continueWatching.isNotEmpty()) {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Continue watching", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                    Text("ဆက်ကြည့်ရန် • Continue watching", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         items(continueWatching, key = { "cw-" + it.uri.toString() }) { entry ->
                             val resume = resumePositions[entry.uri.toString()] ?: 0L
                             ElevatedCard(
-                                modifier = Modifier.width(184.dp).clickable { onOpen(entry, allEntries) },
+                                modifier = Modifier.width(184.dp).clickable { onOpen(entry, continueWatching) },
                                 shape = RoundedCornerShape(14.dp)
                             ) {
                                 Column {
@@ -567,7 +636,7 @@ internal fun MediaLibraryScreen(
                                     Column(Modifier.padding(9.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                         Text(entry.name, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                         Text(
-                                            libraryMediaClock((entry.durationMs - resume).coerceAtLeast(0L)) + " left • Resume " + libraryMediaClock(resume),
+                                            libraryMediaClock((entry.durationMs - resume).coerceAtLeast(0L)) + " ကျန် • ဆက် " + libraryMediaClock(resume),
                                             style = MaterialTheme.typography.labelSmall,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                                             maxLines = 1, overflow = TextOverflow.Ellipsis
@@ -583,15 +652,15 @@ internal fun MediaLibraryScreen(
         if (showCreatePlaylist) {
             AlertDialog(
                 onDismissRequest = { showCreatePlaylist = false },
-                title = { Text("New playlist") },
+                title = { Text("စာရင်းအသစ် • New playlist") },
                 text = {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         OutlinedTextField(
                             value = newPlaylistName, onValueChange = { newPlaylistName = it },
-                            singleLine = true, label = { Text("Playlist name") }
+                            singleLine = true, label = { Text("စာရင်း အမည် • Playlist name") }
                         )
                         if (newPlaylistName.trim().isNotBlank() && playlists.containsKey(newPlaylistName.trim())) {
-                            Text("A playlist with this name already exists.", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.labelSmall)
+                            Text("ဒီအမည် ရှိပြီးသား • Name already exists.", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.labelSmall)
                         }
                     }
                 },
@@ -599,18 +668,18 @@ internal fun MediaLibraryScreen(
                     TextButton(
                         enabled = newPlaylistName.trim().isNotBlank() && !playlists.containsKey(newPlaylistName.trim()),
                         onClick = { createPlaylist(newPlaylistName); showCreatePlaylist = false }
-                    ) { Text("Create") }
+                    ) { Text("ဖန်တီး • Create") }
                 },
-                dismissButton = { TextButton(onClick = { showCreatePlaylist = false }) { Text("Cancel") } }
+                dismissButton = { TextButton(onClick = { showCreatePlaylist = false }) { Text("မလုပ် • Cancel") } }
             )
         }
         deletePlaylistTarget?.let { name ->
             AlertDialog(
                 onDismissRequest = { deletePlaylistTarget = null },
-                title = { Text("Delete playlist?") },
+                title = { Text("စာရင်း ဖျက်မလား • Delete playlist?") },
                 text = {
                     Text(
-                        "\"$name\" will be deleted. The songs themselves stay in your library.",
+                        "\"$name\" ကို ဖျက်မည်။ သီချင်းများ ကျန်ရစ်မည်။ • Songs stay in your library.",
                         maxLines = 3, overflow = TextOverflow.Ellipsis
                     )
                 },
@@ -619,23 +688,23 @@ internal fun MediaLibraryScreen(
                         savePlaylists(playlists - name)
                         if (selectedPlaylist == name) selectedPlaylist = null
                         deletePlaylistTarget = null
-                    }) { Text("Delete", color = MaterialTheme.colorScheme.error) }
+                    }) { Text("ဖျက် • Delete", color = MaterialTheme.colorScheme.error) }
                 },
                 dismissButton = {
-                    TextButton(onClick = { deletePlaylistTarget = null }) { Text("Cancel") }
+                    TextButton(onClick = { deletePlaylistTarget = null }) { Text("မလုပ် • Cancel") }
                 }
             )
         }
         addToPlaylistEntry?.let { entry ->
             AlertDialog(
                 onDismissRequest = { addToPlaylistEntry = null },
-                title = { Text("Add to playlist") },
+                title = { Text("စာရင်းသို့ ထည့် • Add to playlist") },
                 text = {
                     Column(Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState())) {
-                        Text(entry.name, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(entry.name.substringBeforeLast("."), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         Spacer(Modifier.height(8.dp))
                         if (playlists.isEmpty()) {
-                            Text("No playlists yet. Create one below.", style = MaterialTheme.typography.bodySmall)
+                            Text("စာရင်း မရှိသေးပါ • No playlists yet.", style = MaterialTheme.typography.bodySmall)
                         }
                         playlists.forEach { (name, uris) ->
                             val alreadyIn = entry.uri.toString() in uris
@@ -650,7 +719,7 @@ internal fun MediaLibraryScreen(
                                 Column(Modifier.weight(1f)) {
                                     Text(name, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                     Text(
-                                        if (alreadyIn) "Already in this playlist" else "${uris.size} songs",
+                                        if (alreadyIn) "ထည့်ပြီးသား • Already added" else "${uris.size} သီချင်း",
                                         style = MaterialTheme.typography.labelSmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
@@ -661,7 +730,7 @@ internal fun MediaLibraryScreen(
                         Spacer(Modifier.height(8.dp))
                         OutlinedTextField(
                             value = newPlaylistName, onValueChange = { newPlaylistName = it },
-                            singleLine = true, label = { Text("New playlist name") },
+                            singleLine = true, label = { Text("စာရင်းအသစ် အမည် • New playlist name") },
                             modifier = Modifier.fillMaxWidth()
                         )
                     }
@@ -674,9 +743,9 @@ internal fun MediaLibraryScreen(
                             newPlaylistName = ""
                             addToPlaylistEntry = null
                         }
-                    ) { Text("Create & add") }
+                    ) { Text("ဖန်တီး၍ ထည့် • Create & add") }
                 },
-                dismissButton = { TextButton(onClick = { addToPlaylistEntry = null }) { Text("Cancel") } }
+                dismissButton = { TextButton(onClick = { addToPlaylistEntry = null }) { Text("မလုပ် • Cancel") } }
             )
         }
 
@@ -685,12 +754,12 @@ internal fun MediaLibraryScreen(
                 Box(Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
                     Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
                         Icon(Icons.Default.FolderOff, null, modifier = Modifier.size(54.dp), tint = MaterialTheme.colorScheme.primary)
-                        Text("Allow storage access", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                        Text("ခွင့်ပြုချက် ပေးပါ • Allow access", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
                         Text(
-                            "Grant access to local media so Pro File Manager can build your video and music library.",
+                            "ဗီဒီယို/သီချင်း စာရင်း ပြရန် ခွင့်ပြုချက် လိုပါသည်။ • Grant access to local media for your library.",
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
-                        Button(onClick = onRequestAccess) { Text("Grant access") }
+                        Button(onClick = onRequestAccess) { Text("ခွင့်ပြု • Grant access") }
                     }
                 }
             }
@@ -700,7 +769,9 @@ internal fun MediaLibraryScreen(
                 }
             }
             libraryTab == "Playlists" && selectedPlaylist == null -> {
-                if (playlists.isEmpty()) {
+                val shownPlaylists = if (query.isBlank()) playlists.entries.toList()
+                    else playlists.entries.filter { it.key.contains(query, true) }
+                if (shownPlaylists.isEmpty()) {
                     EmptyLibrary(isVideo, query, libraryTab) { query = "" }
                 } else {
                     LazyColumn(
@@ -708,7 +779,7 @@ internal fun MediaLibraryScreen(
                         contentPadding = PaddingValues(start = 14.dp, end = 14.dp, bottom = 22.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        items(playlists.entries.toList(), key = { it.key }) { (name, uris) ->
+                        items(shownPlaylists, key = { it.key }) { (name, uris) ->
                             val songs = uris.mapNotNull { uri -> allEntries.firstOrNull { it.uri.toString() == uri } }
                             ElevatedCard(
                                 modifier = Modifier.fillMaxWidth().clickable { selectedPlaylist = name },
@@ -731,14 +802,14 @@ internal fun MediaLibraryScreen(
                                     Column(Modifier.weight(1f)) {
                                         Text(name, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                         Text(
-                                            "${songs.size} songs" +
-                                                if (songs.isNotEmpty()) " • " + libraryMediaClock(songs.sumOf { it.durationMs }) else " • Add songs from the list",
+                                            "${songs.size} သီချင်း" +
+                                                if (songs.isNotEmpty()) " • " + libraryMediaClock(songs.sumOf { it.durationMs }) else " • သီချင်း ထည့်ပါ",
                                             style = MaterialTheme.typography.labelSmall,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant
                                         )
                                     }
                                     IconButton(onClick = { deletePlaylistTarget = name }) {
-                                        Icon(Icons.Default.Delete, "Delete playlist", tint = MaterialTheme.colorScheme.error)
+                                        Icon(Icons.Default.Delete, "စာရင်း ဖျက် • Delete playlist", tint = MaterialTheme.colorScheme.error)
                                     }
                                     Icon(Icons.Default.ChevronRight, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
                                 }
@@ -782,7 +853,7 @@ internal fun MediaLibraryScreen(
                                     Spacer(Modifier.width(12.dp))
                                     Column(Modifier.weight(1f)) {
                                         Text(name, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                        Text("$count items" + if (totalDuration > 0L) " • " + libraryMediaClock(totalDuration) else "", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                        Text("$count ခု" + if (totalDuration > 0L) " • " + libraryMediaClock(totalDuration) else "", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                     }
                                     Icon(Icons.Default.ChevronRight, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
                                 }
@@ -824,7 +895,7 @@ internal fun MediaLibraryScreen(
                                     ) {
                                         Icon(
                                             if (entry.uri.toString() in favoriteUris) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
-                                            "Toggle favorite",
+                                            "အကြိုက်ဆုံး • Favorite",
                                             tint = if (entry.uri.toString() in favoriteUris)
                                                 MaterialTheme.colorScheme.error
                                             else MaterialTheme.colorScheme.onSurfaceVariant,
@@ -840,7 +911,7 @@ internal fun MediaLibraryScreen(
                                     )
                                 }
                                 Column(Modifier.padding(9.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                    Text(entry.name, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Text(if (isVideo) entry.name else entry.name.substringBeforeLast("."), style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                     Text(
                                         if (entry.durationMs > 0) libraryMediaClock(entry.durationMs) else libraryFormatBytes(entry.size),
                                         style = MaterialTheme.typography.labelSmall,
@@ -875,7 +946,7 @@ internal fun MediaLibraryScreen(
                                 Spacer(Modifier.width(12.dp))
                                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                                     Text(
-                                        entry.name,
+                                        if (isVideo) entry.name else entry.name.substringBeforeLast("."),
                                         style = MaterialTheme.typography.titleSmall,
                                         fontWeight = FontWeight.SemiBold,
                                         maxLines = 1,
@@ -894,14 +965,9 @@ internal fun MediaLibraryScreen(
                                     Text(
                                         buildString {
                                             if (entry.durationMs > 0) append(libraryMediaClock(entry.durationMs))
-                                            append(" • ")
-                                            append(libraryFormatBytes(entry.size))
-                                            if (entry.modified > 0L) {
-                                                append(" • ")
-                                                append(DateFormat.getDateInstance(DateFormat.MEDIUM).format(Date(entry.modified)))
-                                            }
+                                            else append(libraryFormatBytes(entry.size))
                                             if (resume != null && entry.durationMs > 0 && resume < entry.durationMs - 5_000L) {
-                                                append(" • Resume ")
+                                                append(" • ဆက် ")
                                                 append(libraryMediaClock(resume))
                                             }
                                         },
@@ -920,7 +986,7 @@ internal fun MediaLibraryScreen(
                                 }
                                 if (!isVideo && libraryTab != "Playlists") {
                                     IconButton(onClick = { newPlaylistName = ""; addToPlaylistEntry = entry }) {
-                                        Icon(Icons.Default.PlaylistAdd, "Add to playlist", tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                                        Icon(Icons.Default.PlaylistAdd, "စာရင်းသို့ ထည့် • Add to playlist", tint = MaterialTheme.colorScheme.onSurfaceVariant)
                                     }
                                 }
                                 if (libraryTab == "Playlists" && selectedPlaylist != null) {
@@ -928,13 +994,13 @@ internal fun MediaLibraryScreen(
                                         val name = selectedPlaylist!!
                                         savePlaylists(playlists + (name to playlists[name].orEmpty().filter { it != entry.uri.toString() }))
                                     }) {
-                                        Icon(Icons.Default.Close, "Remove from playlist", tint = MaterialTheme.colorScheme.error)
+                                        Icon(Icons.Default.Close, "စာရင်းမှ ဖယ် • Remove from playlist", tint = MaterialTheme.colorScheme.error)
                                     }
                                 }
                                 IconButton(onClick = { toggleFavorite(entry) }) {
                                     Icon(
                                         if (entry.uri.toString() in favoriteUris) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
-                                        "Toggle favorite",
+                                        "အကြိုက်ဆုံး • Favorite",
                                         tint = if (entry.uri.toString() in favoriteUris)
                                             MaterialTheme.colorScheme.error
                                         else MaterialTheme.colorScheme.onSurfaceVariant
@@ -961,26 +1027,26 @@ private fun EmptyLibrary(isVideo: Boolean, query: String, tab: String = "All", o
             )
             Text(
                 when {
-                    query.isNotBlank() -> "No matching files"
-                    tab == "Recent" -> "Nothing watched yet"
-                    tab == "Favorites" -> "No favorites yet"
-                    tab == "Playlists" -> "No playlists yet"
-                    else -> "No media found"
+                    query.isNotBlank() -> "မတွေ့ပါ • No matching files"
+                    tab == "Recent" -> "မကြည့်ရသေးပါ • Nothing watched yet"
+                    tab == "Favorites" -> "အကြိုက်ဆုံး မရှိသေးပါ • No favorites yet"
+                    tab == "Playlists" -> "စာရင်း မရှိသေးပါ • No playlists yet"
+                    else -> "မတွေ့ပါ • No media found"
                 },
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.SemiBold
             )
             Text(
                 when {
-                    query.isNotBlank() -> "Try another search."
-                    tab == "Recent" -> "Videos you watch will appear here, ready to resume."
-                    tab == "Favorites" -> "Tap the heart on any item to keep it here."
-                    tab == "Playlists" -> "Create a playlist, then add songs with the playlist button on any song."
-                    else -> "Add media to your device or refresh the library."
+                    query.isNotBlank() -> "အခြား စကားလုံးဖြင့် ရှာကြည့်ပါ။ • Try another search."
+                    tab == "Recent" -> "ကြည့်ပြီးသား ဗီဒီယိုများ ဒီမှာ ပေါ်မည်။"
+                    tab == "Favorites" -> "နှလုံးပုံ နှိပ်၍ ဒီမှာ သိမ်းပါ။"
+                    tab == "Playlists" -> "စာရင်း ဖန်တီးပြီး သီချင်း ထည့်ပါ။"
+                    else -> "ဖိုင်ထည့်ပါ သို့မဟုတ် ပြန်ဖတ်ပါ။ • Refresh the library."
                 },
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
-            if (query.isNotBlank()) TextButton(onClick = onClearQuery) { Text("Clear search") }
+            if (query.isNotBlank()) TextButton(onClick = onClearQuery) { Text("ရှင်း • Clear search") }
         }
     }
 }
