@@ -65,13 +65,11 @@ tasks.register("surfaceBuildErrors") {
                 java.io.File(diagProjectDir, "build/test-results")
             )
             for (root in roots) {
-                System.out.println("::warning title=CI-SCAN::" + root.absolutePath + " exists=" + root.exists())
-                System.out.flush()
                 if (!root.exists()) continue
                 root.walkTopDown().filter { it.isFile && (it.name.endsWith(".log") || it.name.endsWith(".txt") || it.name.endsWith(".xml")) }.forEach { f ->
                     try {
                         f.forEachLine { line ->
-                            if (count < 60 && (line.startsWith("e: ") || line.contains(": error:") || line.contains("Error:") || line.contains("<failure") || line.contains("<error"))) {
+                            if (count < 8 && (line.startsWith("e: ") || line.contains(": error:") || line.contains("Error:") || line.contains("<failure") || line.contains("<error"))) {
                                 System.out.println("::error title=CI-ERR::" + line.replace("%", "%25").take(900))
                                 count++
                             }
