@@ -60,6 +60,8 @@ gradle.buildFinished {
             println("::error title=CI-DIAG::" + esc(cause.javaClass.simpleName + ": " + (cause.message ?: "")))
             cause = cause.cause
         }
+        val daemonDir = java.io.File(System.getProperty("user.home"), ".gradle/daemon")
+        println("::error title=CI-DIAG::daemon exists=" + daemonDir.exists())
         val lintReport = file("build/reports/lint-results-debug.txt")
         if (lintReport.exists()) {
             lintReport.readText().lines().filter { it.contains("Error:") || it.contains("error:") }
