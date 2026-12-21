@@ -29,6 +29,7 @@
         <activity
             android:name=".MainActivity"
             android:exported="true"
+            android:launchMode="singleTop"
             android:supportsPictureInPicture="true"
             android:resizeableActivity="true"
             android:configChanges="screenSize|smallestScreenSize|screenLayout|orientation">
@@ -58,5 +59,10 @@
             android:name="androidx.work.impl.foreground.SystemForegroundService"
             android:foregroundServiceType="dataSync"
             tools:node="merge" />
+        <!-- Pause/Resume/Cancel actions on the background-copy notification.
+             Not exported: only this app's own PendingIntents can reach it. -->
+        <receiver
+            android:name=".TransferActionReceiver"
+            android:exported="false" />
     </application>
 </manifest>

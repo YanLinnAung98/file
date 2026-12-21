@@ -402,15 +402,25 @@ private fun DrawerSection(title: String, entries: List<DrawerEntry>) {
 }
 
 class MainActivity : ComponentActivity() {
+    /** Latest notification-tap intent, observed by the Compose UI. */
+    val newIntentState = mutableStateOf<Intent?>(null)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        setContent { ProFileManagerApp() }
+        newIntentState.value = intent
+        setContent { ProFileManagerApp(newIntentState) }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        newIntentState.value = intent
     }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun ProFileManagerApp() {
+private fun ProFileManagerApp(newIntentState: androidx.compose.runtime.State<Intent?>) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val drawerState = rememberDrawerState(DrawerValue.Closed)
@@ -474,6 +484,11 @@ private fun ProFileManagerApp() {
     // Paste conflict prompt: destination pane + same-name files found there.
     var pasteConflictPane by remember { mutableStateOf<Pane?>(null) }
     var pasteConflictNames by remember { mutableStateOf<List<String>>(emptyList()) }
+    // Copy completion reports + recycle bin badge + notification permission.
+    var copyReports by remember { mutableStateOf<List<CopyReport>>(emptyList()) }
+    var reportDialog by remember { mutableStateOf<CopyReport?>(null) }
+    var recycleBinCount by remember { mutableIntStateOf(0) }
+    var showNotificationRationale by remember { mutableStateOf(false) }
 
     fun updatePane(which: Pane, value: PaneState) {
         if (which == Pane.SOURCE) source = value else phone = value
@@ -639,6 +654,18 @@ private fun ProFileManagerApp() {
         val root = DocumentFile.fromFile(Environment.getExternalStorageDirectory())
         scan(Pane.PHONE, root, root, listOf(root))
         activePane = Pane.PHONE
+    }
+
+    // Background-copy notifications (progress, pause/resume, completion
+    // report). Denied is fine: copying still works inside the app.
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        message = if (granted) {
+            "Notifications on: copy progress and the completion report will appear even with the screen off. • Notification ဖွင့်ပြီးပါပြီ။"
+        } else {
+            "Notifications off: copying still works in the app; check File Console for progress and the report. • Notification မဖွင့်လည်း copy ဆက်လုပ်ပါမည်။"
+        }
     }
 
     val mediaReadPermissionLauncher = rememberLauncherForActivityResult(
@@ -817,24 +844,64 @@ private fun ProFileManagerApp() {
         }
     }
 
+    /**
+     * Delete with Recycle Bin semantics: phone internal-storage items move
+     * to the bin (restorable); USB/SD items are permanent (the confirmation
+     * dialog says so before this runs). Counts come from actual results.
+     */
+    fun performDelete(items: List<BrowserItem>, which: Pane) {
+        managePane = which
+        scope.launch {
+            val deletable = deletableSelection(items) { isProtectedInternalUri(it.doc.uri) }
+            val outcome = withContext(Dispatchers.IO) {
+                var binned = 0
+                var permanent = 0
+                var failed = 0
+                deletable.forEach { target ->
+                    val ok = if (RecycleBin.isRecyclable(target.doc.uri)) {
+                        if (RecycleBin.moveToBin(context, target.doc)) {
+                            binned++
+                            true
+                        } else false
+                    } else {
+                        val deleted = runCatching {
+                            target.doc.exists() && target.doc.delete()
+                        }.getOrDefault(false)
+                        if (deleted) permanent++
+                        deleted
+                    }
+                    if (!ok) failed++
+                }
+                Triple(binned, permanent, failed + (items.size - deletable.size))
+            }
+            val (binned, permanent, failed) = outcome
+            message = buildString {
+                if (binned > 0) append("Moved $binned item(s) to Recycle Bin \u2022 Bin ထဲ ရွှေ့ပြီးပြီ (Restore ပြန်လုပ်လို့ရသည်)")
+                if (permanent > 0) {
+                    if (isNotEmpty()) append(" \u2022 ")
+                    append("Permanently deleted $permanent item(s)")
+                }
+                if (failed > 0) {
+                    if (isNotEmpty()) append(" \u2022 ")
+                    append("$failed skipped/failed")
+                }
+                if (isEmpty()) append("Nothing was deleted.")
+            }
+            recycleBinCount = withContext(Dispatchers.IO) { RecycleBin.items(context).size }
+            val paneState = if (which == Pane.SOURCE) source else phone
+            paneState.stack.lastOrNull()?.let { scan(which, it, paneState.root ?: it, paneState.stack) }
+        }
+    }
+
     fun requestDelete(items: List<BrowserItem>, which: Pane) {
         managePane = which
         if (confirmBeforeDelete) {
             deleteConfirmItems = items
             return
         }
-        scope.launch {
-            val deletable = deletableSelection(items) { isProtectedInternalUri(it.doc.uri) }
-            val results = withContext(Dispatchers.IO) {
-                deletable.map { target -> runCatching { target.doc.exists() && target.doc.delete() }.getOrDefault(false) }
-            }
-            val deleted = results.count { it }
-            val failed = items.size - deleted
-            message = "Deleted $deleted of ${items.size} items" + if (failed > 0) " • $failed skipped/failed" else ""
-            val paneState = if (which == Pane.SOURCE) source else phone
-            paneState.stack.lastOrNull()?.let { scan(which, it, paneState.root ?: it, paneState.stack) }
-        }
+        performDelete(items, which)
     }
+
     fun openHomeCategory(category: String) {
         layerShortcuts = layerShortcuts.map {
             if (it.label == activeLayerLabel) {
@@ -1037,7 +1104,7 @@ private fun ProFileManagerApp() {
     /** Active transfer jobs reading from or writing to this volume. */
     fun activeOpsOnVolume(volume: ExternalVolumeInfo): List<TransferJob> =
         history.filter { job ->
-            job.state in setOf("Queued", "Running", "Interrupted", "Finalizing", "DestinationVerified") &&
+            job.isActive &&
                 (ExternalVolumes.isUriOnVolume(Uri.parse(job.sourceUri), volume) ||
                     ExternalVolumes.isUriOnVolume(Uri.parse(job.destinationUri), volume))
         }
@@ -1212,8 +1279,19 @@ private fun ProFileManagerApp() {
             context.checkSelfPermission(android.Manifest.permission.READ_EXTERNAL_STORAGE) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
             mediaReadPermissionLauncher.launch(android.Manifest.permission.READ_EXTERNAL_STORAGE)
         }
+        // A batch may have finished while the app was killed (HyperOS
+        // background limits): finalize its report now, and run the user's
+        // recycle-bin auto-delete if they enabled it.
+        withContext(Dispatchers.IO) {
+            runCatching { CopyReports.maybeFinalize(context) }
+            runCatching { RecycleBin.autoCleanup(context) }
+        }
         while (true) {
             history = TransferQueue.all(context)
+            copyReports = CopyReports.all(context)
+            recycleBinCount = withContext(Dispatchers.IO) {
+                runCatching { RecycleBin.items(context).size }.getOrDefault(0)
+            }
             freeBytes = runCatching { StatFs(Environment.getDataDirectory().absolutePath).availableBytes }.getOrDefault(0L)
             delay(1200)
         }
@@ -1306,6 +1384,23 @@ private fun ProFileManagerApp() {
     }
     LaunchedEffect(drawerState.isOpen) {
         if (drawerState.isOpen) refreshExternalVolumes()
+    }
+
+    // Notification taps (copy progress / completion report) open File
+    // Console, showing the tapped batch's report when one was named.
+    LaunchedEffect(newIntentState.value) {
+        val intent = newIntentState.value ?: return@LaunchedEffect
+        val openTab = intent.getIntExtra(CopyReports.EXTRA_OPEN_TAB, -1)
+        if (openTab == CopyReports.TAB_FILE_CONSOLE) {
+            selectedTab = 1
+            homeScreen = false
+            history = TransferQueue.all(context)
+            copyReports = CopyReports.all(context)
+            val batchId = intent.getStringExtra(CopyReports.EXTRA_REPORT_BATCH_ID)
+            if (!batchId.isNullOrBlank()) {
+                reportDialog = CopyReports.byBatchId(context, batchId)
+            }
+        }
     }
 
     LaunchedEffect(viewStyle, sortBy, sortAscending, foldersFirst, showThumbnails, showHiddenSystemFiles) {
@@ -1426,6 +1521,10 @@ private fun ProFileManagerApp() {
                 " $emptySources selected item(s) contained no files; empty folders are not copied."
             } else ""
             var added = 0
+            // One paste = one batch = one completion report.
+            val batchId = java.util.UUID.randomUUID().toString()
+            val batchLabel = (if (which == Pane.SOURCE) "USB / SD" else "Phone Storage") +
+                if (destinationPath.isEmpty()) "" else " / " + destinationPath.joinToString(" / ")
             val usedNames = destinationNames.toMutableSet()
             for (file in files) {
                 // Keep both: rename only the clashing top-level files to
@@ -1449,7 +1548,9 @@ private fun ProFileManagerApp() {
                         context, file.uri, destinationTreeUri,
                         destinationPath + file.relativePath, enqueueName, file.size,
                         moveAfterCopy = move,
-                        conflictPolicy = if (conflictPolicy == "replace") "replace" else "skip"
+                        conflictPolicy = if (conflictPolicy == "replace") "replace" else "skip",
+                        batchId = batchId,
+                        batchLabel = batchLabel
                     )
                 }.onSuccess { added++ }
             }
@@ -1466,6 +1567,13 @@ private fun ProFileManagerApp() {
                 }
                 if (move) message += " Source files will be deleted only after verified copy completes."
                 message += emptyNote
+                // Ask once, with a Burmese explanation, so background-copy
+                // progress and the completion report can reach the user.
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                    !CopyReports.notificationsAllowed(context)
+                ) {
+                    showNotificationRationale = true
+                }
             } else {
                 message = "Could not queue the transfer. Clipboard is preserved; check destination permissions and try again." + emptyNote
             }
@@ -1569,7 +1677,7 @@ private fun ProFileManagerApp() {
                   Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Text("File Manager", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold,
                         color = MaterialTheme.colorScheme.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Text("PROFESSIONAL PRO \u2022 v0.5.1", style = MaterialTheme.typography.labelMedium,
+                    Text("PROFESSIONAL PRO \u2022 v0.6.0", style = MaterialTheme.typography.labelMedium,
                         fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary, maxLines = 1)
                     Text("Offline \u2022 Local storage", style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
@@ -1589,7 +1697,7 @@ private fun ProFileManagerApp() {
                 }
               }
               HorizontalDivider()
-              val activeQueueCount = history.count { it.state in setOf("Queued", "Running", "Interrupted", "Finalizing", "DestinationVerified") }
+              val activeQueueCount = history.count { it.isActive }
               fun closeDrawer() { scope.launch { drawerState.close() } }
               Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(bottom = 12.dp)) {
                 // MAIN lists every removable drive Android reports right
@@ -1674,7 +1782,11 @@ private fun ProFileManagerApp() {
                       }),
                   DrawerEntry("Storage Analyzer", Icons.Default.DonutLarge,
                       selected = selectedTab == 4,
-                      onClick = { selectedTab = 4; closeDrawer() })
+                      onClick = { selectedTab = 4; closeDrawer() }),
+                  DrawerEntry("Recycle Bin", Icons.Default.Delete,
+                      selected = selectedTab == 9,
+                      badge = if (recycleBinCount > 0) recycleBinCount.toString() else null,
+                      onClick = { selectedTab = 9; homeScreen = false; closeDrawer() })
                 ))
               }
               HorizontalDivider()
@@ -1710,6 +1822,7 @@ private fun ProFileManagerApp() {
                     selectedTab == 3 -> "Pro Transfer"
                     selectedTab == 2 -> "Converter Center"
                     selectedTab == 7 -> "Settings"
+                    selectedTab == 9 -> "Recycle Bin"
                     selectedTab == 1 -> "File Console"
                     homeScreen -> "File Manager Pro"
                     activePane == Pane.PHONE -> "Phone Storage"
@@ -1722,7 +1835,8 @@ private fun ProFileManagerApp() {
                     selectedTab == 4 -> "Large files \u2022 Duplicate detection"
                     selectedTab == 3 -> "Private device-to-device sharing"
                     selectedTab == 2 -> "File conversion tools"
-                    selectedTab == 1 -> "Copy jobs \u2022 Progress \u2022 History"
+                    selectedTab == 1 -> "Copy jobs \u2022 Progress \u2022 Reports"
+                    selectedTab == 9 -> "Restore deleted phone files"
                     selectedTab == 7 -> "Personalize and manage your app"
                     homeScreen -> "Manage files and storage"
                     activeState.loading -> "Loading\u2026"
@@ -2086,13 +2200,18 @@ private fun ProFileManagerApp() {
                 )
             } else if (selectedTab == 2) {
                 ConverterCenter(Modifier.fillMaxSize().padding(padding), converterCategory)
+            } else if (selectedTab == 9) {
+                RecycleBinScreen(
+                    modifier = Modifier.fillMaxSize().padding(padding),
+                    onMessage = { message = it }
+                )
             } else if (selectedTab == 1) {
                 // File Console: transfer queue/history with a direction-aware
                 // header. The dual-pane browser itself lives on the browsing
                 // screen (landscape = USB + Phone side by side).
                 LazyColumn(Modifier.fillMaxSize().padding(padding).padding(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     item {
-                        val activeJobs = history.filter { it.state in setOf("Queued", "Running", "Interrupted", "Finalizing", "DestinationVerified") }
+                        val activeJobs = history.filter { it.isActive }
                         val completedJobs = history.count { it.state == "Completed" }
                         val failedJobs = history.count { it.state in setOf("Failed", "Skipped") }
                         ElevatedCard(
@@ -2191,6 +2310,82 @@ private fun ProFileManagerApp() {
                             }
                         }
                     }
+                    if (copyReports.isNotEmpty()) {
+                        item(key = "copy-reports-header") {
+                            Text(
+                                "Copy reports \u2022 \u1000\u1030\u1038\u101a\u1030\u1019\u103e\u102f \u1021\u1005\u102e\u101b\u1004\u103a\u1001\u1036\u1005\u102c",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                        items(copyReports, key = { "report-" + it.batchId }) { report ->
+                            ElevatedCard(
+                                Modifier.fillMaxWidth().clickable { reportDialog = report },
+                                shape = RoundedCornerShape(16.dp),
+                                colors = CardDefaults.elevatedCardColors(
+                                    containerColor = if (report.allSucceeded)
+                                        MaterialTheme.colorScheme.surface
+                                    else MaterialTheme.colorScheme.errorContainer
+                                ),
+                                elevation = CardDefaults.elevatedCardElevation(defaultElevation = 1.dp)
+                            ) {
+                                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Icon(
+                                            if (report.allSucceeded) Icons.Default.CheckCircle else Icons.Default.Warning,
+                                            null,
+                                            tint = if (report.allSucceeded) Color(0xFF1E9E5A)
+                                                else MaterialTheme.colorScheme.error,
+                                            modifier = Modifier.size(22.dp)
+                                        )
+                                        Spacer(Modifier.width(8.dp))
+                                        Text(
+                                            "\u1021\u1031\u102c\u1004\u103a ${report.succeeded}/${report.total} \u2022 Succeeded ${report.succeeded} of ${report.total}",
+                                            Modifier.weight(1f),
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                        Text(
+                                            java.text.SimpleDateFormat("dd MMM HH:mm", java.util.Locale.US)
+                                                .format(java.util.Date(report.finishedAt)),
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                    Text(
+                                        buildString {
+                                            append(report.destinationLabel)
+                                            append(" \u2022 ${formatBytes(report.copiedBytes)} copied")
+                                            if (report.failed > 0) append(" \u2022 \u1000\u103b\u1014\u103a ${report.failed} failed")
+                                            if (report.skipped > 0) append(" \u2022 \u1000\u103b\u1031\u102c\u103a ${report.skipped} skipped")
+                                            if (report.cancelled > 0) append(" \u2022 \u101b\u1015\u103a ${report.cancelled} cancelled")
+                                        },
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                        TextButton(onClick = { reportDialog = report }) {
+                                            Text("View report \u2022 \u1021\u1005\u102e\u101b\u1004\u103a\u1001\u1036\u1005\u102c \u1000\u103c\u100a\u103a\u1037\u101b\u1014\u103a")
+                                        }
+                                        if (report.failures.isNotEmpty()) {
+                                            TextButton(onClick = {
+                                                val queued = TransferQueue.retryFailed(
+                                                    context,
+                                                    report.failures.map { it.jobId },
+                                                    report.destinationLabel
+                                                )
+                                                message = if (queued > 0) {
+                                                    "Retrying $queued failed file(s) only \u2022 \u1000\u103b\u1014\u103a\u1010\u102c\u1010\u103d\u1031\u1000\u102d\u102f\u1015\u1032 Retry \u101c\u102f\u1015\u103a\u1014\u1031\u1015\u103c\u102e"
+                                                } else {
+                                                    "Nothing to retry \u2014 those files may already have been retried."
+                                                }
+                                                history = TransferQueue.all(context)
+                                            }) { Text("Retry failed only") }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
                     items(history, key = { it.id }) { job ->
                         ElevatedCard(
                             Modifier.fillMaxWidth().clickable { details = job },
@@ -2201,8 +2396,36 @@ private fun ProFileManagerApp() {
                                 Row(verticalAlignment = Alignment.CenterVertically) { Text(job.fileName, Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.SemiBold); AssistChip(onClick = { details = job }, label = { Text(job.state) }) }
                                 LinearProgressIndicator(progress = { job.progress.coerceIn(0,100) / 100f }, modifier = Modifier.fillMaxWidth())
                                 Text("${job.progress}% \u2022 ${formatBytes(job.size)} \u2022 ${job.message}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                if (job.state == "Queued" || job.state == "Running") TextButton(onClick = { TransferQueue.cancel(context, job); history = TransferQueue.all(context) }) { Text("Cancel") }
-                                if (job.state in setOf("Failed","Interrupted","Cancelled","Skipped")) TextButton(onClick = { TransferQueue.retry(context, job); history = TransferQueue.all(context) }) { Text("Retry") }
+                                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    if (job.state == "Queued" || job.state == "Running") {
+                                        TextButton(onClick = {
+                                            if (TransferQueue.pause(context, job)) {
+                                                CopyReports.postPausedNotification(context, job)
+                                            }
+                                            history = TransferQueue.all(context)
+                                        }) { Text("Pause \u2022 \u1001\u100f\u101b\u1015\u103a") }
+                                    }
+                                    if (job.state == "Paused") {
+                                        TextButton(onClick = {
+                                            if (TransferQueue.resume(context, job)) {
+                                                CopyReports.cancelPausedNotification(context)
+                                            }
+                                            history = TransferQueue.all(context)
+                                        }) { Text("Resume \u2022 \u1006\u1000\u103a\u1000\u1030\u1038") }
+                                    }
+                                    if (job.state in setOf("Queued", "Running", "Paused")) {
+                                        TextButton(onClick = {
+                                            TransferQueue.cancel(context, job)
+                                            CopyReports.cancelPausedNotification(context)
+                                            CopyReports.maybeFinalize(context)
+                                            history = TransferQueue.all(context)
+                                            copyReports = CopyReports.all(context)
+                                        }) { Text("Cancel") }
+                                    }
+                                    if (job.state in setOf("Failed","Interrupted","Cancelled","Skipped")) {
+                                        TextButton(onClick = { TransferQueue.retry(context, job); history = TransferQueue.all(context) }) { Text("Retry") }
+                                    }
+                                }
                             }
                         }
                     }
@@ -2642,7 +2865,10 @@ private fun ProFileManagerApp() {
                     when {
                         activeOps.isNotEmpty() -> TextButton(onClick = {
                             activeOps.forEach { TransferQueue.cancel(context, it) }
+                            CopyReports.cancelPausedNotification(context)
+                            CopyReports.maybeFinalize(context)
                             history = TransferQueue.all(context)
+                            copyReports = CopyReports.all(context)
                             ejectVolume = null
                             message = "Copy jobs cancelled. Wait a moment for the current file to stop, then tap Safe Eject again. " +
                                 "Incomplete copies are discarded; source files are untouched. • " +
@@ -2867,24 +3093,61 @@ private fun ProFileManagerApp() {
     if (deleteConfirmItems.isNotEmpty()) {
         val targets = deleteConfirmItems
         val protectedCount = targets.count { isProtectedInternalUri(it.doc.uri) }
+        val recyclableCount = targets.count {
+            !isProtectedInternalUri(it.doc.uri) && RecycleBin.isRecyclable(it.doc.uri)
+        }
+        val permanentCount = targets.size - protectedCount - recyclableCount
         AlertDialog(
             onDismissRequest = { deleteConfirmItems = emptyList() },
-            title = { Text(if (targets.size == 1) "Delete item?" else "Delete ${targets.size} items?") },
+            title = {
+                Text(
+                    when {
+                        permanentCount == 0 && targets.size == 1 -> "Move to Recycle Bin?"
+                        permanentCount == 0 -> "Move ${targets.size} items to Recycle Bin?"
+                        recyclableCount == 0 && targets.size == 1 -> "Delete item permanently?"
+                        recyclableCount == 0 -> "Delete ${targets.size} items permanently?"
+                        else -> "Delete ${targets.size} items?"
+                    }
+                )
+            },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Surface(color = MaterialTheme.colorScheme.errorContainer, shape = MaterialTheme.shapes.large) {
+                    Surface(
+                        color = if (permanentCount > 0) MaterialTheme.colorScheme.errorContainer
+                            else MaterialTheme.colorScheme.primaryContainer,
+                        shape = MaterialTheme.shapes.large
+                    ) {
                         Row(Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Icon(Icons.Default.DeleteForever, null, tint = MaterialTheme.colorScheme.error)
+                            Icon(
+                                if (permanentCount > 0) Icons.Default.DeleteForever else Icons.Default.Delete,
+                                null,
+                                tint = if (permanentCount > 0) MaterialTheme.colorScheme.error
+                                    else MaterialTheme.colorScheme.primary
+                            )
                             Spacer(Modifier.width(10.dp))
-                            Text("${targets.size} selected • ${targets.count { it.isDirectory }} folders • ${targets.count { !it.isDirectory }} files",
+                            Text("${targets.size} selected \u2022 ${targets.count { it.isDirectory }} folders \u2022 ${targets.count { !it.isDirectory }} files",
                                 style = MaterialTheme.typography.titleSmall)
                         }
                     }
                     Text(targets.take(5).joinToString("\n") { (if (it.isDirectory) "Folder: " else "File: ") + it.name } +
-                        if (targets.size > 5) "\n… and ${targets.size - 5} more" else "",
+                        if (targets.size > 5) "\n\u2026 and ${targets.size - 5} more" else "",
                         style = MaterialTheme.typography.bodySmall)
-                    Text("This action cannot be undone. Folder contents will also be deleted.",
-                        color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                    if (recyclableCount > 0) {
+                        Text(
+                            "$recyclableCount phone item(s) will move to the Recycle Bin \u2014 you can restore them later. " +
+                                "Recycle Bin သို့ ရွှေ့မည်။ Restore ပြန်လုပ်လို့ရသည်။",
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                    }
+                    if (permanentCount > 0) {
+                        Text(
+                            "$permanentCount USB/SD item(s) will be PERMANENTLY deleted and cannot be restored. " +
+                                "Stick/SD က item တွေကတော့ အပြီးဖျက်မည်၊ ပြန်ယူ၍ မရပါ။",
+                            color = MaterialTheme.colorScheme.error,
+                            style = MaterialTheme.typography.bodySmall,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
                     if (protectedCount > 0) Text("$protectedCount protected item(s) will be skipped.",
                         color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.labelSmall)
                 }
@@ -2892,24 +3155,23 @@ private fun ProFileManagerApp() {
             confirmButton = {
                 TextButton(onClick = {
                     deleteConfirmItems = emptyList()
-                    scope.launch {
-                        val deletable = deletableSelection(targets) { isProtectedInternalUri(it.doc.uri) }
-                        val results = withContext(Dispatchers.IO) {
-                            deletable.map { target ->
-                                runCatching { target.doc.exists() && target.doc.delete() }.getOrDefault(false)
-                            }
-                        }
-                        val deleted = results.count { it }
-                        val failed = targets.size - deleted
-                        message = "Deleted $deleted of ${targets.size} items" + if (failed > 0) " • $failed skipped/failed" else ""
-                        val paneState = if (managePane == Pane.SOURCE) source else phone
-                        paneState.stack.lastOrNull()?.let { scan(managePane, it, paneState.root ?: it, paneState.stack) }
-                    }
-                }) { Text("Delete permanently", color = MaterialTheme.colorScheme.error) }
+                    performDelete(targets, managePane)
+                }) {
+                    Text(
+                        when {
+                            permanentCount == 0 -> "Move to Recycle Bin"
+                            recyclableCount == 0 -> "Delete permanently"
+                            else -> "Delete"
+                        },
+                        color = if (permanentCount > 0) MaterialTheme.colorScheme.error
+                            else MaterialTheme.colorScheme.primary
+                    )
+                }
             },
             dismissButton = { TextButton(onClick = { deleteConfirmItems = emptyList() }) { Text("Cancel") } }
         )
     }
+
 
     if (newFolderDialog) {
         AlertDialog(
@@ -2961,6 +3223,110 @@ private fun ProFileManagerApp() {
     }
 
     if (globalSearchOpen) GlobalSearchDialog(onDismiss = { globalSearchOpen = false }, onOpenFile = { item -> globalSearchOpen = false; previewQueue = emptyList(); preview = item })
+
+    reportDialog?.let { report ->
+        val elapsedSeconds = report.elapsedMs / 1000L
+        val elapsedText = when {
+            elapsedSeconds < 60L -> "${elapsedSeconds}s"
+            elapsedSeconds < 3600L -> "${elapsedSeconds / 60L}m ${elapsedSeconds % 60L}s"
+            else -> "${elapsedSeconds / 3600L}h ${(elapsedSeconds % 3600L) / 60L}m"
+        }
+        AlertDialog(
+            onDismissRequest = { reportDialog = null },
+            title = { Text("Copy report \u2022 \u1021\u1005\u102e\u101b\u1004\u103a\u1001\u1036\u1005\u102c") },
+            text = {
+                Column(
+                    Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text("Destination: ${report.destinationLabel}", fontWeight = FontWeight.SemiBold)
+                    Text("\u1021\u1031\u102c\u1004\u103a Succeeded: ${report.succeeded} / ${report.total}")
+                    if (report.failed > 0) Text("\u1000\u103b\u1014\u103a Failed: ${report.failed}", color = MaterialTheme.colorScheme.error)
+                    if (report.skipped > 0) Text("\u1000\u103b\u1031\u102c\u103a Skipped (already existed): ${report.skipped}")
+                    if (report.cancelled > 0) Text("\u101b\u1015\u103a Cancelled: ${report.cancelled}")
+                    Text("Copied: ${formatBytes(report.copiedBytes)} of ${formatBytes(report.totalBytes)} \u2022 Time: $elapsedText")
+                    Text(
+                        "Finished: " + java.text.SimpleDateFormat("dd MMM yyyy, HH:mm", java.util.Locale.US)
+                            .format(java.util.Date(report.finishedAt)),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    if (report.failures.isNotEmpty()) {
+                        HorizontalDivider()
+                        Text("\u1000\u103b\u1014\u103a\u1010\u102c\u1010\u103d\u1031 \u2022 Failed / cancelled files", fontWeight = FontWeight.SemiBold)
+                        report.failures.forEach { failure ->
+                            Column {
+                                Text(failure.fileName, style = MaterialTheme.typography.bodyMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                Text(
+                                    failure.reason,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.error
+                                )
+                            }
+                        }
+                    }
+                    if (report.skippedNames.isNotEmpty()) {
+                        HorizontalDivider()
+                        Text("\u1000\u103b\u1031\u102c\u103a\u1010\u102c\u1010\u103d\u1031 \u2022 Skipped (not overwritten)", fontWeight = FontWeight.SemiBold)
+                        report.skippedNames.forEach { name ->
+                            Text(name, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                Row {
+                    if (report.failures.isNotEmpty()) {
+                        TextButton(onClick = {
+                            val queued = TransferQueue.retryFailed(
+                                context,
+                                report.failures.map { it.jobId },
+                                report.destinationLabel
+                            )
+                            message = if (queued > 0) {
+                                "Retrying $queued failed file(s) only"
+                            } else {
+                                "Nothing to retry \u2014 those files may already have been retried."
+                            }
+                            history = TransferQueue.all(context)
+                            reportDialog = null
+                        }) { Text("Retry failed only") }
+                    }
+                    TextButton(onClick = { reportDialog = null }) { Text("Close") }
+                }
+            }
+        )
+    }
+
+    if (showNotificationRationale) {
+        AlertDialog(
+            onDismissRequest = { showNotificationRationale = false },
+            title = { Text("Notifications \u2022 \u1021\u101e\u102d\u1015\u1031\u1038\u1001\u103bက်") },
+            text = {
+                Text(
+                    "Copy လုပ်နေတုန်း screen ပိတ်ထားလည်း progress နှင့် ပြီးစီးမှု အစီရင်ခံစာကို သိရှိရန် notification ဖွင့်ပေးပါ။ " +
+                        "Pause/Resume \u101cည်း notification \u1000နေ \u101cုပ်လို့ရသည်။\n\n" +
+                        "Allow notifications so copy progress, Pause/Resume and the completion report reach you with the screen off. " +
+                        "Copying still works without them."
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    showNotificationRationale = false
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                        notificationPermissionLauncher.launch(
+                            android.Manifest.permission.POST_NOTIFICATIONS
+                        )
+                    }
+                }) { Text("Allow \u2022 ခွင့်ပြုမည်") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showNotificationRationale = false }) {
+                    Text("Not now \u2022 \u1019လုပ်သေးဘူး")
+                }
+            }
+        )
+    }
 
     details?.let { job ->
         AlertDialog(onDismissRequest = { details = null }, title = { Text("Transfer details") }, text = {

@@ -148,12 +148,14 @@ internal fun AppSettingsScreen(
         SettingsSection(title = "Safety • လုံခြုံရေး", icon = Icons.Default.Security) {
             SettingsSwitchRow(
                 title = "Confirm before deleting",
-                description = "Ask for confirmation before files are deleted.",
+                description = "Ask for confirmation before files are deleted. Phone files go to the Recycle Bin; USB/SD deletes are permanent.",
                 checked = confirmBeforeDelete,
                 onCheckedChange = onConfirmBeforeDeleteChange,
                 icon = Icons.Default.DeleteOutline
             )
         }
+
+        RecycleBinSettingsSection()
 
         Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)) {
             Row(Modifier.fillMaxWidth().padding(14.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -278,5 +280,54 @@ private fun CopyModeRow(
             Text(title, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
             Text(description, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
+    }
+}
+
+/**
+ * Recycle Bin auto-delete. Self-contained: reads/writes the same preference
+ * RecycleBin.autoCleanup() checks on app start and bin open. Default OFF —
+ * nothing is ever auto-deleted unless the user explicitly picks a period.
+ */
+@Composable
+private fun RecycleBinSettingsSection() {
+    val context = LocalContext.current
+    var autoDays by remember { mutableStateOf(RecycleBin.autoDeleteDays(context)) }
+    fun select(days: Int) {
+        autoDays = days
+        RecycleBin.setAutoDeleteDays(context, days)
+    }
+
+    SettingsSection(title = "Recycle Bin • အမှိုက်ပုံး", icon = Icons.Default.Delete) {
+        Text(
+            "Deleted phone files wait in the Recycle Bin so you can restore them. " +
+                "USB/SD deletes are permanent and never enter the bin. " +
+                "ဖုန်းထဲက ဖျက်တာတွေ Bin ထဲမှာ ပြန်ယူလို့ရသည်။ Stick က ဖျက်တာကတော့ အပြီးဖျက်သည်။",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        Text(
+            "Auto-delete bin items after • အလိုအလျောက် ဖျက်ရန်",
+            style = MaterialTheme.typography.titleSmall,
+            fontWeight = FontWeight.SemiBold
+        )
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            listOf(0 to "Off", 7 to "7 days", 30 to "30 days", 90 to "90 days").forEach { (days, label) ->
+                FilterChip(
+                    modifier = Modifier.weight(1f),
+                    selected = autoDays == days,
+                    onClick = { select(days) },
+                    label = { Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+                )
+            }
+        }
+        Text(
+            if (autoDays > 0) {
+                "Items older than $autoDays days will be permanently deleted when the app or bin opens."
+            } else {
+                "Off (default): bin items stay until you delete them yourself."
+            },
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
     }
 }

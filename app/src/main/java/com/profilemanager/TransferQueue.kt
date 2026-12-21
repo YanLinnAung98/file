@@ -22,8 +22,19 @@ data class TransferJob(
     val workerId: String = "",
     val destinationPath: List<String> = emptyList(),
     /** "skip" (never overwrite, default) or "replace" (user explicitly chose). */
-    val conflictPolicy: String = "skip"
-)
+    val conflictPolicy: String = "skip",
+    /** Jobs queued by one paste share a batch; the copy report is per batch. */
+    val batchId: String = "",
+    /** Human destination label for the report, e.g. "Phone Storage / Movies". */
+    val batchLabel: String = "",
+    /** When the job reached a terminal state (0 while still active). */
+    val finishedAt: Long = 0L
+) {
+    val isTerminal: Boolean
+        get() = state in setOf("Completed", "Failed", "Skipped", "Cancelled")
+    val isActive: Boolean
+        get() = state in setOf("Queued", "Running", "Paused", "Interrupted", "Finalizing", "DestinationVerified")
+}
 
 object TransferQueue {
     private const val PREFS = "durable_transfer_queue"
@@ -52,7 +63,10 @@ object TransferQueue {
                     destinationPath = (item.optJSONArray("destinationPath")?.let { path ->
                         (0 until path.length()).mapNotNull { path.optString(it).takeIf { value -> value.isNotBlank() } }
                     } ?: emptyList()),
-                    conflictPolicy = item.optString("conflictPolicy", "skip")
+                    conflictPolicy = item.optString("conflictPolicy", "skip"),
+                    batchId = item.optString("batchId", ""),
+                    batchLabel = item.optString("batchLabel", ""),
+                    finishedAt = item.optLong("finishedAt", 0L)
                 )
             }.sortedByDescending { it.createdAt }
         } catch (_: Exception) { emptyList() }
@@ -98,7 +112,7 @@ object TransferQueue {
     @Synchronized
     fun markInterruptedUnlessCancelled(context: Context, id: String, reason: String, workerId: String): Boolean {
         val current = get(context, id) ?: return false
-        if (current.state in setOf("Cancelled", "Completed", "Failed", "Skipped", "DestinationVerified") || current.workerId != workerId) return false
+        if (current.state in setOf("Cancelled", "Completed", "Failed", "Skipped", "Paused", "DestinationVerified") || current.workerId != workerId) return false
         return save(context, current.copy(
             state = "Interrupted",
             progress = 0,
@@ -117,9 +131,16 @@ object TransferQueue {
 
     @Synchronized
     fun save(context: Context, job: TransferJob): Boolean {
-        val jobs = all(context).filterNot { it.id == job.id }.toMutableList()
-        jobs.add(job)
-        val activeStates = setOf("Queued", "Running", "Finalizing", "Interrupted", "DestinationVerified")
+        // Stamp the terminal moment exactly once so report elapsed times are
+        // truthful; a job that becomes active again (retry/resume) clears it.
+        val normalized = when {
+            job.isTerminal && job.finishedAt == 0L -> job.copy(finishedAt = System.currentTimeMillis())
+            !job.isTerminal && job.finishedAt != 0L -> job.copy(finishedAt = 0L)
+            else -> job
+        }
+        val jobs = all(context).filterNot { it.id == normalized.id }.toMutableList()
+        jobs.add(normalized)
+        val activeStates = setOf("Queued", "Running", "Paused", "Finalizing", "Interrupted", "DestinationVerified")
         val activeJobs = jobs.filter { it.state in activeStates }
         val recentHistory = jobs.filter { it.state !in activeStates }
             .sortedByDescending { it.createdAt }
@@ -133,12 +154,17 @@ object TransferQueue {
                 put("size", item.size); put("state", item.state); put("progress", item.progress)
                 put("message", item.message); put("createdAt", item.createdAt); put("attempt", item.attempt)
                 put("moveAfterCopy", item.moveAfterCopy); put("workerId", item.workerId); put("destinationPath", JSONArray(item.destinationPath)); put("conflictPolicy", item.conflictPolicy)
+                put("batchId", item.batchId); put("batchLabel", item.batchLabel); put("finishedAt", item.finishedAt)
             })
         }
         return context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString(KEY_JOBS, array.toString()).commit()
     }
 
-    fun enqueue(context: Context, sourceUri: Uri, destinationUri: Uri, destinationPath: List<String>, fileName: String, size: Long, moveAfterCopy: Boolean = false, conflictPolicy: String = "skip") {
+    fun enqueue(
+        context: Context, sourceUri: Uri, destinationUri: Uri, destinationPath: List<String>,
+        fileName: String, size: Long, moveAfterCopy: Boolean = false, conflictPolicy: String = "skip",
+        batchId: String = "", batchLabel: String = ""
+    ) {
         val job = TransferJob(
             id = UUID.randomUUID().toString(),
             sourceUri = sourceUri.toString(),
@@ -147,7 +173,11 @@ object TransferQueue {
             size = size,
             moveAfterCopy = moveAfterCopy,
             destinationPath = destinationPath,
-            conflictPolicy = if (conflictPolicy == "replace") "replace" else "skip"
+            conflictPolicy = if (conflictPolicy == "replace") "replace" else "skip",
+            // Every job belongs to a batch so a completion report is always
+            // produced; one paste passes one shared batchId for all its files.
+            batchId = batchId.ifBlank { UUID.randomUUID().toString() },
+            batchLabel = batchLabel
         )
         if (!save(context, job)) throw IllegalStateException("Could not save transfer job to local storage")
         schedule(context, job)
@@ -157,12 +187,69 @@ object TransferQueue {
     fun retry(context: Context, old: TransferJob) {
         val current = get(context, old.id) ?: return
         if (current.state !in setOf("Failed", "Interrupted", "Cancelled", "Skipped")) return
+        // A retry starts a fresh batch so it gets its own completion report
+        // instead of silently rewriting the original batch's report.
         val retry = current.copy(
             state = "Queued", progress = 0, message = "Retry queued",
-            attempt = current.attempt + 1, workerId = ""
+            attempt = current.attempt + 1, workerId = "", finishedAt = 0L,
+            batchId = UUID.randomUUID().toString(),
+            batchLabel = current.batchLabel.ifBlank { "Retry" }
         )
         if (!save(context, retry)) return
         schedule(context, retry)
+    }
+
+    /**
+     * Re-queue only the given failed/cancelled jobs, together as one new
+     * batch (the report's "Retry failed only"). Returns how many were queued.
+     */
+    @Synchronized
+    fun retryFailed(context: Context, jobIds: List<String>, batchLabel: String): Int {
+        val newBatchId = UUID.randomUUID().toString()
+        var queued = 0
+        for (id in jobIds.distinct()) {
+            val current = get(context, id) ?: continue
+            if (current.state !in setOf("Failed", "Interrupted", "Cancelled", "Skipped")) continue
+            val retry = current.copy(
+                state = "Queued", progress = 0, message = "Retry queued",
+                attempt = current.attempt + 1, workerId = "", finishedAt = 0L,
+                batchId = newBatchId,
+                batchLabel = batchLabel.ifBlank { current.batchLabel }
+            )
+            if (save(context, retry)) {
+                schedule(context, retry)
+                queued++
+            }
+        }
+        return queued
+    }
+
+    /**
+     * Pause a queued/running job. A running worker notices within ~0.5s,
+     * discards its hidden .part file and stops; the source is never touched.
+     * Finalizing/DestinationVerified cannot pause (commit boundary).
+     */
+    @Synchronized
+    fun pause(context: Context, job: TransferJob): Boolean {
+        val current = get(context, job.id) ?: return false
+        if (current.state != "Queued" && current.state != "Running") return false
+        return save(context, current.copy(
+            state = "Paused", progress = 0,
+            message = "Paused • ခဏရပ်ထားသည် — Resume နှိပ်ရင် အစက ပြန်ကူးမည်"
+        ))
+    }
+
+    @Synchronized
+    fun resume(context: Context, job: TransferJob): Boolean {
+        val current = get(context, job.id) ?: return false
+        if (current.state != "Paused") return false
+        val resumed = current.copy(
+            state = "Queued", progress = 0, message = "Resumed; waiting to copy",
+            attempt = current.attempt + 1, workerId = "", finishedAt = 0L
+        )
+        if (!save(context, resumed)) return false
+        schedule(context, resumed)
+        return true
     }
 
     private fun schedule(context: Context, job: TransferJob) {
@@ -171,6 +258,11 @@ object TransferQueue {
             .addTag("pro_file_manager_transfer")
             .addTag("job-" + job.id)
             .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 20, java.util.concurrent.TimeUnit.SECONDS)
+            // Expedited so the foreground-service copy starts promptly while
+            // the app is in front (Android 12+ restricts FGS starts from the
+            // background); if the expedited quota is exhausted WorkManager
+            // falls back to a normal request instead of dropping the job.
+            .setExpedited(OutOfQuotaPolicy.RUN_AS_NON_EXPEDITED_WORK_REQUEST)
             .build()
         // One unique work per job: a failed/cancelled job must never cancel
         // the jobs queued behind it (the old single APPEND chain did that).
@@ -185,7 +277,7 @@ object TransferQueue {
         val current = get(context, job.id) ?: return false
         // Finalizing is the commit boundary: once verification has passed and
         // the atomic rename begins, cancellation must not report a false cancel.
-        if (current.state != "Queued" && current.state != "Running") return false
+        if (current.state != "Queued" && current.state != "Running" && current.state != "Paused") return false
         return save(context, current.copy(state = "Cancelled", message = "Cancelled by user", workerId = ""))
     }
 }

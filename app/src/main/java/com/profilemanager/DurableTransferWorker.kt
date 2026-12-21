@@ -1,12 +1,11 @@
 package com.profilemanager
 
-import android.app.NotificationChannel
-import android.app.NotificationManager
 import android.content.Context
 import android.content.pm.ServiceInfo
 import android.net.Uri
 import android.provider.DocumentsContract
 import android.os.Build
+import android.os.PowerManager
 import android.os.StatFs
 import androidx.core.app.NotificationCompat
 import androidx.documentfile.provider.DocumentFile
@@ -56,10 +55,45 @@ class DurableTransferWorker(
 
     override suspend fun doWork(): Result {
         copySemaphore.acquire()
+        // Partial wake lock so a long USB copy keeps running with the screen
+        // off. Always released in finally; the 6h timeout is only a safety
+        // net so a wedged worker can never drain the battery forever.
+        val wakeLock = runCatching {
+            val power = applicationContext.getSystemService(PowerManager::class.java)
+            power?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "ProFileManager:copy")?.apply {
+                setReferenceCounted(false)
+                acquire(6L * 60L * 60L * 1000L)
+            }
+        }.getOrNull()
         try {
-            return doWorkLocked()
+            val result = doWorkLocked()
+            // If this job completed its batch, persist the completion report
+            // and post its notification even if the app UI is gone.
+            runCatching { CopyReports.maybeFinalize(applicationContext) }
+            return result
         } finally {
+            runCatching { if (wakeLock?.isHeld == true) wakeLock.release() }
             copySemaphore.release()
+        }
+    }
+
+    /**
+     * setForeground can be refused when Android will not let a background
+     * worker start a foreground service (12+ restrictions, some OEM ROMs).
+     * The copy must still proceed in-app rather than fail the job.
+     */
+    private suspend fun setForegroundSafe(info: ForegroundInfo) {
+        runCatching { setForeground(info) }
+    }
+
+    /**
+     * Poll the persisted control state. Pause/cancel from the notification
+     * or File Console land here within ~0.5s during copy and verify.
+     */
+    private fun checkControlState(jobId: String) {
+        when (TransferQueue.get(applicationContext, jobId)?.state) {
+            "Cancelled" -> throw JobCancelledException()
+            "Paused" -> throw JobPausedException()
         }
     }
 
@@ -77,7 +111,7 @@ class DurableTransferWorker(
                 return@withContext if (canRetryClaim) Result.retry() else Result.success()
             }
             ensureChannel()
-            setForeground(foregroundInfo("Preparing ${job.fileName}", 0))
+            setForegroundSafe(foregroundInfo(job, "Preparing ${job.fileName}", 0))
 
             val source = Uri.parse(job.sourceUri)
             val destinationUri = Uri.parse(job.destinationUri)
@@ -210,8 +244,7 @@ class DurableTransferWorker(
                         val buffer = ByteArray(COPY_BUFFER_BYTES)
                         while (true) {
                             if (isStopped) throw CancellationException("Worker stopped")
-                            if (tracker.shouldPollCancelled() &&
-                                TransferQueue.get(applicationContext, jobId)?.state == "Cancelled") throw JobCancelledException()
+                            if (tracker.shouldPollCancelled()) checkControlState(jobId)
                             val count = src.read(buffer)
                             if (count < 0) break
                             dst.write(buffer, 0, count)
@@ -226,8 +259,8 @@ class DurableTransferWorker(
                                     .putLong("eta_seconds", tracker.etaSeconds).build())
                                 if (!TransferQueue.updateProgress(
                                         applicationContext, jobId, id.toString(), percent, label
-                                    )) throw JobCancelledException()
-                                setForeground(foregroundInfo(label, percent))
+                                    )) checkControlState(jobId).also { throw JobCancelledException() }
+                                setForegroundSafe(foregroundInfo(job, label, percent))
                             }
                         }
                         dst.flush()
@@ -249,8 +282,7 @@ class DurableTransferWorker(
                         val buffer = ByteArray(COPY_BUFFER_BYTES)
                         while (true) {
                             if (isStopped) throw CancellationException("Worker stopped")
-                            if (verifyTracker.shouldPollCancelled() &&
-                                TransferQueue.get(applicationContext, jobId)?.state == "Cancelled") throw JobCancelledException()
+                            if (verifyTracker.shouldPollCancelled()) checkControlState(jobId)
                             val count = stream.read(buffer)
                             if (count < 0) break
                             destinationDigest.update(buffer, 0, count)
@@ -260,8 +292,8 @@ class DurableTransferWorker(
                                     if (speedEta.isEmpty()) "" else " • $speedEta"
                                 if (!TransferQueue.updateProgress(
                                         applicationContext, jobId, id.toString(), 99, label
-                                    )) throw JobCancelledException()
-                                setForeground(foregroundInfo(label, 99))
+                                    )) checkControlState(jobId).also { throw JobCancelledException() }
+                                setForegroundSafe(foregroundInfo(job, label, 99))
                             }
                         }
                     }
@@ -329,6 +361,13 @@ class DurableTransferWorker(
                     state = "Completed", progress = 100, message = completionMessage
                 ), id.toString())) throw IllegalStateException("Could not persist completed transfer state")
                 Result.success()
+            } catch (paused: JobPausedException) {
+                // Discard the partial; the Paused state is already persisted
+                // and Resume restarts this file from byte zero. Source and
+                // any existing destination file are untouched.
+                temp.delete()
+                CopyReports.postPausedNotification(applicationContext, job)
+                return@withContext Result.success()
             } catch (cancelled: JobCancelledException) {
                 temp.delete()
                 // The UI already committed the Cancelled state; never overwrite a newer terminal state here.
@@ -488,8 +527,7 @@ class DurableTransferWorker(
                     val buffer = ByteArray(COPY_BUFFER_BYTES)
                     while (true) {
                         if (isStopped) throw CancellationException("Worker stopped")
-                        if (tracker.shouldPollCancelled() &&
-                            TransferQueue.get(applicationContext, job.id)?.state == "Cancelled") throw JobCancelledException()
+                        if (tracker.shouldPollCancelled()) checkControlState(job.id)
                         val n = input.read(buffer)
                         if (n < 0) break
                         output.write(buffer, 0, n)
@@ -502,8 +540,8 @@ class DurableTransferWorker(
                                 .putLong("bytes", bytesCopied)
                                 .putLong("speed_bps", tracker.speedBytesPerSecond)
                                 .putLong("eta_seconds", tracker.etaSeconds).build())
-                            if (!TransferQueue.updateProgress(applicationContext, job.id, id.toString(), percent, label)) throw JobCancelledException()
-                            setForeground(foregroundInfo(label, percent))
+                            if (!TransferQueue.updateProgress(applicationContext, job.id, id.toString(), percent, label)) checkControlState(job.id).also { throw JobCancelledException() }
+                            setForegroundSafe(foregroundInfo(job, label, percent))
                         }
                     }
                     output.flush()
@@ -523,8 +561,7 @@ class DurableTransferWorker(
                     val buffer = ByteArray(COPY_BUFFER_BYTES)
                     while (true) {
                         if (isStopped) throw CancellationException("Worker stopped")
-                        if (verifyTracker.shouldPollCancelled() &&
-                            TransferQueue.get(applicationContext, job.id)?.state == "Cancelled") throw JobCancelledException()
+                        if (verifyTracker.shouldPollCancelled()) checkControlState(job.id)
                         val n = input.read(buffer)
                         if (n < 0) break
                         destinationDigest.update(buffer, 0, n)
@@ -532,8 +569,8 @@ class DurableTransferWorker(
                         verifyTracker.poll(verifiedBytes)?.let { (verifyPercent, speedEta) ->
                             val label = "Verifying SHA-256 ${job.fileName}: $verifyPercent% read back" +
                                 if (speedEta.isEmpty()) "" else " • $speedEta"
-                            if (!TransferQueue.updateProgress(applicationContext, job.id, id.toString(), 99, label)) throw JobCancelledException()
-                            setForeground(foregroundInfo(label, 99))
+                            if (!TransferQueue.updateProgress(applicationContext, job.id, id.toString(), 99, label)) checkControlState(job.id).also { throw JobCancelledException() }
+                            setForegroundSafe(foregroundInfo(job, label, 99))
                         }
                     }
                 }
@@ -577,6 +614,10 @@ class DurableTransferWorker(
             } else if (removed) "Moved successfully; destination SHA-256 verified and source removed" else "Destination copied and SHA-256 verified; source could not be deleted"
             if (!TransferQueue.saveUnlessCancelled(applicationContext, job.copy(state="Completed", progress=100, message=msg), id.toString())) throw IllegalStateException("Could not persist completed transfer state")
             return Result.success()
+        } catch (paused: JobPausedException) {
+            temp.delete()
+            CopyReports.postPausedNotification(applicationContext, job)
+            return Result.success()
         } catch (cancelled: JobCancelledException) {
             temp.delete()
             return Result.success()
@@ -607,20 +648,44 @@ class DurableTransferWorker(
     }
 
     private fun ensureChannel() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val manager = applicationContext.getSystemService(NotificationManager::class.java)
-            manager.createNotificationChannel(NotificationChannel(CHANNEL, "File transfers", NotificationManager.IMPORTANCE_LOW))
-        }
+        CopyReports.ensureChannels(applicationContext)
     }
 
-    private fun foregroundInfo(message: String, progress: Int): ForegroundInfo {
+    /**
+     * Background-copy notification: batch position, current file, progress,
+     * speed/ETA (inside [message]) and truly-working Pause / Cancel actions.
+     * Tapping opens File Console.
+     */
+    private fun foregroundInfo(job: TransferJob, message: String, progress: Int): ForegroundInfo {
+        val batchJobs = if (job.batchId.isBlank()) emptyList()
+            else TransferQueue.all(applicationContext).filter { it.batchId == job.batchId }
+        val doneInBatch = batchJobs.count { it.isTerminal }
+        val title = if (batchJobs.size > 1) {
+            "ကူးနေသည် ${doneInBatch + 1}/${batchJobs.size} • Copying"
+        } else {
+            "ကူးနေသည် • Copying"
+        }
         val notification = NotificationCompat.Builder(applicationContext, CHANNEL)
             .setSmallIcon(android.R.drawable.stat_sys_upload)
-            .setContentTitle("Pro File Manager")
+            .setContentTitle(title)
             .setContentText(message)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(message))
+            .setContentIntent(CopyReports.openReportPendingIntent(applicationContext, job.batchId))
             .setOnlyAlertOnce(true)
             .setOngoing(true)
             .setProgress(100, progress, false)
+            .addAction(
+                android.R.drawable.ic_media_pause, "Pause • ခဏရပ်",
+                CopyReports.actionPendingIntent(
+                    applicationContext, TransferActionReceiver.ACTION_PAUSE, job.id
+                )
+            )
+            .addAction(
+                android.R.drawable.ic_menu_close_clear_cancel, "Cancel • ရပ်ရန်",
+                CopyReports.actionPendingIntent(
+                    applicationContext, TransferActionReceiver.ACTION_CANCEL, job.id
+                )
+            )
             .build()
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             ForegroundInfo(5100, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
@@ -642,6 +707,8 @@ private fun isProtectedDocumentUri(uri: Uri): Boolean {
 }
 
 private class JobCancelledException : Exception()
+
+private class JobPausedException : Exception()
 
 private fun isProtectedAndroidPath(file: File): Boolean = InternalStoragePolicy.isProtectedPath(file.canonicalPath)
 
