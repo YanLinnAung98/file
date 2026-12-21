@@ -59,4 +59,7 @@ tasks.register("probeAnnotation") {
         }
     }
 }
-tasks.matching { it.name == "compileDebugKotlin" }.configureEach { finalizedBy("probeAnnotation") }
+tasks.matching { it.name == "compileDebugKotlin" }.configureEach {
+    outputs.upToDateWhen { false }
+    finalizedBy("probeAnnotation")
+}
