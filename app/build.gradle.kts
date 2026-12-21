@@ -59,6 +59,27 @@ gradle.buildFinished {
             println("::error title=CI-DIAG::" + esc(cause.javaClass.simpleName + ": " + (cause.message ?: "")))
             cause = cause.cause
         }
+        try {
+            val daemonDir = java.io.File(System.getProperty("user.home"), ".gradle/daemon")
+            val logs = daemonDir.walkTopDown().filter { it.isFile && it.extension == "log" }
+                .sortedByDescending { it.lastModified() }.take(1).toList()
+            for (log in logs) {
+                val proc = ProcessBuilder("tail", "-c", "3000000", log.absolutePath)
+                    .redirectErrorStream(true).start()
+                val text = proc.inputStream.readBytes().toString(Charsets.UTF_8)
+                proc.waitFor()
+                var printed = 0
+                for (line in text.lines()) {
+                    if (line.startsWith("e: ") && printed < 60) {
+                        println("::error title=CI-KOTLIN::" + esc(line.take(900)))
+                        printed++
+                    }
+                }
+                println("::error title=CI-DIAG::kotlin lines=" + printed)
+            }
+        } catch (e: Exception) {
+            println("::error title=CI-DIAG::scan failed " + esc(e.toString()))
+        }
         val lintReport = file("build/reports/lint-results-debug.txt")
         if (lintReport.exists()) {
             lintReport.readText().lines().filter { it.contains("Error:") || it.contains("error:") }
