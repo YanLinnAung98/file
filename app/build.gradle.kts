@@ -60,22 +60,37 @@ gradle.buildFinished {
             cause = cause.cause
         }
         try {
-            val daemonDir = java.io.File(System.getProperty("user.home"), ".gradle/daemon")
-            val logs = daemonDir.walkTopDown().filter { it.isFile && it.extension == "log" }
-                .sortedByDescending { it.lastModified() }.take(1).toList()
-            for (log in logs) {
-                val proc = ProcessBuilder("tail", "-c", "3000000", log.absolutePath)
-                    .redirectErrorStream(true).start()
-                val text = proc.inputStream.readBytes().toString(Charsets.UTF_8)
-                proc.waitFor()
-                val hits = text.lines().filter { it.startsWith("e: ") }.take(40)
-                for (line in hits) {
-                    val b64 = java.util.Base64.getEncoder().encodeToString(line.take(900).toByteArray(Charsets.UTF_8))
-                    println("::error title=CI-KOTLIN64::" + b64)
+            val roots = arrayOf(
+                java.io.File(System.getProperty("user.home"), ".gradle/daemon"),
+                java.io.File(System.getProperty("user.home"), ".kotlin")
+            )
+            var printed = 0
+            for (root in roots) {
+                val stack = java.util.ArrayDeque<java.io.File>()
+                if (root.exists()) stack.push(root)
+                while (!stack.isEmpty() && printed < 40) {
+                    val f = stack.pop()
+                    if (f.isDirectory) {
+                        val kids = f.listFiles()
+                        if (kids != null) for (k in kids) stack.push(k)
+                    } else if (f.name.endsWith(".log") && f.length() < 20000000L) {
+                        val reader = java.io.BufferedReader(java.io.FileReader(f))
+                        var line = reader.readLine()
+                        while (line != null && printed < 40) {
+                            if (line.startsWith("e: ")) {
+                                val b64 = java.util.Base64.getEncoder()
+                                    .encodeToString(line.take(900).toByteArray(Charsets.UTF_8))
+                                println("::error title=CI-KOTLIN64::" + b64)
+                                printed++
+                            }
+                            line = reader.readLine()
+                        }
+                        reader.close()
+                    }
                 }
-                println("::error title=CI-DIAG::kotlin lines=" + hits.size)
             }
-        } catch (e: Exception) {
+            println("::error title=CI-DIAG::kotlin lines=" + printed)
+        } catch (e: Throwable) {
             println("::error title=CI-DIAG::scan failed " + esc(e.toString()))
         }
     }
