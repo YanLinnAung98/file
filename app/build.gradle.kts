@@ -52,11 +52,12 @@ dependencies {
 
 tasks.register("probeAnnotation") {
     doLast {
-        System.out.println("::warning title=CI-SCAN::finalizer ran")
-        System.out.flush()
+        val summaryPath = System.getenv("GITHUB_STEP_SUMMARY")
+        val out = StringBuilder()
+        out.appendLine("## CI diagnostic")
+        out.appendLine("finalizer ran, summaryPath=" + summaryPath)
         val daemonDir = java.io.File(System.getProperty("user.home"), ".gradle/daemon")
-        System.out.println("::warning title=CI-SCAN::daemon exists=" + daemonDir.exists())
-        System.out.flush()
+        out.appendLine("daemon exists=" + daemonDir.exists())
         val versions = daemonDir.listFiles()
         if (versions != null) {
             for (version in versions) {
@@ -64,15 +65,20 @@ tasks.register("probeAnnotation") {
                 if (logs != null) {
                     for (logFile in logs) {
                         if (logFile.name.endsWith(".log")) {
-                            logFile.readLines().filter { it.startsWith("e: ") }.take(8).forEach { line ->
-                                System.out.println("::error title=CI-ERR::" + line.replace("%", "%25").take(900))
+                            out.appendLine("log " + logFile.absolutePath + " size=" + logFile.length())
+                            logFile.readLines().filter { it.startsWith("e: ") }.take(20).forEach { line ->
+                                out.appendLine("ERROR: " + line.take(900))
                             }
                         }
                     }
                 }
             }
         }
-        System.out.println("::warning title=CI-SCAN::scan done")
+        out.appendLine("scan done")
+        if (summaryPath != null) {
+            java.io.File(summaryPath).appendText(out.toString())
+        }
+        System.out.println("::warning title=CI-SCAN::summary written")
         System.out.flush()
     }
 }
