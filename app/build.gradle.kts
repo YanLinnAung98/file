@@ -20,15 +20,6 @@ android {
     }
     kotlinOptions { jvmTarget = "17" }
 }
-kotlin {
-    compilerOptions {
-        optIn.add("androidx.compose.material3.ExperimentalMaterial3Api")
-        optIn.add("androidx.compose.foundation.ExperimentalFoundationApi")
-        optIn.add("androidx.compose.foundation.layout.ExperimentalLayoutApi")
-        optIn.add("androidx.compose.animation.ExperimentalAnimationApi")
-        optIn.add("androidx.compose.ui.ExperimentalComposeUiApi")
-    }
-}
 
 dependencies {
     implementation(platform("androidx.compose:compose-bom:2024.12.01"))
@@ -55,37 +46,4 @@ dependencies {
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
     testImplementation("junit:junit:4.13.2")
     debugImplementation("androidx.compose.ui:ui-tooling")
-}
-
-// TEMP diagnostic task (remove before final).
-tasks.register("ciDiag") {
-    doLast {
-        fun esc(s: String) = s.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
-        try {
-            val daemonDir = java.io.File(System.getProperty("user.home"), ".gradle/daemon")
-            val logs = daemonDir.walkTopDown().filter { it.isFile && it.extension == "log" }
-                .sortedByDescending { it.lastModified() }.take(2).toList()
-            var printed = 0
-            for (log in logs) {
-                val raf = java.io.RandomAccessFile(log, "r")
-                val start = maxOf(0L, raf.length() - 2000000L)
-                raf.seek(start)
-                val bytes = ByteArray((raf.length() - start).toInt())
-                raf.readFully(bytes)
-                raf.close()
-                for (line in String(bytes, Charsets.UTF_8).lines()) {
-                    if (line.startsWith("e: ") && printed < 60) {
-                        println("::error title=CI-KOTLIN::" + esc(line.take(900)))
-                        printed++
-                    }
-                }
-            }
-            println("::error title=CI-DIAG::logs=" + logs.size + " kotlin=" + printed)
-        } catch (e: Exception) {
-            println("::error title=CI-DIAG::scan failed " + esc(e.toString()))
-        }
-    }
-}
-tasks.configureEach {
-    if (name == "compileDebugKotlin") finalizedBy("ciDiag")
 }

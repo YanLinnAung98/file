@@ -172,6 +172,7 @@ private fun hasMediaLibraryAccess(context: Context, isVideo: Boolean): Boolean {
     return ContextCompat.checkSelfPermission(context, permission) == PackageManager.PERMISSION_GRANTED
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun MediaLibraryScreen(
     mediaType: MediaLibraryType,
