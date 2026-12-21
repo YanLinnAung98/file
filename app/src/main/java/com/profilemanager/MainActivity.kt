@@ -184,7 +184,7 @@ private fun browserItemIcon(item: BrowserItem): Pair<ImageVector, Color> {
             "dcim", "camera" -> Icons.Default.CameraAlt to Color(0xFF16A085)
             "download", "downloads" -> Icons.Default.Download to Color(0xFF2878D0)
             "android" -> Icons.Default.Android to Color(0xFF3A9B62)
-            "music", "audio", "ringtones", "podcasts" -> Icons.Default.MusicNote to Color(0xFFE39A32)
+            "music", "audio", "ringtones" -> Icons.Default.MusicNote to Color(0xFFE39A32)
             "pictures", "picture", "photos", "images", "screenshots" -> Icons.Default.PhotoLibrary to Color(0xFF16A085)
             "movies", "videos" -> Icons.Default.Movie to Color(0xFF8E63CE)
             "documents", "document" -> Icons.Default.Description to Color(0xFF3977C5)
