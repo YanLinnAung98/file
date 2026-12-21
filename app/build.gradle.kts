@@ -48,28 +48,3 @@ dependencies {
     testImplementation("junit:junit:4.13.2")
     debugImplementation("androidx.compose.ui:ui-tooling")
 }
-
-// TEMP diagnostic hook (remove before final): surface lint/test failure
-// details as workflow annotations since run logs are not public.
-gradle.buildFinished {
-    val failure = this.failure
-    if (failure != null) {
-        fun esc(s: String) = s.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
-        var cause: Throwable? = failure
-        while (cause != null) {
-            println("::error title=CI-DIAG::" + esc(cause.javaClass.simpleName + ": " + (cause.message ?: "")))
-            cause = cause.cause
-        }
-        val daemonDir = java.io.File(System.getProperty("user.home"), ".gradle/daemon")
-        println("::error title=CI-DIAG::daemon exists=" + daemonDir.exists())
-        val lintReport = file("build/reports/lint-results-debug.txt")
-        if (lintReport.exists()) {
-            lintReport.readText().lines().filter { it.contains("Error:") || it.contains("error:") }
-                .take(40).forEach { println("::error title=CI-LINT::" + esc(it)) }
-        }
-        file("build/test-results").walkTopDown().filter { it.extension == "xml" }.forEach { xml ->
-            xml.readText().lines().filter { it.contains("<failure") || it.contains("<error") }
-                .take(10).forEach { println("::error title=CI-TEST::" + esc(it.trim())) }
-        }
-    }
-}

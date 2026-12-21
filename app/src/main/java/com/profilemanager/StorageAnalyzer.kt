@@ -473,6 +473,7 @@ private fun AnalyzerEmptyState(message: String) {
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun AnalyzedFileRow(item: AnalyzedFile) {
     ListItem(
