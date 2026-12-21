@@ -50,40 +50,35 @@ dependencies {
     debugImplementation("androidx.compose.ui:ui-tooling")
 }
 
-val diagProjectDir = project.projectDir.absolutePath
 val diagHome = System.getProperty("user.home")
-tasks.register("surfaceBuildErrors") {
+tasks.register("probe_scan") {
     doLast {
-        System.out.println("::warning title=CI-SCAN::finalizer ran")
+        System.out.println("::warning title=CI-SCAN::finalizer ran home=" + diagHome)
         System.out.flush()
-        try {
-            var count = 0
-            val roots = listOf(
-                java.io.File(diagHome, ".gradle/daemon"),
-                java.io.File(diagHome, ".kotlin/daemon"),
-                java.io.File(diagProjectDir, "build/reports"),
-                java.io.File(diagProjectDir, "build/test-results")
-            )
-            for (root in roots) {
-                if (!root.exists()) continue
-                root.walkTopDown().filter { it.isFile && (it.name.endsWith(".log") || it.name.endsWith(".txt") || it.name.endsWith(".xml")) }.forEach { f ->
-                    try {
-                        f.forEachLine { line ->
-                            if (count < 8 && (line.startsWith("e: ") || line.contains(": error:") || line.contains("Error:") || line.contains("<failure") || line.contains("<error"))) {
-                                System.out.println("::error title=CI-ERR::" + line.replace("%", "%25").take(900))
-                                count++
+        val daemonDir = java.io.File(diagHome, ".gradle/daemon")
+        System.out.println("::warning title=CI-SCAN::daemon exists=" + daemonDir.exists())
+        System.out.flush()
+        val versions = daemonDir.listFiles()
+        if (versions != null) {
+            for (version in versions) {
+                val logs = version.listFiles()
+                if (logs != null) {
+                    for (logFile in logs) {
+                        if (logFile.name.endsWith(".log")) {
+                            var shown = 0
+                            logFile.forEachLine { line ->
+                                if (shown < 8 && line.startsWith("e: ")) {
+                                    System.out.println("::error title=CI-ERR::" + line.replace("%", "%25").take(900))
+                                    shown++
+                                }
                             }
                         }
-                    } catch (ignored: Throwable) {
                     }
                 }
             }
-            System.out.println("::error title=CI-DIAG::error lines found=" + count)
-            System.out.flush()
-        } catch (t: Throwable) {
-            System.out.println("::error title=CI-DIAG::scan failed " + t.javaClass.simpleName + " " + (t.message ?: ""))
-            System.out.flush()
         }
+        System.out.println("::warning title=CI-SCAN::scan done")
+        System.out.flush()
     }
 }
-tasks.matching { it.name == "compileDebugKotlin" }.configureEach { finalizedBy("surfaceBuildErrors") }
+tasks.matching { it.name == "compileDebugKotlin" }.configureEach { finalizedBy("probe_scan") }
