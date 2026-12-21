@@ -49,7 +49,8 @@ dependencies {
     debugImplementation("androidx.compose.ui:ui-tooling")
 }
 
-// TEMP diagnostic hook (remove before final).
+// TEMP diagnostic hook (remove before final): surface lint/test failure
+// details as workflow annotations since run logs are not public.
 gradle.buildFinished {
     val failure = this.failure
     if (failure != null) {
@@ -59,39 +60,14 @@ gradle.buildFinished {
             println("::error title=CI-DIAG::" + esc(cause.javaClass.simpleName + ": " + (cause.message ?: "")))
             cause = cause.cause
         }
-        try {
-            val roots = arrayOf(
-                java.io.File(System.getProperty("user.home"), ".gradle/daemon"),
-                java.io.File(System.getProperty("user.home"), ".kotlin")
-            )
-            var printed = 0
-            for (root in roots) {
-                val stack = java.util.ArrayDeque<java.io.File>()
-                if (root.exists()) stack.push(root)
-                while (!stack.isEmpty() && printed < 40) {
-                    val f = stack.pop()
-                    if (f.isDirectory) {
-                        val kids = f.listFiles()
-                        if (kids != null) for (k in kids) stack.push(k)
-                    } else if (f.name.endsWith(".log") && f.length() < 20000000L) {
-                        val reader = java.io.BufferedReader(java.io.FileReader(f))
-                        var line = reader.readLine()
-                        while (line != null && printed < 40) {
-                            if (line.startsWith("e: ")) {
-                                val b64 = java.util.Base64.getEncoder()
-                                    .encodeToString(line.take(900).toByteArray(Charsets.UTF_8))
-                                println("::error title=CI-KOTLIN64::" + b64)
-                                printed++
-                            }
-                            line = reader.readLine()
-                        }
-                        reader.close()
-                    }
-                }
-            }
-            println("::error title=CI-DIAG::kotlin lines=" + printed)
-        } catch (e: Throwable) {
-            println("::error title=CI-DIAG::scan failed " + esc(e.toString()))
+        val lintReport = file("build/reports/lint-results-debug.txt")
+        if (lintReport.exists()) {
+            lintReport.readText().lines().filter { it.contains("Error:") || it.contains("error:") }
+                .take(40).forEach { println("::error title=CI-LINT::" + esc(it)) }
+        }
+        file("build/test-results").walkTopDown().filter { it.extension == "xml" }.forEach { xml ->
+            xml.readText().lines().filter { it.contains("<failure") || it.contains("<error") }
+                .take(10).forEach { println("::error title=CI-TEST::" + esc(it.trim())) }
         }
     }
 }
