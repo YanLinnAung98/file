@@ -48,39 +48,53 @@ dependencies {
 }
 
 
-// TEMP diagnostic hook (remove before final): surface lint/test failure
-// details as workflow annotations since run logs are not public.
+// TEMP diagnostic hook (remove before final): surface failure details
+// as workflow annotations since run logs are not public.
 gradle.buildFinished {
     val failure = this.failure
     if (failure != null) {
-        fun esc(s: String) = s.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+        fun esc(s: String): String {
+            return s.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+        }
         var cause: Throwable? = failure
         while (cause != null) {
             println("::error title=CI-DIAG::" + esc(cause.javaClass.simpleName + ": " + (cause.message ?: "")))
             cause = cause.cause
         }
-        val lintReport = file("build/reports/lint-results-debug.txt")
-        if (lintReport.exists()) {
-            lintReport.readText().lines().filter { it.contains("Error:") || it.contains("error:") }
-                .take(40).forEach { println("::error title=CI-LINT::" + esc(it)) }
-        }
-        // Kotlin compiler errors land in the Gradle daemon log, not the
-        // exception chain; surface them as annotations.
-        val home = file(System.getProperty("user.home"))
-        listOf(java.io.File(home, ".gradle/daemon"), java.io.File(home, ".kotlin")).forEach { dir ->
-            if (dir.exists()) {
-                dir.walkTopDown().filter { it.isFile && it.extension == "log" }
-                    .sortedByDescending { it.lastModified() }.take(3).forEach { log ->
-                        runCatching {
-                            log.readLines().filter { it.startsWith("e: ") || it.contains("error: ") }
-                                .takeLast(60).forEach { println("::error title=CI-KOTLIN::" + esc(it.take(900))) }
-                        }
-                    }
+        try {
+            val homeDir = java.io.File(System.getProperty("user.home"))
+            val daemonDir = java.io.File(homeDir, ".gradle/daemon")
+            val logs = mutableListOf<java.io.File>()
+            if (daemonDir.exists()) {
+                daemonDir.walkTopDown().forEach { f ->
+                    if (f.isFile && f.extension == "log") logs.add(f)
+                }
             }
+            logs.sortByDescending { it.lastModified() }
+            var printed = 0
+            for (log in logs.take(2)) {
+                for (line in log.readLines()) {
+                    if ((line.startsWith("e: ") || line.contains("error: ")) && printed < 60) {
+                        println("::error title=CI-KOTLIN::" + esc(line.take(900)))
+                        printed++
+                    }
+                }
+            }
+            println("::error title=CI-DIAG::daemon logs scanned=" + logs.size + " kotlin lines=" + printed)
+        } catch (e: Exception) {
+            println("::error title=CI-DIAG::scan failed: " + esc(e.toString()))
         }
-        file("build/test-results").walkTopDown().filter { it.extension == "xml" }.forEach { xml ->
-            xml.readText().lines().filter { it.contains("<failure") || it.contains("<error") }
-                .take(10).forEach { println("::error title=CI-TEST::" + esc(it.trim())) }
+        try {
+            val lintReport = file("build/reports/lint-results-debug.txt")
+            if (lintReport.exists()) {
+                for (line in lintReport.readLines()) {
+                    if (line.contains("Error:") || line.contains("error:")) {
+                        println("::error title=CI-LINT::" + esc(line.take(900)))
+                    }
+                }
+            }
+        } catch (e: Exception) {
+            println("::error title=CI-DIAG::lint scan failed: " + esc(e.toString()))
         }
     }
 }
