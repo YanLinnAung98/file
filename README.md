@@ -11,6 +11,12 @@ It replaces the earlier Offline Video Player v0.1 on this branch.
 Push to branch `app/offline-video-player`, open the Actions tab, then download
 the `video-player-apk` artifact (`app-debug.apk`).
 
+## Design
+Step 1 (v2.1): Home / Folders / Continue / Favorites / first-launch screens
+follow the design in `Luma_Player_app_design` — background #0D0B1A, cards
+#1A1730, accent #FFC66D, secondary text #A7A2C6, Manrope bundled in the app,
+14-18dp rounded corners, 48dp+ touch targets, real videos from the phone.
+
 ## Included
 - Video grid with thumbnails, duration badges and watch-progress bars
 - Tabs: Videos / Folders / Continue / Favorites, plus search and sorting
